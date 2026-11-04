@@ -23,7 +23,7 @@ module.exports = {
   // Client ID de la app en el Discord Developer Portal. El NOMBRE de esa app
   // es lo que sale en "Jugando a ..." en Discord, así que conviene crear una
   // app nueva llamada "SG-Client" y pegar su ID acá.
-  DISCORD_CLIENT_ID: '',
+  DISCORD_CLIENT_ID: '1567351015202885692',
 
   // Repo público donde se publican los releases (instaladores + latest*.yml).
   // Lo usan electron-builder.js (publish) y el updater de macOS.
