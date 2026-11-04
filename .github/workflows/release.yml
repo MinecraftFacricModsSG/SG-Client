@@ -47,8 +47,28 @@ jobs:
       - run: npm run check
       - run: npm test
 
-  windows:
+  # Crea el release como BORRADOR antes de compilar. Así los tres builds suben
+  # sus archivos al mismo release (antes Windows creaba el release dos veces a
+  # la vez y GitHub respondía 422 "Published releases must have a valid tag"),
+  # y los jugadores no reciben un update a medias mientras compila Mac/Linux.
+  prepare:
     needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Crear release borrador en SG-Client-Releases
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          REPO: MinecraftFacricModsSG/SG-Client-Releases
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$REPO" >/dev/null 2>&1; then
+            echo "El release $GITHUB_REF_NAME ya existe, se reutiliza."
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$REPO" --draft \
+              --title "SG-Client $GITHUB_REF_NAME" --notes "SG-Client $GITHUB_REF_NAME"
+          fi
+
+  windows:
+    needs: prepare
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -130,3 +150,15 @@ jobs:
           for f in release/SG-Client.AppImage release/latest-linux.yml; do
             test -f "$f" || { echo "::error::No se generó $f"; exit 1; }
           done
+
+  # Cuando los tres builds subieron todo, se publica el release (recién ahí
+  # el auto-updater de los jugadores lo ve).
+  publish:
+    needs: linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publicar release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          REPO: MinecraftFacricModsSG/SG-Client-Releases
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$REPO" --draft=false --latest
