@@ -31,8 +31,8 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -51,27 +51,44 @@ jobs:
     needs: check
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx electron-builder --win --publish always
+      # Se llama al CLI directo (sin npx) y con bash en todas las plataformas,
+      # y después se verifica que existan los archivos: si electron-builder no
+      # genera nada, el job falla en vez de quedar "verde" sin publicar.
+      - name: Build y publicar
+        shell: bash
+        run: node node_modules/electron-builder/cli.js --win --publish always
         env:
           GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+      - name: Verificar que se generaron los instaladores
+        shell: bash
+        run: |
+          ls -la release
+          for f in release/SG-Client-Setup.exe release/latest.yml; do
+            test -f "$f" || { echo "::error::No se generó $f"; exit 1; }
+          done
 
   macos:
     needs: windows
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx electron-builder --mac --publish always
+      # Se llama al CLI directo (sin npx) y con bash en todas las plataformas,
+      # y después se verifica que existan los archivos: si electron-builder no
+      # genera nada, el job falla en vez de quedar "verde" sin publicar.
+      - name: Build y publicar
+        shell: bash
+        run: node node_modules/electron-builder/cli.js --mac --publish always
         env:
           GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
           # Opcionales (vacíos = sin certificado -> firma ad-hoc):
@@ -80,17 +97,36 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Verificar que se generaron los instaladores
+        shell: bash
+        run: |
+          ls -la release
+          for f in release/latest-mac.yml; do
+            test -f "$f" || { echo "::error::No se generó $f"; exit 1; }
+          done
 
   linux:
     needs: macos
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx electron-builder --linux --publish always
+      # Se llama al CLI directo (sin npx) y con bash en todas las plataformas,
+      # y después se verifica que existan los archivos: si electron-builder no
+      # genera nada, el job falla en vez de quedar "verde" sin publicar.
+      - name: Build y publicar
+        shell: bash
+        run: node node_modules/electron-builder/cli.js --linux --publish always
         env:
           GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+      - name: Verificar que se generaron los instaladores
+        shell: bash
+        run: |
+          ls -la release
+          for f in release/SG-Client.AppImage release/latest-linux.yml; do
+            test -f "$f" || { echo "::error::No se generó $f"; exit 1; }
+          done
