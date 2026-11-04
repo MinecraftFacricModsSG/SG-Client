@@ -1,0 +1,266 @@
+const fs = require('fs');
+const path = require('path');
+const { app } = require('electron');
+const { playInstance } = require('../launcher/playInstance');
+const { getInstanceLatestLogPath, getInstanceDir, getInstanceNativesDir } = require('../launcher/paths');
+const appLog = require('../appLogger');
+const { getSettings } = require('../store/settingsStore');
+const { findLatestCrashReport, extractCrashReason } = require('../launcher/crashReports');
+const { loadSession, currentBackendToken } = require('../auth/tokenStore');
+const { ensureFreshSession } = require('../auth/freshSession');
+const localStore = require('../store/instancesStore');
+const playtime = require('../store/playtimeStore');
+const backendApi = require('../services/backendApi');
+const discordPresence = require('../discordPresence');
+const { isValidId } = require('../utils/safePath');
+const { clearVerifiedIndex } = require('../launcher/downloader');
+
+const launchingInstances = new Set();
+const runningInstances = new Map(); // instanceId -> { child, startedAt }
+const crashLogPaths = new Map(); // instanceId -> path to its last known crash report
+
+function invalid() {
+  return { ok: false, error: 'Invalid instance.' };
+}
+
+module.exports = function registerLaunchIpc(deps) {
+  const { ipcMain, getWindow, shell } = deps;
+
+  // Qué hacer con la ventana del launcher mientras se juega (Ajustes).
+  let hiddenForGame = false;
+  function applyOnLaunchBehavior() {
+    const win = getWindow();
+    if (!win || win.isDestroyed()) return;
+    const mode = getSettings().onLaunch;
+    if (mode === 'minimize') win.minimize();
+    else if (mode === 'hide') {
+      win.hide();
+      hiddenForGame = true;
+    }
+  }
+  function restoreAfterGame() {
+    const win = getWindow();
+    if (!win || win.isDestroyed()) return;
+    if (hiddenForGame && runningInstances.size === 0) {
+      hiddenForGame = false;
+      win.show();
+    }
+  }
+
+  ipcMain.handle('shell:open-external', (_event, url) => {
+    if (typeof url !== 'string') return;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') shell.openExternal(parsed.toString());
+    } catch (err) {
+      // URL inválida: se ignora
+    }
+  });
+
+  ipcMain.handle('instances:estimate-size', async (_event, instanceId) => {
+    if (!isValidId(instanceId)) return invalid();
+    try {
+      const token = currentBackendToken();
+      if (!token) return { ok: false };
+      const manifest = await backendApi.getInstanceManifest(token, instanceId);
+      const totalBytes = (manifest.files || []).reduce((sum, f) => sum + (f.size || 0), 0);
+      return { ok: true, totalBytes, fileCount: (manifest.files || []).length };
+    } catch (err) {
+      return { ok: false };
+    }
+  });
+
+  ipcMain.handle('instances:stats', async (_event, instanceId) => {
+    if (!isValidId(instanceId)) return invalid();
+    try {
+      const token = currentBackendToken();
+      if (!token) throw new Error('You are not signed in.');
+      return { ok: true, stats: await backendApi.getInstanceStats(token, instanceId) };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('instances:playtime', (_event, instanceId) => {
+    if (!isValidId(instanceId)) return invalid();
+    const entry = playtime.getPlaytime(instanceId);
+    const running = runningInstances.get(instanceId);
+    return { ok: true, ...entry, runningSince: running ? running.startedAt : null };
+  });
+
+  ipcMain.handle('instances:running', () => ({
+    ok: true,
+    running: [...runningInstances.entries()].map(([id, r]) => ({ id, startedAt: r.startedAt })),
+    launching: [...launchingInstances]
+  }));
+
+  ipcMain.handle('instances:copy-libraries-from', async (_event, targetId, sourceId) => {
+    if (!isValidId(targetId) || !isValidId(sourceId)) return invalid();
+    try {
+      const token = currentBackendToken();
+      if (!token) throw new Error('You are not signed in.');
+      return { ok: true, ...(await backendApi.copyLibrariesFrom(token, targetId, sourceId)) };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('instances:repair', async (_event, instanceId) => {
+    if (!isValidId(instanceId)) return invalid();
+    if (launchingInstances.has(instanceId) || runningInstances.has(instanceId)) {
+      return { ok: false, error: 'Close the instance before repairing it.' };
+    }
+
+    try {
+      const instanceDir = getInstanceDir(instanceId);
+      // Borra la caché oculta, los mods activos y los nativos: todo se vuelve
+      // a generar en el próximo lanzamiento. También se olvida el índice de
+      // archivos verificados, así la próxima vez se re-hashea todo de verdad.
+      ['.cache', '.active-mods'].forEach((folder) => {
+        fs.rmSync(path.join(instanceDir, folder), { recursive: true, force: true });
+      });
+      fs.rmSync(getInstanceNativesDir(instanceId), { recursive: true, force: true });
+      await clearVerifiedIndex();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('instances:open-log', (_event, instanceId) => {
+    if (!isValidId(instanceId)) return invalid();
+    const logPath = getInstanceLatestLogPath(instanceId);
+    if (!fs.existsSync(logPath)) {
+      return { ok: false, error: 'There is no log saved for this instance yet.' };
+    }
+    shell.openPath(logPath);
+    return { ok: true };
+  });
+
+  ipcMain.handle('instances:open-crash-log', (_event, instanceId) => {
+    if (!isValidId(instanceId)) return invalid();
+    const crashLogPath = crashLogPaths.get(instanceId);
+    if (!crashLogPath || !fs.existsSync(crashLogPath)) {
+      return { ok: false, error: 'There is no crash report saved for this instance yet.' };
+    }
+    shell.openPath(crashLogPath);
+    return { ok: true };
+  });
+
+  // Forzar cierre del juego (si se colgó).
+  ipcMain.handle('instances:stop', (_event, instanceId) => {
+    if (!isValidId(instanceId)) return invalid();
+    const running = runningInstances.get(instanceId);
+    if (!running) return { ok: false, error: 'This instance is not running.' };
+    try {
+      running.stoppedByUser = true;
+      running.child.kill();
+      // Si en 5 s no cerró, a la fuerza.
+      setTimeout(() => {
+        if (runningInstances.has(instanceId)) {
+          try { running.child.kill('SIGKILL'); } catch (_) { /* ya cerró */ }
+        }
+      }, 5000).unref();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('instances:play', async (_event, instanceId) => {
+    if (!isValidId(instanceId)) return invalid();
+    if (launchingInstances.has(instanceId) || runningInstances.has(instanceId)) {
+      return { ok: false, error: 'This instance is already running or starting.' };
+    }
+
+    launchingInstances.add(instanceId);
+
+    const sendProgress = (data) => {
+      const win = getWindow();
+      if (win && !win.isDestroyed()) win.webContents.send('launch:progress', { instanceId, ...data });
+    };
+
+    try {
+      let session = loadSession();
+      session = await ensureFreshSession(session);
+      const token = session ? session.bvToken : null;
+
+      // En la app instalada SIEMPRE hace falta una cuenta real de Microsoft
+      // (antes había un "Test_Player" offline). Solo en desarrollo se permite.
+      if ((!session || !session.mcAccessToken) && app.isPackaged) {
+        throw new Error('You need to sign in with your Microsoft account to play.');
+      }
+
+      const instance = token
+        ? await backendApi.getInstance(token, instanceId)
+        : localStore.getInstance(instanceId);
+
+      if (!instance) throw new Error('Instance not found.');
+      if (!instance.mcVersion) throw new Error('This instance does not have a Minecraft version configured.');
+
+      const gameSession = session && session.mcAccessToken
+        ? { username: session.profile.name, uuid: session.profile.id, accessToken: session.mcAccessToken }
+        : { username: 'Dev_Player', uuid: '00000000-0000-0000-0000-000000000000', accessToken: '' };
+
+      const launchedAt = Date.now();
+
+      const child = await playInstance({
+        instance,
+        session: gameSession,
+        backendToken: token,
+        onProgress: sendProgress
+      });
+
+      const running = { child, startedAt: Date.now(), stoppedByUser: false };
+      runningInstances.set(instanceId, running);
+      appLog.info(`Minecraft started: "${instance.displayName}" (${instance.mcVersion}${instance.fabricVersion ? ` + Fabric ${instance.fabricVersion}` : ''}).`);
+      applyOnLaunchBehavior();
+
+      if (token) {
+        backendApi.recordLaunch(token, instanceId).catch(() => {});
+        backendApi.reportPresence(token, instanceId, 'start').catch(() => {});
+      }
+
+      if (instance.discordEnabled !== false) {
+        const details = (instance.discordDetails || 'Playing {instance}').replace(/\{instance\}/g, instance.displayName);
+        const state = (instance.discordState || '').replace(/\{instance\}/g, instance.displayName);
+        discordPresence.setActivity({ details, state: state || undefined, startedAt: Date.now() });
+      }
+
+      child.on('exit', (code) => {
+        runningInstances.delete(instanceId);
+        playtime.recordSession(instanceId, running.startedAt);
+
+        // Solo es "crash" si Minecraft dejó un crash report nuevo.
+        const crashReportPath = code !== 0 && !running.stoppedByUser ? findLatestCrashReport(getInstanceDir(instanceId), launchedAt) : null;
+
+        if (crashReportPath) {
+          crashLogPaths.set(instanceId, crashReportPath);
+          const reason = extractCrashReason(crashReportPath) || `Minecraft crashed (exit code ${code}).`;
+          sendProgress({ phase: 'crashed', message: reason });
+        } else {
+          sendProgress({ phase: 'exited', message: running.stoppedByUser ? 'Minecraft was stopped.' : 'Minecraft closed.' });
+        }
+
+        if (token) backendApi.reportPresence(token, instanceId, 'stop').catch(() => {});
+        if (runningInstances.size === 0) discordPresence.clearActivity();
+        restoreAfterGame();
+      });
+
+      return { ok: true };
+    } catch (err) {
+      appLog.error(`Play failed for instance ${instanceId}: ${err.message}`);
+      sendProgress({ phase: 'error', message: err.message });
+      return { ok: false, error: err.message };
+    } finally {
+      launchingInstances.delete(instanceId);
+    }
+  });
+
+  // Si se cierra el launcher con el juego abierto, avisamos al backend.
+  app.on('before-quit', () => {
+    const token = currentBackendToken();
+    if (!token) return;
+    runningInstances.forEach((_r, id) => backendApi.reportPresence(token, id, 'stop').catch(() => {}));
+  });
+};

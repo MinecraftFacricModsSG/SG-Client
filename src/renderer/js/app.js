@@ -1,0 +1,2054 @@
+const state = {
+  profile: null,
+  permissions: [],
+  instances: [],
+  playingInstance: null,
+  instanceProgress: new Map(), // instanceId -> last known progress event (survives leaving the view)
+  formMode: 'create', // 'create' | 'edit'
+  editingId: null,
+  formIcon: null, // dataUrl
+  formThumb: null, // dataUrl
+  contextInstanceId: null,
+  librariesScope: null, // null = global, or an instanceId
+  librariesCategory: 'mod',
+  librariesCache: new Map(),
+  libEditingId: null,
+  libEditingLib: null,
+  libEditReplacementFile: null,
+  whitelistInstanceId: null,
+  instancePermScopeId: null,
+  configFilesList: [],
+  configFilesSelectedId: null,
+  configFilesPickedFiles: [],
+  configFilesExpandedFolders: new Set(),
+  playDiscordUrl: '',
+  crashToastInstanceId: null,
+  runningIds: new Set(),
+  crashToastTimer: null
+};
+
+function $(selector) {
+  return document.querySelector(selector);
+}
+
+function showConfirm(message, { title = 'Are you sure?', confirmText = 'Confirm' } = {}) {
+  return new Promise((resolve) => {
+    $('#confirm-modal-title').textContent = title;
+    $('#confirm-modal-message').textContent = message;
+    $('#confirm-modal-ok').textContent = confirmText;
+    $('#confirm-modal').classList.add('active');
+
+    const okBtn = $('#confirm-modal-ok');
+    const cancelBtn = $('#confirm-modal-cancel');
+
+    function cleanup(result) {
+      $('#confirm-modal').classList.remove('active');
+      okBtn.removeEventListener('click', onOk);
+      cancelBtn.removeEventListener('click', onCancel);
+      resolve(result);
+    }
+
+    function onOk() { cleanup(true); }
+    function onCancel() { cleanup(false); }
+
+    okBtn.addEventListener('click', onOk);
+    cancelBtn.addEventListener('click', onCancel);
+  });
+}
+
+function showToast(message, type = 'success') {
+  const container = $('#toast-container');
+  if (!container) return;
+
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${type}`;
+  toast.textContent = message;
+  container.appendChild(toast);
+
+  requestAnimationFrame(() => toast.classList.add('toast-visible'));
+
+  setTimeout(() => {
+    toast.classList.remove('toast-visible');
+    setTimeout(() => toast.remove(), 300);
+  }, 3200);
+}
+
+const SIDEBAR_VIEWS = new Set(['home', 'instance-play', 'instance-form', 'permissions', 'libraries', 'whitelist', 'instance-permissions', 'settings', 'skins']);
+
+function showView(name) {
+  document.querySelectorAll('.view').forEach((el) => el.classList.remove('active'));
+  const target = $(`#view-${name}`);
+  if (target) target.classList.add('active');
+
+  const sidebar = $('#app-sidebar');
+  if (sidebar) sidebar.classList.toggle('hidden', !SIDEBAR_VIEWS.has(name));
+
+  const navFor = { home: '#nav-home', permissions: '#nav-permissions', skins: '#nav-skins', settings: '#nav-settings' };
+  document.querySelectorAll('.sidebar-icon').forEach((el) => el.classList.remove('sidebar-icon-active'));
+  if (navFor[name] && $(navFor[name])) $(navFor[name]).classList.add('sidebar-icon-active');
+  if (name === 'libraries' && state.librariesScope === null && $('#nav-libraries')) $('#nav-libraries').classList.add('sidebar-icon-active');
+  if (name !== 'instance-play') {
+    document.querySelectorAll('.sidebar-instance-icon.active').forEach((el) => el.classList.remove('active'));
+  }
+
+  // The download/launch card only makes sense inside the Play screen of the
+  // instance that triggered it.
+  if (name !== 'instance-play') {
+    $('#progress-card').classList.add('hidden');
+  }
+}
+
+/* ---------------- Titlebar ---------------- */
+
+function initTitlebar() {
+  // En mac los botones nativos (semáforo) ya los pone el sistema operativo
+  // -- los cuadrados custom son solo para Windows/Linux.
+  if (window.sg.platform === 'darwin') {
+    document.body.classList.add('platform-mac');
+  } else {
+    $('#btn-minimize').addEventListener('click', () => window.sg.window.minimize());
+    $('#btn-maximize').addEventListener('click', () => window.sg.window.maximize());
+    $('#btn-close').addEventListener('click', () => window.sg.window.close());
+  }
+  $('#titlebar-version').textContent = `v${window.sg.config.appVersion}`;
+}
+
+/* ---------------- Login ---------------- */
+
+function renderUserChrome(profile) {
+  $('#user-name').textContent = profile.name;
+  $('#sidebar-avatar').src = `https://minotar.net/bust/${encodeURIComponent(profile.name)}/64`;
+  $('#sidebar-avatar').onerror = () => { $('#sidebar-avatar').style.visibility = 'hidden'; };
+}
+
+function showBannedView(result) {
+  const reasonEl = $('#banned-reason');
+  if (result.reason) {
+    reasonEl.textContent = `Reason: ${result.reason}`;
+    reasonEl.classList.remove('hidden');
+  } else {
+    reasonEl.classList.add('hidden');
+  }
+  showView('banned');
+}
+
+function initLogin() {
+  $('#btn-login-cancel').addEventListener('click', () => window.sg.auth.cancelLogin());
+  $('#btn-login-retry').addEventListener('click', () => checkSession());
+
+  $('#btn-login').addEventListener('click', async () => {
+    $('#btn-login').disabled = true;
+    $('#btn-login-label').textContent = 'Finish signing in in your browser…';
+    $('#btn-login-cancel').classList.remove('hidden');
+    $('#btn-login-retry').classList.add('hidden');
+    $('#login-error').textContent = '';
+
+    const result = await window.sg.auth.startLogin();
+    $('#btn-login').disabled = false;
+    $('#btn-login-label').textContent = 'Sign in with Microsoft';
+    $('#btn-login-cancel').classList.add('hidden');
+
+    if (result.ok) {
+      state.profile = result.profile;
+      state.permissions = result.permissions || [];
+      renderUserChrome(result.profile);
+      await enterHome();
+      showToast(`Welcome back, ${result.profile.name}`, 'success');
+    } else if (result.banned) {
+      showBannedView(result);
+    } else if (result.error !== 'Login cancelled.') {
+      $('#login-error').textContent = result.error || 'Could not sign in.';
+    }
+  });
+}
+
+async function performLogout() {
+  await window.sg.auth.logout();
+  state.profile = null;
+  state.playingInstance = null;
+  showView('login');
+  showToast('Signed out', 'info');
+}
+
+function initLogout() {
+  $('#btn-logout').addEventListener('click', performLogout);
+  $('#btn-unauthorized-logout').addEventListener('click', performLogout);
+  $('#btn-banned-logout').addEventListener('click', performLogout);
+}
+
+// Escucha el aviso "te banearon" que puede llegar en cualquier momento
+// (main process pinguea el backend en background) -- corta lo que sea que
+// esté pasando y manda directo a la pantalla de baneado, sin esperar a que
+// cierren y reabran el launcher.
+function initBannedWatcher() {
+  window.sg.auth.onBanned((data) => {
+    state.profile = null;
+    state.playingInstance = null;
+    showBannedView({ reason: data && data.reason });
+    showToast('Your session was ended: this account was banned.', 'error');
+  });
+}
+
+/* ---------------- Crash notification (global, any view) ---------------- */
+
+function hideCrashToast() {
+  const toast = $('#crash-toast');
+  toast.classList.remove('crash-toast-visible');
+  setTimeout(() => toast.classList.add('hidden'), 250);
+}
+
+function showCrashToast(instanceId, reason) {
+  const instance = state.instances.find((i) => i.id === instanceId);
+  state.crashToastInstanceId = instanceId;
+
+  $('#crash-toast-title').textContent = instance ? `"${instance.displayName}" crashed` : 'Minecraft crashed';
+  $('#crash-toast-reason').textContent = reason;
+
+  const toast = $('#crash-toast');
+  toast.classList.remove('hidden');
+  requestAnimationFrame(() => toast.classList.add('crash-toast-visible'));
+
+  clearTimeout(state.crashToastTimer);
+  state.crashToastTimer = setTimeout(hideCrashToast, 14000);
+}
+
+function initCrashToast() {
+  $('#btn-crash-toast-log').addEventListener('click', async () => {
+    if (!state.crashToastInstanceId) return;
+    const result = await window.sg.instances.openCrashLog(state.crashToastInstanceId);
+    if (!result.ok) alert(result.error);
+  });
+
+  $('#btn-crash-toast-close').addEventListener('click', () => {
+    clearTimeout(state.crashToastTimer);
+    hideCrashToast();
+  });
+}
+
+async function checkSession() {
+  showView('loading');
+  const result = await window.sg.auth.silentLogin();
+
+  if (result.ok) {
+    state.profile = result.profile;
+    state.permissions = result.permissions || [];
+    renderUserChrome(result.profile);
+    await enterHome();
+  } else if (result.banned) {
+    showBannedView(result);
+  } else {
+    // Sin internet: la sesión guardada sigue ahí, se ofrece reintentar.
+    $('#login-error').textContent = result.offline ? result.error : (result.error || '');
+    $('#btn-login-retry').classList.toggle('hidden', !result.offline);
+    showView('login');
+  }
+}
+
+/* ---------------- View: play / launch ---------------- */
+
+function showIdlePlayState() {
+  $('#btn-play').classList.remove('hidden');
+  $('#btn-play').disabled = false;
+  $('#btn-play').textContent = 'Play';
+  $('#playing-indicator').classList.add('hidden');
+  $('#btn-stop').classList.add('hidden');
+  stopElapsedTimer();
+}
+
+function showPlayingState(startedAt) {
+  $('#btn-play').classList.add('hidden');
+  $('#playing-indicator').classList.remove('hidden');
+  $('#btn-stop').classList.remove('hidden');
+  startElapsedTimer(startedAt || Date.now());
+}
+
+function showPreparingState() {
+  $('#btn-play').classList.remove('hidden');
+  $('#btn-play').disabled = true;
+  $('#btn-play').textContent = 'Preparing…';
+  $('#playing-indicator').classList.add('hidden');
+  $('#btn-stop').classList.add('hidden');
+}
+
+function formatDuration(ms) {
+  const totalMin = Math.floor(ms / 60000);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (h > 0) return `${h} h ${m} min`;
+  if (totalMin > 0) return `${totalMin} min`;
+  return 'less than a minute';
+}
+
+let elapsedTimer = null;
+function startElapsedTimer(startedAt) {
+  stopElapsedTimer();
+  const tick = () => {
+    const s = Math.floor((Date.now() - startedAt) / 1000);
+    const hh = Math.floor(s / 3600);
+    const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    $('#playing-elapsed').textContent = hh ? `${hh}:${mm}:${ss}` : `${mm}:${ss}`;
+  };
+  tick();
+  elapsedTimer = setInterval(tick, 1000);
+}
+function stopElapsedTimer() {
+  clearInterval(elapsedTimer);
+  elapsedTimer = null;
+  const el = $('#playing-elapsed');
+  if (el) el.textContent = '';
+}
+
+async function refreshPlaytime(instanceId) {
+  const result = await window.sg.instances.playtime(instanceId);
+  const el = $('#play-playtime');
+  if (!result || !result.ok || !state.playingInstance || state.playingInstance.id !== instanceId) return;
+  if (result.totalMs > 0) {
+    el.textContent = `${formatDuration(result.totalMs)} played on this PC`;
+    el.classList.remove('hidden');
+  } else {
+    el.classList.add('hidden');
+  }
+  if (result.runningSince) showPlayingState(result.runningSince);
+}
+
+function updatePlayingNowCount(count) {
+  const el = $('#play-now-count');
+  if (count > 0) {
+    el.textContent = count === 1 ? '1 player online' : `${count} players online`;
+    el.classList.remove('hidden');
+  } else {
+    el.classList.add('hidden');
+  }
+}
+
+async function openPlayView(id) {
+  const instance = await window.sg.instances.get(id);
+  if (!instance) return;
+
+  state.playingInstance = instance;
+
+  $('#play-name').textContent = instance.displayName;
+  $('#play-description').textContent = instance.description || '';
+  $('#play-hero').style.backgroundImage = cssUrl(instanceThumbUrl(instance));
+  $('#play-icon').style.backgroundImage = cssUrl(instanceIconUrl(instance));
+  $('#play-version').textContent = [`Minecraft ${instance.mcVersion || '?'}`, instance.fabricVersion ? `Fabric ${instance.fabricVersion}` : null].filter(Boolean).join(' with ');
+  refreshPlaytime(instance.id);
+  renderSidebarInstances();
+
+  // Changelog: only shown if there's actually something to show.
+  const hasChangelog = !!(instance.changelog && instance.changelog.trim());
+  $('#btn-play-changelog').classList.toggle('hidden', !hasChangelog);
+  $('#changelog-content').textContent = instance.changelog || '';
+  $('#changelog-panel').classList.add('hidden');
+
+  // Discord: only shown if the instance has a link set.
+  const hasDiscord = !!(instance.discordUrl && instance.discordUrl.trim());
+  $('#btn-play-discord').classList.toggle('hidden', !hasDiscord);
+  state.playDiscordUrl = instance.discordUrl || '';
+
+  updatePlayingNowCount(instance.playingNow || 0);
+
+  const lastProgress = state.instanceProgress.get(id);
+
+  if (lastProgress && lastProgress.phase === 'playing') {
+    showPlayingState(lastProgress.startedAt);
+  } else if (lastProgress && ['checking', 'downloading', 'launching'].includes(lastProgress.phase)) {
+    showPreparingState();
+    showProgressCard(instance);
+    updateProgressCard(lastProgress);
+  } else {
+    showIdlePlayState();
+  }
+
+  showView('instance-play');
+}
+
+function showProgressCard(instance) {
+  const card = $('#progress-card');
+  card.classList.remove('hidden');
+  card.classList.remove('progress-card-error');
+  $('#progress-card-name').textContent = instance.displayName;
+  $('#progress-card-thumb').src = resolveInstanceImageUrl(instance.thumbnail || instance.icon, DEFAULT_ICON);
+  $('#progress-bar-fill').style.width = '5%';
+  $('#progress-card-status').textContent = 'Starting…';
+}
+
+function updateProgressCard(data) {
+  const labels = {
+    checking: data.message,
+    downloading: data.message,
+    launching: data.message,
+    playing: 'Playing',
+    exited: 'Minecraft closed.',
+    error: data.message
+  };
+
+  $('#progress-card-status').textContent = labels[data.phase] || data.message || '';
+  $('#btn-view-log').classList.toggle('hidden', data.phase !== 'error');
+
+  if (data.phase === 'downloading' && data.total) {
+    const pct = Math.max(5, Math.round((data.done / data.total) * 100));
+    $('#progress-bar-fill').style.width = `${pct}%`;
+  } else if (data.phase === 'playing') {
+    $('#progress-bar-fill').style.width = '100%';
+    setTimeout(() => $('#progress-card').classList.add('hidden'), 5000);
+  } else if (data.phase === 'exited') {
+    $('#progress-card').classList.add('hidden');
+  } else if (data.phase === 'error') {
+    $('#progress-bar-fill').style.width = '100%';
+    $('#progress-card').classList.add('progress-card-error');
+    setTimeout(() => {
+      $('#progress-card').classList.add('hidden');
+      $('#progress-card').classList.remove('progress-card-error');
+    }, 6000);
+  } else {
+    $('#progress-bar-fill').style.width = '12%';
+  }
+}
+
+function initPlayView() {
+
+  $('#btn-play-discord').addEventListener('click', () => {
+    if (state.playDiscordUrl) window.sg.shell.openExternal(state.playDiscordUrl);
+  });
+
+  $('#btn-play-changelog').addEventListener('click', () => {
+    $('#changelog-panel').classList.toggle('hidden');
+  });
+
+  $('#btn-changelog-close').addEventListener('click', () => {
+    $('#changelog-panel').classList.add('hidden');
+  });
+
+  $('#btn-view-log').addEventListener('click', async () => {
+    if (!state.playingInstance) return;
+    const result = await window.sg.instances.openLog(state.playingInstance.id);
+    if (!result.ok) alert(result.error);
+  });
+
+  $('#btn-stop').addEventListener('click', async () => {
+    if (!state.playingInstance) return;
+    const confirmed = await showConfirm('Minecraft will close right away. Anything not saved in your world may be lost.', { title: 'Stop Minecraft?', confirmText: 'Stop' });
+    if (!confirmed) return;
+    const result = await window.sg.instances.stop(state.playingInstance.id);
+    if (!result.ok) showToast(result.error || 'Could not stop the game.', 'error');
+  });
+
+  $('#btn-play').addEventListener('click', async () => {
+    if (!state.playingInstance) return;
+    const instance = state.playingInstance;
+
+    showPreparingState();
+    showProgressCard(instance);
+
+    const result = await window.sg.instances.play(instance.id);
+
+    if (!result.ok) {
+      updateProgressCard({ phase: 'error', message: result.error });
+      showIdlePlayState();
+    }
+  });
+
+  // This listener is global (not tied to which view is showing) so progress
+  // keeps being tracked correctly even if you navigate away and come back.
+  window.sg.instances.onLaunchProgress((data) => {
+    if (data.phase === 'exited' || data.phase === 'error' || data.phase === 'crashed') {
+      state.instanceProgress.delete(data.instanceId);
+      state.runningIds.delete(data.instanceId);
+    } else {
+      state.instanceProgress.set(data.instanceId, data.phase === 'playing' ? { ...data, startedAt: Date.now() } : data);
+      if (data.phase === 'playing') state.runningIds.add(data.instanceId);
+    }
+    if (data.phase === 'playing' || data.phase === 'exited' || data.phase === 'crashed' || data.phase === 'error') {
+      renderSidebarInstances();
+    }
+
+    // El toast de crash es global -- aparece sin importar qué vista tengas
+    // abierta, a diferencia de la progress-card de abajo que solo vive
+    // dentro de la pantalla de Play de esa instancia puntual.
+    if (data.phase === 'crashed') {
+      showCrashToast(data.instanceId, data.message);
+    }
+
+    if (!state.playingInstance || data.instanceId !== state.playingInstance.id) return;
+
+    if (data.phase === 'crashed') {
+      $('#progress-card').classList.add('hidden');
+      showIdlePlayState();
+      return;
+    }
+
+    updateProgressCard(data);
+
+    if (data.phase === 'playing') {
+      showPlayingState(Date.now());
+    } else if (data.phase === 'exited' || data.phase === 'error') {
+      showIdlePlayState();
+      if (data.phase === 'exited') refreshPlaytime(data.instanceId);
+    }
+  });
+}
+
+/* ---------------- Instances: home ---------------- */
+
+function hasPermission(...types) {
+  if (state.permissions.includes('Admin')) return true;
+  return types.some((t) => state.permissions.includes(t));
+}
+
+function applyPermissionVisibility() {
+  $('#nav-create').classList.toggle('hidden', !hasPermission('Create Instance'));
+  $('#nav-permissions').classList.toggle('hidden', !hasPermission());
+  $('#nav-libraries').classList.toggle('hidden', !hasPermission('Library Admin'));
+}
+
+function initHomeSearch() {
+  $('#home-search').addEventListener('input', () => renderInstanceGrids());
+}
+
+async function enterHome() {
+  await refreshInstances();
+  applyPermissionVisibility();
+
+  const hasElevatedAccess = hasPermission('Create Instance');
+
+  if (state.instances.length === 0 && !hasElevatedAccess) {
+    $('#unauthorized-username').textContent = state.profile ? state.profile.name : '';
+    showView('unauthorized');
+    return;
+  }
+
+  showView('home');
+}
+
+async function refreshInstances() {
+  state.instances = await window.sg.instances.list();
+  renderSidebarInstances();
+  renderInstanceGrids();
+}
+
+const DEFAULT_ICON = 'assets/icon.png';
+const DEFAULT_BANNER = 'assets/thumb-default.png';
+
+// Las imágenes de instancia ahora viven como archivos servidos por el
+// backend (antes iban embebidas como base64 en el JSON, lo que hacía todo
+// lentísimo). Esto arma la URL completa según de dónde venga el valor.
+function resolveInstanceImageUrl(value, fallback) {
+  if (!value) return fallback;
+  if (value.startsWith('data:') || value.startsWith('http')) return value;
+  return `${window.sg.config.apiBaseUrl}${value}`;
+}
+
+// Las URLs vienen del backend: se pasan por JSON.stringify (comillas
+// escapadas) y se asignan por la API de estilos, nunca dentro de HTML.
+function cssUrl(url) {
+  return `url(${JSON.stringify(String(url))})`;
+}
+
+function instanceThumbUrl(instance) {
+  return resolveInstanceImageUrl(instance.thumbnail, DEFAULT_BANNER);
+}
+
+function instanceIconUrl(instance) {
+  return resolveInstanceImageUrl(instance.icon || instance.thumbnail, DEFAULT_ICON);
+}
+
+function renderSidebarInstances() {
+  const container = $('#sidebar-instances');
+  container.innerHTML = '';
+
+  state.instances
+    .filter((i) => !i.archived)
+    .forEach((instance) => {
+      const el = document.createElement('div');
+      el.className = 'sidebar-instance-icon';
+      el.title = instance.canPlay ? instance.displayName : `${instance.displayName} (manage only)`;
+      el.style.backgroundImage = cssUrl(instanceIconUrl(instance));
+      if (state.playingInstance && state.playingInstance.id === instance.id) el.classList.add('active');
+      if (state.runningIds && state.runningIds.has(instance.id)) el.classList.add('running');
+      el.addEventListener('click', (event) => {
+        if (instance.canPlay) {
+          openPlayView(instance.id);
+        } else {
+          openContextMenu(event.clientX, event.clientY, instance.id);
+        }
+      });
+      el.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        openContextMenu(event.clientX, event.clientY, instance.id);
+      });
+      container.appendChild(el);
+    });
+}
+
+function buildInstanceCard(instance) {
+  const card = document.createElement('div');
+  card.className = 'instance-card';
+  if (!instance.canPlay) card.classList.add('instance-card-manage-only');
+  card.tabIndex = 0;
+  card.innerHTML = `
+    <div class="instance-card-thumb"></div>
+    <div class="instance-card-body">
+      <div class="instance-card-name">${escapeHtml(instance.displayName)}</div>
+      <div class="instance-card-meta">${escapeHtml([instance.mcVersion, instance.fabricVersion ? 'Fabric' : 'Vanilla'].filter(Boolean).join(' / '))}</div>
+    </div>
+    ${instance.canPlay ? '' : '<span class="tag-pill instance-card-badge">Manage only</span>'}
+  `;
+  card.querySelector('.instance-card-thumb').style.backgroundImage = cssUrl(instanceThumbUrl(instance));
+  if (state.runningIds && state.runningIds.has(instance.id)) card.classList.add('running');
+  card.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      card.click();
+    }
+  });
+
+  card.addEventListener('click', (event) => {
+    if (instance.canPlay) {
+      openPlayView(instance.id);
+    } else {
+      // No está en whitelist — solo puede gestionar archivos/whitelist,
+      // no jugarla. El clic abre directo el menú de opciones.
+      openContextMenu(event.clientX, event.clientY, instance.id);
+    }
+  });
+  card.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    openContextMenu(event.clientX, event.clientY, instance.id);
+  });
+
+  return card;
+}
+
+function renderInstanceGrids() {
+  const query = ($('#home-search').value || '').trim().toLowerCase();
+  const matches = (i) => !query || i.displayName.toLowerCase().includes(query);
+
+  const available = state.instances.filter((i) => !i.archived && i.canPlay && matches(i));
+  const manageOnly = state.instances.filter((i) => !i.archived && !i.canPlay && matches(i));
+  const archived = state.instances.filter((i) => i.archived && matches(i));
+
+  const gridAvailable = $('#grid-available');
+  const gridManageOnly = $('#grid-manage-only');
+  const gridArchived = $('#grid-archived');
+  gridAvailable.innerHTML = '';
+  gridManageOnly.innerHTML = '';
+  gridArchived.innerHTML = '';
+
+  available.forEach((instance) => gridAvailable.appendChild(buildInstanceCard(instance)));
+  manageOnly.forEach((instance) => gridManageOnly.appendChild(buildInstanceCard(instance)));
+  archived.forEach((instance) => gridArchived.appendChild(buildInstanceCard(instance)));
+
+  $('#empty-available').classList.toggle('hidden', available.length > 0);
+  $('#section-manage-only').classList.toggle('hidden', manageOnly.length === 0);
+  $('#section-archived').classList.toggle('hidden', archived.length === 0);
+}
+
+function escapeHtml(text) {
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
+}
+
+/* ---------------- Context menu ---------------- */
+
+function openContextMenu(x, y, instanceId) {
+  state.contextInstanceId = instanceId;
+  const menu = $('#instance-context-menu');
+
+  menu.querySelector('[data-action="edit"]').classList.toggle('hidden', !hasPermission());
+  menu.querySelector('[data-action="whitelist"]').classList.toggle('hidden', !hasPermission('Whitelist Management'));
+  menu.querySelector('[data-action="libraries"]').classList.toggle('hidden', !hasPermission('Library Admin'));
+  menu.querySelector('[data-action="instance-permissions"]').classList.toggle('hidden', !hasPermission());
+
+  const instance = state.instances.find((i) => i.id === instanceId);
+  menu.querySelector('[data-action="repair"]').classList.toggle('hidden', !instance || !instance.canPlay);
+
+  menu.querySelector('[data-action="clone"]').classList.toggle('hidden', !hasPermission('Create Instance'));
+  menu.querySelector('[data-action="delete"]').classList.toggle('hidden', !hasPermission('Delete Instance'));
+
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  menu.classList.add('active');
+}
+
+function closeContextMenu() {
+  $('#instance-context-menu').classList.remove('active');
+  state.contextInstanceId = null;
+}
+
+function initContextMenu() {
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest('#instance-context-menu')) closeContextMenu();
+  });
+
+  $('#instance-context-menu').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-action]');
+    if (!button || button.disabled) return;
+
+    const action = button.dataset.action;
+    const id = state.contextInstanceId;
+    closeContextMenu();
+    if (!id) return;
+
+    if (action === 'open-folder') {
+      window.sg.instances.openFolder(id);
+    } else if (action === 'edit') {
+      openEditForm(id);
+    } else if (action === 'whitelist') {
+      const instance = state.instances.find((i) => i.id === id);
+      openWhitelistView(id, instance ? instance.displayName : '');
+    } else if (action === 'libraries') {
+      const instance = state.instances.find((i) => i.id === id);
+      openLibrariesView(id, instance ? instance.displayName : '');
+    } else if (action === 'instance-permissions') {
+      const instance = state.instances.find((i) => i.id === id);
+      openInstancePermissionsView(id, instance ? instance.displayName : '');
+    } else if (action === 'repair') {
+      const instance = state.instances.find((i) => i.id === id);
+      const confirmed = await showConfirm(
+        `This deletes the hidden cache for "${instance?.displayName}" and forces a full re-download next time it's launched. Use this if something seems broken.`,
+        { title: 'Repair instance', confirmText: 'Repair' }
+      );
+      if (confirmed) {
+        const result = await window.sg.instances.repair(id);
+        if (result.ok) showToast('Instance repaired — next launch will re-download everything', 'success');
+        else showToast(result.error || 'Could not repair the instance', 'error');
+      }
+    } else if (action === 'clone') {
+      await window.sg.instances.clone(id);
+      await refreshInstances();
+      showToast('Instance cloned', 'success');
+    } else if (action === 'delete') {
+      const instance = state.instances.find((i) => i.id === id);
+      const confirmed = await showConfirm(`Delete "${instance?.displayName}"? This cannot be undone.`, { title: 'Delete instance', confirmText: 'Delete' });
+      if (confirmed) {
+        await window.sg.instances.remove(id);
+        await refreshInstances();
+        showToast('Instance deleted', 'success');
+      }
+    }
+  });
+}
+
+/* ---------------- Create/edit form ---------------- */
+
+function resetForm() {
+  $('#form-name').value = '';
+  $('#form-description').value = '';
+  $('#form-mc-version').value = '';
+  $('#form-fabric-version').value = '';
+  $('#form-changelog').value = '';
+  $('#form-discord-url').value = '';
+  $('#form-discord-enabled').checked = true;
+  $('#form-discord-details').value = '';
+  $('#form-discord-state').value = '';
+  updateDiscordFieldsState();
+  $('#form-public').checked = false;
+  $('#form-archived').checked = false;
+  $('#form-error').textContent = '';
+  state.formIcon = null;
+  state.formThumb = null;
+  setPreview('#form-icon-preview', null, 'Icon');
+  setPreview('#form-thumb-preview', null, 'Thumbnail (16:9)');
+}
+
+function setPreview(selector, dataUrl, placeholder) {
+  const el = $(selector);
+  if (dataUrl) {
+    el.style.backgroundImage = cssUrl(dataUrl);
+    el.innerHTML = '';
+  } else {
+    el.style.backgroundImage = '';
+    el.innerHTML = `<span>${placeholder}</span>`;
+  }
+}
+
+async function openCreateForm() {
+  state.formMode = 'create';
+  state.editingId = null;
+  resetForm();
+
+  $('#form-title').textContent = 'Create instance';
+  $('#btn-form-submit').textContent = 'Create instance';
+  $('#btn-form-delete').classList.add('hidden');
+
+  showView('instance-form');
+  await loadVersionLists();
+}
+
+async function openEditForm(id) {
+  const instance = await window.sg.instances.get(id);
+  if (!instance) return;
+
+  state.formMode = 'edit';
+  state.editingId = id;
+
+  $('#form-title').textContent = 'Edit instance';
+  $('#btn-form-submit').textContent = 'Save changes';
+  $('#btn-form-delete').classList.remove('hidden');
+  $('#form-error').textContent = '';
+
+  $('#form-name').value = instance.displayName || '';
+  $('#form-description').value = instance.description || '';
+  $('#form-mc-version').value = instance.mcVersion || '';
+  $('#form-fabric-version').value = instance.fabricVersion || '';
+  $('#form-changelog').value = instance.changelog || '';
+  $('#form-discord-url').value = instance.discordUrl || '';
+  $('#form-discord-enabled').checked = instance.discordEnabled !== false;
+  $('#form-discord-details').value = instance.discordDetails || '';
+  $('#form-discord-state').value = instance.discordState || '';
+  updateDiscordFieldsState();
+  $('#form-public').checked = !!instance.isPublic;
+  $('#form-archived').checked = !!instance.archived;
+
+  state.formIcon = instance.icon || null;
+  state.formThumb = instance.thumbnail || null;
+  setPreview('#form-icon-preview', resolveInstanceImageUrl(state.formIcon, null), 'Icon');
+  setPreview('#form-thumb-preview', resolveInstanceImageUrl(state.formThumb, null), 'Thumbnail (16:9)');
+
+  showView('instance-form');
+  await loadVersionLists();
+}
+
+async function loadVersionLists() {
+  const mcResult = await window.sg.meta.mcVersions();
+  const mcList = $('#mc-version-list');
+  mcList.innerHTML = '';
+  if (mcResult.ok) {
+    mcResult.versions.forEach((v) => {
+      const opt = document.createElement('option');
+      opt.value = v;
+      mcList.appendChild(opt);
+    });
+  }
+
+  const fabricResult = await window.sg.meta.fabricVersions();
+  const fabricList = $('#fabric-version-list');
+  fabricList.innerHTML = '';
+  if (fabricResult.ok) {
+    fabricResult.versions.forEach((v) => {
+      const opt = document.createElement('option');
+      opt.value = v;
+      fabricList.appendChild(opt);
+    });
+  }
+}
+
+function updateDiscordFieldsState() {
+  $('#form-discord-presence-fields').classList.toggle('disabled', !$('#form-discord-enabled').checked);
+}
+
+function initInstanceForm() {
+  $('#nav-create').addEventListener('click', openCreateForm);
+  $('#nav-home').addEventListener('click', () => showView('home'));
+
+  $('#form-discord-enabled').addEventListener('change', updateDiscordFieldsState);
+
+  $('#btn-pick-icon').addEventListener('click', async () => {
+    const result = await window.sg.instances.pickImage();
+    if (!result) return;
+    if (result.error) {
+      $('#form-error').textContent = result.error;
+      return;
+    }
+    state.formIcon = result.url;
+    setPreview('#form-icon-preview', result.previewDataUrl, 'Icon');
+  });
+
+  $('#btn-pick-thumb').addEventListener('click', async () => {
+    const result = await window.sg.instances.pickImage();
+    if (!result) return;
+    if (result.error) {
+      $('#form-error').textContent = result.error;
+      return;
+    }
+    state.formThumb = result.url;
+    setPreview('#form-thumb-preview', result.previewDataUrl, 'Thumbnail (16:9)');
+  });
+
+  $('#btn-form-submit').addEventListener('click', async () => {
+    const displayName = $('#form-name').value.trim();
+    const description = $('#form-description').value.trim();
+    const mcVersion = $('#form-mc-version').value.trim();
+    const fabricVersion = $('#form-fabric-version').value.trim();
+
+    if (!displayName || !description || !mcVersion) {
+      $('#form-error').textContent = 'Name, description and Minecraft version are required.';
+      return;
+    }
+
+    const payload = {
+      displayName,
+      description,
+      mcVersion,
+      fabricVersion,
+      icon: state.formIcon,
+      thumbnail: state.formThumb,
+      changelog: $('#form-changelog').value.trim(),
+      discordUrl: $('#form-discord-url').value.trim(),
+      discordEnabled: $('#form-discord-enabled').checked,
+      discordDetails: $('#form-discord-details').value.trim(),
+      discordState: $('#form-discord-state').value.trim(),
+      isPublic: $('#form-public').checked,
+      archived: $('#form-archived').checked
+    };
+
+    $('#btn-form-submit').disabled = true;
+
+    const result = state.formMode === 'create'
+      ? await window.sg.instances.create(payload)
+      : await window.sg.instances.update(state.editingId, payload);
+
+    $('#btn-form-submit').disabled = false;
+
+    if (!result.ok) {
+      $('#form-error').textContent = result.error || 'Could not save the instance.';
+      return;
+    }
+
+    await refreshInstances();
+    showView('home');
+    showToast(state.formMode === 'create' ? 'Instance created' : 'Instance updated', 'success');
+  });
+
+  $('#btn-form-delete').addEventListener('click', async () => {
+    if (!state.editingId) return;
+    const confirmed = await showConfirm('Delete this instance? This cannot be undone.', { title: 'Delete instance', confirmText: 'Delete' });
+    if (!confirmed) return;
+
+    await window.sg.instances.remove(state.editingId);
+    await refreshInstances();
+    showView('home');
+    showToast('Instance deleted', 'success');
+  });
+}
+
+/* ---------------- Shared utilities ---------------- */
+
+function formatBytes(bytes) {
+  if (!bytes) return '0 B';
+  const units = ['B', 'KiB', 'MiB', 'GiB'];
+  let value = bytes;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i += 1;
+  }
+  return `${value.toFixed(1)} ${units[i]}`;
+}
+
+/* ---------------- Drag & drop uploads ---------------- */
+
+// Convierte los archivos soltados desde el explorador de archivos del SO al
+// mismo shape que usa el resto del flujo de subida ({filePath, fileName}).
+// Electron 32+ ya no expone File.path: la ruta real la da el preload
+// (webUtils.getPathForFile).
+function droppedPath(file) {
+  return window.sg.files && window.sg.files.pathFor ? window.sg.files.pathFor(file) : '';
+}
+
+function filesFromDropEvent(event) {
+  const dropped = event.dataTransfer && event.dataTransfer.files ? Array.from(event.dataTransfer.files) : [];
+  return dropped
+    .map((f) => ({ filePath: droppedPath(f), fileName: f.name, isFolder: false }))
+    .filter((f) => f.filePath);
+}
+
+// Convierte cualquier elemento en una zona donde soltar archivos: resalta
+// mientras arrastrás por encima, y llama a onFiles([...]) al soltar. Solo
+// archivos sueltos (no carpetas — para eso sigue estando el botón dedicado
+// "Click to choose a folder", que sí comprime la carpeta entera bien).
+function makeDropZone(el, onFiles, { multiple = true } = {}) {
+  if (!el) return;
+
+  // Contador de "entradas": dragenter/dragleave se disparan también al pasar
+  // por encima de los hijos del elemento, y sin contar eso el resaltado
+  // parpadea o se apaga solo mientras seguís arrastrando adentro.
+  let depth = 0;
+
+  el.addEventListener('dragenter', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    depth += 1;
+    el.classList.add('drag-over');
+  });
+
+  el.addEventListener('dragover', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  });
+
+  ['dragleave', 'dragend'].forEach((evt) => {
+    el.addEventListener(evt, (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) el.classList.remove('drag-over');
+    });
+  });
+
+  el.addEventListener('drop', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    depth = 0;
+    el.classList.remove('drag-over');
+
+    const files = filesFromDropEvent(event);
+    if (!files.length) return;
+    onFiles(multiple ? files : [files[0]]);
+  });
+}
+
+
+/* ---------------- Global permissions ---------------- */
+
+async function loadPermissions() {
+  window.sg.launcherStats().then((result) => {
+    if (!result.ok) return;
+    const s = result.stats;
+    $('#lstats-users').textContent = s.users.knownTotal;
+    $('#lstats-admins').textContent = s.users.admins;
+    $('#lstats-playing-now').textContent = s.activity.playingRightNow;
+  });
+
+  const result = await window.sg.permissions.list();
+  const tbody = $('#permissions-table-body');
+  tbody.innerHTML = '';
+
+  if (!result.ok) {
+    $('#permissions-error').textContent = result.error || 'Could not load permissions.';
+    return;
+  }
+  $('#permissions-error').textContent = '';
+
+  result.permissions.forEach((perm) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><img class="table-avatar" src="https://minotar.net/helm/${encodeURIComponent(perm.username)}/24" alt="" /></td>
+      <td>${escapeHtml(perm.username)}</td>
+      <td>${escapeHtml(perm.type)}</td>
+      <td><button class="btn-icon-danger" data-id="${perm.id}">Remove</button></td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+function initPermissionsView() {
+  $('#nav-permissions').addEventListener('click', async () => {
+    showView('permissions');
+    await loadPermissions();
+    await loadBans();
+    await loadAuditLog();
+  });
+
+  $('#btn-perm-add').addEventListener('click', () => {
+    $('#perm-username').value = '';
+    $('#perm-type').value = 'Admin';
+    $('#perm-modal-error').textContent = '';
+    $('#permission-modal').classList.add('active');
+  });
+
+  $('#btn-perm-cancel').addEventListener('click', () => {
+    $('#permission-modal').classList.remove('active');
+  });
+
+  $('#btn-perm-submit').addEventListener('click', async () => {
+    const username = $('#perm-username').value.trim();
+    const type = $('#perm-type').value;
+
+    if (!username) {
+      $('#perm-modal-error').textContent = 'Enter a Minecraft username.';
+      return;
+    }
+
+    $('#btn-perm-submit').disabled = true;
+    const result = await window.sg.permissions.create({ username, type });
+    $('#btn-perm-submit').disabled = false;
+
+    if (!result.ok) {
+      $('#perm-modal-error').textContent = result.error;
+      return;
+    }
+
+    $('#permission-modal').classList.remove('active');
+    await loadPermissions();
+    showToast(`${type} granted to ${username}`, 'success');
+  });
+
+  $('#permissions-table-body').addEventListener('click', async (event) => {
+    const btn = event.target.closest('button[data-id]');
+    if (!btn) return;
+    if (!(await showConfirm('Remove this permission?', { title: 'Remove permission', confirmText: 'Remove' }))) return;
+
+    await window.sg.permissions.remove(btn.dataset.id);
+    await loadPermissions();
+    showToast('Permission removed', 'success');
+  });
+}
+
+/* ---------------- Blacklist (banned users) ---------------- */
+
+async function loadBans() {
+  const result = await window.sg.bans.list();
+  const tbody = $('#bans-table-body');
+  tbody.innerHTML = '';
+
+  if (!result.ok) {
+    $('#bans-error').textContent = result.error || 'Could not load the blacklist.';
+    return;
+  }
+  $('#bans-error').textContent = '';
+
+  if (!result.bans.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted small" style="text-align:center; padding:24px 0;">No banned users.</td></tr>';
+    return;
+  }
+
+  result.bans.forEach((ban) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><img class="table-avatar" src="https://minotar.net/helm/${encodeURIComponent(ban.username)}/24" alt="" /></td>
+      <td>${escapeHtml(ban.username)}</td>
+      <td>${escapeHtml(ban.reason || '—')}</td>
+      <td>${escapeHtml(ban.bannedBy || '—')}</td>
+      <td><button class="btn-icon-danger" data-id="${ban.id}">Unban</button></td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+function initBansView() {
+  $('#btn-ban-add').addEventListener('click', () => {
+    $('#ban-username').value = '';
+    $('#ban-reason').value = '';
+    $('#ban-modal-error').textContent = '';
+    $('#ban-modal').classList.add('active');
+  });
+
+  $('#btn-ban-cancel').addEventListener('click', () => {
+    $('#ban-modal').classList.remove('active');
+  });
+
+  $('#btn-ban-submit').addEventListener('click', async () => {
+    const username = $('#ban-username').value.trim();
+    const reason = $('#ban-reason').value.trim();
+
+    if (!username) {
+      $('#ban-modal-error').textContent = 'Enter a Minecraft username.';
+      return;
+    }
+
+    $('#btn-ban-submit').disabled = true;
+    const result = await window.sg.bans.create({ username, reason });
+    $('#btn-ban-submit').disabled = false;
+
+    if (!result.ok) {
+      $('#ban-modal-error').textContent = result.error;
+      return;
+    }
+
+    $('#ban-modal').classList.remove('active');
+    await loadBans();
+    showToast(`${username} banned`, 'success');
+  });
+
+  $('#bans-table-body').addEventListener('click', async (event) => {
+    const btn = event.target.closest('button[data-id]');
+    if (!btn) return;
+    if (!(await showConfirm('Unban this user?', { title: 'Remove ban', confirmText: 'Unban' }))) return;
+
+    await window.sg.bans.remove(btn.dataset.id);
+    await loadBans();
+    showToast('User unbanned', 'success');
+  });
+}
+
+/* ---------------- Audit log ---------------- */
+
+const AUDIT_ACTION_LABELS = {
+  'ban.create': 'Banned user',
+  'ban.remove': 'Unbanned user',
+  'permission.create': 'Granted permission',
+  'permission.remove': 'Removed permission',
+  'instancePermission.create': 'Granted instance permission',
+  'instancePermission.remove': 'Removed instance permission',
+  'instance.create': 'Created instance',
+  'instance.update': 'Updated instance',
+  'instance.delete': 'Deleted instance',
+  'instance.clone': 'Cloned instance',
+  'instance.copyFiles': 'Copied files between instances',
+  'instanceImage.upload': 'Uploaded instance image',
+  'library.upload': 'Uploaded file',
+  'library.update': 'Updated file',
+  'library.delete': 'Deleted file',
+  'configFile.upload': 'Uploaded config file',
+  'configFile.update': 'Edited config file',
+  'configFile.delete': 'Deleted config file',
+  'configFile.deleteFolder': 'Deleted config folder',
+  'whitelist.add': 'Added to whitelist',
+  'whitelist.bulkAdd': 'Bulk-added to whitelist',
+  'whitelist.remove': 'Removed from whitelist'
+};
+
+async function loadAuditLog() {
+  const result = await window.sg.auditLog.list();
+  const tbody = $('#audit-table-body');
+  tbody.innerHTML = '';
+
+  if (!result.ok) {
+    $('#audit-error').textContent = result.error || 'Could not load the audit log.';
+    return;
+  }
+  $('#audit-error').textContent = '';
+
+  if (!result.entries.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted small" style="text-align:center; padding:24px 0;">No activity logged yet.</td></tr>';
+    return;
+  }
+
+  result.entries.forEach((entry) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td class="muted small">${new Date(entry.at).toLocaleString()}</td>
+      <td>${escapeHtml(entry.actor)}</td>
+      <td>${escapeHtml(AUDIT_ACTION_LABELS[entry.action] || entry.action)}</td>
+      <td>${escapeHtml(entry.target || '—')}</td>
+      <td class="muted small">${escapeHtml(entry.details || '—')}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+/* ---------------- Libraries / mods ---------------- */
+// Vive en js/mods.js (vista de archivos con detección de actualizaciones,
+// selección múltiple, etc.).
+
+/* ---------------- Whitelist per instance ---------------- */
+
+async function openWhitelistView(instanceId, instanceName) {
+  state.whitelistInstanceId = instanceId;
+  $('#whitelist-subtitle').textContent = `Instance: ${instanceName}`;
+  $('#whitelist-username').value = '';
+  $('#whitelist-error').textContent = '';
+  $('#whitelist-add-avatar').src = 'https://minotar.net/helm/MHF_Question/48';
+  $('.whitelist-add-card').classList.toggle('hidden', !hasPermission('Whitelist Management'));
+  $('#whitelist-bulk-textarea').value = '';
+  $('#whitelist-bulk-result').classList.add('hidden');
+  $('.whitelist-bulk-card').classList.toggle('hidden', !hasPermission('Whitelist Management'));
+
+  showView('whitelist');
+  await loadWhitelist();
+}
+
+async function loadWhitelist() {
+  const result = await window.sg.whitelist.list(state.whitelistInstanceId);
+  const tbody = $('#whitelist-table-body');
+  tbody.innerHTML = '';
+
+  if (!result.ok) {
+    $('#whitelist-error').textContent = result.error || 'Could not load the whitelist.';
+    return;
+  }
+  $('#whitelist-error').textContent = '';
+
+  const canRemove = hasPermission('Whitelist Management');
+
+  result.entries.forEach((entry) => {
+    const tr = document.createElement('tr');
+    const removeBtn = canRemove ? `<button class="btn-icon-danger" data-id="${entry.id}">Remove</button>` : '';
+    tr.innerHTML = `
+      <td><img class="table-avatar" src="https://minotar.net/helm/${encodeURIComponent(entry.username)}/24" alt="" /></td>
+      <td>${escapeHtml(entry.username)}</td>
+      <td>${removeBtn}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+// Mismo criterio que el parseo del lado main (whitelistIpc.js): separa por
+// coma, punto y coma o salto de línea, ignora vacíos y una eventual fila de
+// encabezado, y deduplica preservando el primer casing.
+const WHITELIST_HEADER_WORDS = new Set(['username', 'usuario', 'nick', 'nickname', 'player', 'jugador']);
+
+function parseUsernamesInput(rawText) {
+  const tokens = (rawText || '')
+    .split(/[\r\n,;]+/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .filter((t) => !WHITELIST_HEADER_WORDS.has(t.toLowerCase()));
+
+  const seen = new Set();
+  const result = [];
+  tokens.forEach((t) => {
+    const lower = t.toLowerCase();
+    if (seen.has(lower)) return;
+    seen.add(lower);
+    result.push(t);
+  });
+  return result;
+}
+
+function initWhitelistView() {
+  $('#whitelist-username').addEventListener('input', () => {
+    const val = $('#whitelist-username').value.trim();
+    $('#whitelist-add-avatar').src = `https://minotar.net/helm/${encodeURIComponent(val || 'MHF_Question')}/48`;
+  });
+
+  $('#btn-whitelist-add').addEventListener('click', async () => {
+    const username = $('#whitelist-username').value.trim();
+    if (!username) return;
+
+    const result = await window.sg.whitelist.add(state.whitelistInstanceId, username);
+    if (!result.ok) {
+      $('#whitelist-error').textContent = result.error;
+      return;
+    }
+
+    $('#whitelist-username').value = '';
+    $('#whitelist-error').textContent = '';
+    $('#whitelist-add-avatar').src = 'https://minotar.net/helm/MHF_Question/48';
+    await loadWhitelist();
+    showToast(`${username} added to the whitelist`, 'success');
+  });
+
+  $('#whitelist-table-body').addEventListener('click', async (event) => {
+    const btn = event.target.closest('button[data-id]');
+    if (!btn) return;
+    if (!(await showConfirm('Remove this player from the whitelist?', { title: 'Remove from whitelist', confirmText: 'Remove' }))) return;
+
+    await window.sg.whitelist.remove(state.whitelistInstanceId, btn.dataset.id);
+    await loadWhitelist();
+    showToast('Removed from the whitelist', 'success');
+  });
+
+  $('#btn-whitelist-import-csv').addEventListener('click', async () => {
+    const result = await window.sg.whitelist.pickCsv();
+    if (!result) return;
+
+    if (result.error) {
+      $('#whitelist-error').textContent = result.error;
+      return;
+    }
+
+    const textarea = $('#whitelist-bulk-textarea');
+    const existing = parseUsernamesInput(textarea.value);
+    const merged = parseUsernamesInput([...existing, ...result.usernames].join('\n'));
+    textarea.value = merged.join('\n');
+    $('#whitelist-error').textContent = '';
+    showToast(`${result.usernames.length} nick(s) loaded from the CSV`, 'success');
+  });
+
+  $('#btn-whitelist-bulk-add').addEventListener('click', async () => {
+    const usernames = parseUsernamesInput($('#whitelist-bulk-textarea').value);
+    const resultEl = $('#whitelist-bulk-result');
+
+    if (!usernames.length) {
+      $('#whitelist-error').textContent = 'Add at least one nick first.';
+      return;
+    }
+
+    $('#btn-whitelist-bulk-add').disabled = true;
+    const result = await window.sg.whitelist.bulkAdd(state.whitelistInstanceId, usernames);
+    $('#btn-whitelist-bulk-add').disabled = false;
+
+    if (!result.ok) {
+      $('#whitelist-error').textContent = result.error;
+      return;
+    }
+
+    $('#whitelist-error').textContent = '';
+    $('#whitelist-bulk-textarea').value = '';
+    resultEl.textContent = result.skipped.length
+      ? `${result.added.length} added, ${result.skipped.length} already on the list.`
+      : `${result.added.length} added.`;
+    resultEl.classList.remove('hidden');
+
+    await loadWhitelist();
+    showToast(`${result.added.length} player(s) added to the whitelist`, 'success');
+  });
+}
+
+/* ---------------- Instance-scoped permissions ---------------- */
+
+async function openInstancePermissionsView(instanceId, instanceName) {
+  state.instancePermScopeId = instanceId;
+  $('#instance-permissions-subtitle').textContent = `Instance: ${instanceName}`;
+  $('#instance-perm-username').value = '';
+  $('#instance-permissions-error').textContent = '';
+  $('#instance-perm-add-avatar').src = 'https://minotar.net/helm/MHF_Question/48';
+
+  showView('instance-permissions');
+  await loadInstancePermissions();
+}
+
+async function loadInstancePermissions() {
+  const result = await window.sg.instancePermissions.list(state.instancePermScopeId);
+  const tbody = $('#instance-permissions-table-body');
+  tbody.innerHTML = '';
+
+  if (!result.ok) {
+    $('#instance-permissions-error').textContent = result.error || 'Could not load permissions.';
+    return;
+  }
+  $('#instance-permissions-error').textContent = '';
+
+  result.permissions.forEach((perm) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><img class="table-avatar" src="https://minotar.net/helm/${encodeURIComponent(perm.username)}/24" alt="" /></td>
+      <td>${escapeHtml(perm.username)}</td>
+      <td>${escapeHtml(perm.type)}</td>
+      <td><button class="btn-icon-danger" data-id="${perm.id}">Remove</button></td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  if (!result.permissions.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="muted small" style="text-align:center; padding:24px 0;">No instance-specific permissions yet.</td></tr>';
+  }
+}
+
+function initInstancePermissionsView() {
+  $('#instance-perm-username').addEventListener('input', () => {
+    const val = $('#instance-perm-username').value.trim();
+    $('#instance-perm-add-avatar').src = `https://minotar.net/helm/${encodeURIComponent(val || 'MHF_Question')}/48`;
+  });
+
+  $('#btn-instance-perm-add').addEventListener('click', async () => {
+    const username = $('#instance-perm-username').value.trim();
+    const type = $('#instance-perm-type').value;
+    if (!username) return;
+
+    const result = await window.sg.instancePermissions.create(state.instancePermScopeId, { username, type });
+    if (!result.ok) {
+      $('#instance-permissions-error').textContent = result.error;
+      return;
+    }
+
+    $('#instance-perm-username').value = '';
+    $('#instance-permissions-error').textContent = '';
+    $('#instance-perm-add-avatar').src = 'https://minotar.net/helm/MHF_Question/48';
+    await loadInstancePermissions();
+    showToast(`${type} granted to ${username} for this instance`, 'success');
+  });
+
+  $('#instance-permissions-table-body').addEventListener('click', async (event) => {
+    const btn = event.target.closest('button[data-id]');
+    if (!btn) return;
+    if (!(await showConfirm('Remove this instance permission?', { title: 'Remove permission', confirmText: 'Remove' }))) return;
+
+    await window.sg.instancePermissions.remove(state.instancePermScopeId, btn.dataset.id);
+    await loadInstancePermissions();
+    showToast('Permission removed', 'success');
+  });
+}
+
+/* ---------------- Config file browser/editor (lives inside Edit files) ---------------- */
+
+async function loadConfigFiles() {
+  const result = await window.sg.configFiles.list(state.librariesScope);
+  if (!result.ok) {
+    $('#config-files-error').textContent = result.error || 'Could not load config files.';
+    return;
+  }
+  $('#config-files-error').textContent = '';
+  state.configFilesList = result.files.filter((f) => (f.category || 'config') === state.librariesCategory);
+  state.configFilesSelectedId = null;
+  $('#config-files-editor').classList.add('hidden');
+  $('#config-files-empty-hint').classList.remove('hidden');
+  renderConfigFilesList();
+}
+
+function fileKindIcon(kind) {
+  if (kind === 'image') {
+    return '<svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M21 19V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M6 2h9l5 5v13a2 2 0 01-2 2H6a2 2 0 01-2-2V4a2 2 0 012-2zm8 1.5V8h4.5L14 3.5z"/></svg>';
+}
+
+function buildConfigFileTree(files) {
+  const root = { type: 'folder', name: '', path: '', children: new Map() };
+
+  files.forEach((file) => {
+    const parts = file.relativePath.split('/');
+    let current = root;
+
+    parts.forEach((part, index) => {
+      const isLast = index === parts.length - 1;
+
+      if (isLast) {
+        current.children.set(`file:${part}`, { type: 'file', name: part, file });
+        return;
+      }
+
+      const key = `folder:${part}`;
+      if (!current.children.has(key)) {
+        const folderPath = current.path ? `${current.path}/${part}` : part;
+        current.children.set(key, { type: 'folder', name: part, path: folderPath, children: new Map() });
+      }
+      current = current.children.get(key);
+    });
+  });
+
+  return root;
+}
+
+function expandAncestorFolders(relativePath) {
+  const parts = relativePath.split('/');
+  parts.pop(); // el archivo en sí no es carpeta
+  let acc = '';
+  parts.forEach((part) => {
+    acc = acc ? `${acc}/${part}` : part;
+    state.configFilesExpandedFolders.add(acc);
+  });
+}
+
+function renderConfigFileTreeNode(node, depth, container) {
+  const entries = [...node.children.values()].sort((a, b) => {
+    if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  entries.forEach((entry) => {
+    if (entry.type === 'folder') {
+      const isExpanded = state.configFilesExpandedFolders.has(entry.path);
+
+      const row = document.createElement('div');
+      row.className = 'config-files-list-item config-files-tree-folder';
+      row.style.paddingLeft = `${12 + depth * 16}px`;
+      row.innerHTML = `
+        <svg viewBox="0 0 24 24" width="12" height="12" class="config-files-tree-chevron ${isExpanded ? 'expanded' : ''}"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+        <svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M10 4l2 2h8a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V6a2 2 0 012-2h6z"/></svg>
+        <span class="config-files-tree-folder-name">${escapeHtml(entry.name)}</span>
+        <button type="button" class="config-files-tree-folder-delete" data-folder-path="${escapeHtml(entry.path)}" title="Delete this folder">
+          <svg viewBox="0 0 24 24" width="13" height="13"><path fill="currentColor" d="M6 7h12l-1 13a2 2 0 01-2 2H9a2 2 0 01-2-2L6 7zm3-3h6l1 2H8l1-2zM4 7h16" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg>
+        </button>
+      `;
+      row.addEventListener('click', (event) => {
+        if (event.target.closest('.config-files-tree-folder-delete')) return;
+        if (state.configFilesExpandedFolders.has(entry.path)) {
+          state.configFilesExpandedFolders.delete(entry.path);
+        } else {
+          state.configFilesExpandedFolders.add(entry.path);
+        }
+        renderConfigFilesList();
+      });
+      row.querySelector('.config-files-tree-folder-delete').addEventListener('click', (event) => {
+        event.stopPropagation();
+        deleteConfigFilesFolder(entry.path);
+      });
+      container.appendChild(row);
+
+      if (isExpanded) {
+        renderConfigFileTreeNode(entry, depth + 1, container);
+      }
+    } else {
+      const row = document.createElement('div');
+      row.className = 'config-files-list-item' + (entry.file.id === state.configFilesSelectedId ? ' active' : '');
+      row.style.paddingLeft = `${12 + depth * 16 + 16}px`;
+      row.innerHTML = `${fileKindIcon(entry.file.kind)}<span>${escapeHtml(entry.name)}</span>`;
+      row.addEventListener('click', () => selectConfigFile(entry.file.id));
+      container.appendChild(row);
+    }
+  });
+}
+
+function renderConfigFilesList() {
+  const query = ($('#config-files-search').value || '').trim().toLowerCase();
+  const container = $('#config-files-list');
+  container.innerHTML = '';
+
+  if (!state.configFilesList.length) {
+    container.innerHTML = '<p class="muted small" style="padding:14px;">No files yet.</p>';
+    return;
+  }
+
+  // Buscando: mostramos plano con la ruta completa (más fácil de escanear).
+  // Sin buscar: árbol de carpetas, colapsable.
+  if (query) {
+    const filtered = state.configFilesList.filter((f) => f.relativePath.toLowerCase().includes(query));
+    if (!filtered.length) {
+      container.innerHTML = '<p class="muted small" style="padding:14px;">No matches.</p>';
+      return;
+    }
+    filtered.forEach((file) => {
+      const row = document.createElement('div');
+      row.className = 'config-files-list-item' + (file.id === state.configFilesSelectedId ? ' active' : '');
+      row.innerHTML = `${fileKindIcon(file.kind)}<span>${escapeHtml(file.relativePath)}</span>`;
+      row.addEventListener('click', () => selectConfigFile(file.id));
+      container.appendChild(row);
+    });
+    return;
+  }
+
+  const tree = buildConfigFileTree(state.configFilesList);
+  renderConfigFileTreeNode(tree, 0, container);
+}
+
+async function selectConfigFile(fileId) {
+  const file = state.configFilesList.find((f) => f.id === fileId);
+  if (!file) return;
+
+  state.configFilesSelectedId = fileId;
+  expandAncestorFolders(file.relativePath);
+  renderConfigFilesList();
+
+  $('#config-files-empty-hint').classList.add('hidden');
+  $('#config-files-editor').classList.remove('hidden');
+  $('#config-files-editor-path').textContent = file.relativePath;
+
+  const textArea = $('#config-files-editor-content');
+  const image = $('#config-files-editor-image');
+  const binaryHint = $('#config-files-editor-binary-hint');
+  const saveBtn = $('#btn-config-file-save');
+
+  textArea.classList.add('hidden');
+  image.classList.add('hidden');
+  binaryHint.classList.add('hidden');
+  saveBtn.classList.add('hidden');
+
+  if (file.kind === 'text') {
+    const result = await window.sg.configFiles.getContent(state.librariesScope, fileId);
+    if (!result.ok) {
+      $('#config-files-error').textContent = result.error;
+      return;
+    }
+    textArea.value = result.content;
+    textArea.classList.remove('hidden');
+    saveBtn.classList.remove('hidden');
+  } else if (file.kind === 'image') {
+    image.src = `${window.sg.config.apiBaseUrl}/api/instances/${state.librariesScope}/config-files/${fileId}/download`;
+    image.classList.remove('hidden');
+  } else {
+    binaryHint.classList.remove('hidden');
+  }
+}
+
+async function deleteConfigFilesFolder(folderPath) {
+  const prefix = `${folderPath}/`;
+  const affectedCount = state.configFilesList.filter((f) => f.relativePath.startsWith(prefix)).length;
+
+  const confirmed = await showConfirm(
+    `Delete "${folderPath}" and everything inside it (${affectedCount} file${affectedCount === 1 ? '' : 's'})? This can't be undone.`,
+    { title: 'Delete folder', confirmText: 'Delete folder' }
+  );
+  if (!confirmed) return;
+
+  const result = await window.sg.configFiles.removeFolder(state.librariesScope, folderPath, state.librariesCategory);
+  if (!result.ok) {
+    $('#config-files-error').textContent = result.error;
+    return;
+  }
+
+  // Si el archivo que estaba abierto en el editor vivía dentro de la carpeta
+  // borrada, hay que cerrar el editor -- ya no existe.
+  const selected = state.configFilesList.find((f) => f.id === state.configFilesSelectedId);
+  if (selected && selected.relativePath.startsWith(prefix)) {
+    state.configFilesSelectedId = null;
+    $('#config-files-editor').classList.add('hidden');
+    $('#config-files-empty-hint').classList.remove('hidden');
+  }
+
+  state.configFilesExpandedFolders.delete(folderPath);
+  $('#config-files-error').textContent = '';
+  await loadConfigFiles();
+  showToast(`Folder deleted (${result.deleted} file(s))`, 'success');
+}
+
+function initConfigFilesView() {
+  $('#config-files-search').addEventListener('input', () => renderConfigFilesList());
+
+  $('#btn-config-file-save').addEventListener('click', async () => {
+    if (!state.configFilesSelectedId) return;
+    const content = $('#config-files-editor-content').value;
+
+    $('#btn-config-file-save').disabled = true;
+    const result = await window.sg.configFiles.updateContent(state.librariesScope, state.configFilesSelectedId, content);
+    $('#btn-config-file-save').disabled = false;
+
+    if (!result.ok) {
+      $('#config-files-error').textContent = result.error;
+      return;
+    }
+    $('#config-files-error').textContent = '';
+    showToast('File saved', 'success');
+    await loadConfigFiles();
+  });
+
+  $('#btn-config-file-delete').addEventListener('click', async () => {
+    if (!state.configFilesSelectedId) return;
+    if (!(await showConfirm('Delete this file?', { title: 'Delete file', confirmText: 'Delete' }))) return;
+
+    const result = await window.sg.configFiles.remove(state.librariesScope, state.configFilesSelectedId);
+    if (!result.ok) {
+      $('#config-files-error').textContent = result.error;
+      return;
+    }
+
+    state.configFilesSelectedId = null;
+    $('#config-files-editor').classList.add('hidden');
+    $('#config-files-empty-hint').classList.remove('hidden');
+    await loadConfigFiles();
+    showToast('File deleted', 'success');
+  });
+
+  // --- Upload modal ---
+  $('#btn-config-file-upload').addEventListener('click', () => {
+    state.configFilesPickedFiles = [];
+    renderConfigPickedFilesList();
+    $('#config-upload-template-only').checked = false;
+    $('#config-upload-error').textContent = '';
+    $('#config-file-upload-modal').classList.add('active');
+  });
+
+  $('#btn-config-upload-cancel').addEventListener('click', () => {
+    $('#config-file-upload-modal').classList.remove('active');
+  });
+
+  $('#btn-config-upload-pick').addEventListener('click', async () => {
+    const picked = await window.sg.configFiles.pickFile();
+    if (!picked) return;
+    state.configFilesPickedFiles = [...state.configFilesPickedFiles, ...picked];
+    renderConfigPickedFilesList();
+  });
+
+  $('#btn-config-upload-pick-folder').addEventListener('click', async () => {
+    const picked = await window.sg.configFiles.pickFolder();
+    if (!picked) return;
+    state.configFilesPickedFiles = [...state.configFilesPickedFiles, ...picked];
+    renderConfigPickedFilesList();
+  });
+
+  const addDroppedPaths = async (rawPaths) => {
+    if (!rawPaths.length) return;
+    const expanded = await window.sg.configFiles.expandDroppedPaths(rawPaths);
+    if (!expanded || !expanded.length) return;
+    state.configFilesPickedFiles = [...state.configFilesPickedFiles, ...expanded];
+    renderConfigPickedFilesList();
+  };
+
+  // Zonas de drop propias (no makeDropZone) porque acá hace falta un viaje
+  // a IPC para expandir carpetas sueltas — el renderer no tiene fs.
+  [$('#btn-config-upload-pick'), $('#btn-config-upload-pick-folder')].forEach((zone) => {
+    ['dragenter', 'dragover'].forEach((evt) => {
+      zone.addEventListener(evt, (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        zone.classList.add('drag-over');
+      });
+    });
+    ['dragleave', 'dragend'].forEach((evt) => {
+      zone.addEventListener(evt, (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        zone.classList.remove('drag-over');
+      });
+    });
+    zone.addEventListener('drop', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      zone.classList.remove('drag-over');
+      const dropped = event.dataTransfer && event.dataTransfer.files ? Array.from(event.dataTransfer.files) : [];
+      const rawPaths = dropped.map((f) => droppedPath(f)).filter(Boolean);
+      addDroppedPaths(rawPaths);
+    });
+  });
+
+  $('#config-picked-list').addEventListener('click', (event) => {
+    const btn = event.target.closest('button[data-remove-index]');
+    if (!btn) return;
+    const idx = parseInt(btn.dataset.removeIndex, 10);
+    state.configFilesPickedFiles.splice(idx, 1);
+    renderConfigPickedFilesList();
+  });
+
+  $('#btn-config-upload-confirm').addEventListener('click', async () => {
+    if (!state.configFilesPickedFiles.length) {
+      $('#config-upload-error').textContent = 'Choose at least one file or folder first.';
+      return;
+    }
+
+    $('#btn-config-upload-confirm').disabled = true;
+    $('#config-upload-error').textContent = '';
+
+    const templateOnly = $('#config-upload-template-only').checked;
+    let failedFile = null;
+    let lastRelativePath = null;
+
+    for (let i = 0; i < state.configFilesPickedFiles.length; i += 1) {
+      const file = state.configFilesPickedFiles[i];
+      const folderInput = $(`.config-picked-folder[data-index="${i}"]`);
+      const folder = folderInput ? folderInput.value.trim() : (file.relativeFolder || '');
+
+      const result = await window.sg.configFiles.upload(state.librariesScope, {
+        filePath: file.filePath,
+        fileName: file.fileName,
+        folder,
+        templateOnly,
+        category: state.librariesCategory
+      });
+
+      if (!result.ok) {
+        failedFile = { fileName: file.fileName, error: result.error };
+        break;
+      }
+      lastRelativePath = result.relativePath;
+    }
+
+    $('#btn-config-upload-confirm').disabled = false;
+
+    if (failedFile) {
+      $('#config-upload-error').textContent = `Failed on "${failedFile.fileName}": ${failedFile.error}`;
+      return;
+    }
+
+    $('#config-file-upload-modal').classList.remove('active');
+    if (lastRelativePath) expandAncestorFolders(lastRelativePath);
+    await loadConfigFiles();
+    showToast(`${state.configFilesPickedFiles.length} file(s) uploaded`, 'success');
+  });
+}
+
+function renderConfigPickedFilesList() {
+  const container = $('#config-picked-list');
+  container.innerHTML = '';
+
+  if (!state.configFilesPickedFiles.length) {
+    container.innerHTML = '<p class="muted small lib-picked-empty">No files chosen yet.</p>';
+    return;
+  }
+
+  state.configFilesPickedFiles.forEach((file, index) => {
+    const row = document.createElement('div');
+    row.className = 'lib-picked-row';
+    row.innerHTML = `
+      <div class="lib-picked-row-header">
+        <div class="lib-picked-row-title">
+          <svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M6 2h9l5 5v13a2 2 0 01-2 2H6a2 2 0 01-2-2V4a2 2 0 012-2zm8 1.5V8h4.5L14 3.5z"/></svg>
+          <span class="lib-picked-filename">${escapeHtml(file.relativeFolder ? `${file.relativeFolder}/${file.fileName}` : file.fileName)}</span>
+        </div>
+        <button type="button" class="lib-picked-remove" data-remove-index="${index}" title="Remove">&times;</button>
+      </div>
+      <div class="lib-picked-row-fields single-field">
+        <input type="text" class="config-picked-folder" data-index="${index}" value="${escapeHtml(file.relativeFolder || '')}" placeholder="Folder path (leave empty for the config/ root)" />
+      </div>
+    `;
+    container.appendChild(row);
+  });
+}
+
+/* ---------------- Settings ---------------- */
+
+const settingsState = { javaMode: 'auto', totalMemoryMb: 8192 };
+
+function mbLabel(mb) {
+  const gb = mb / 1024;
+  return Number.isInteger(gb) ? `${gb} GB` : `${gb.toFixed(1)} GB`;
+}
+
+function syncMemoryUi(fromRange) {
+  const range = $('#settings-max-memory-range');
+  const maxInput = $('#settings-max-memory');
+  if (fromRange) maxInput.value = range.value;
+  else range.value = maxInput.value;
+  const value = parseInt(maxInput.value, 10) || 0;
+  $('#settings-max-memory-label').textContent = mbLabel(value);
+  const share = value / settingsState.totalMemoryMb;
+  $('#settings-max-memory-label').classList.toggle('warn', share > 0.75);
+  $('#settings-ram-hint').textContent = share > 0.75
+    ? `That leaves little RAM for Windows and Discord (this PC has ${mbLabel(settingsState.totalMemoryMb)})`
+    : `How much RAM Minecraft can use (this PC has ${mbLabel(settingsState.totalMemoryMb)})`;
+  const pct = ((value - range.min) / (range.max - range.min)) * 100;
+  range.style.setProperty('--fill', `${Math.max(0, Math.min(100, pct))}%`);
+}
+
+function setJavaMode(mode) {
+  settingsState.javaMode = mode === 'custom' ? 'custom' : 'auto';
+  document.querySelectorAll('#settings-java-mode button').forEach((b) => {
+    const active = b.dataset.mode === settingsState.javaMode;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
+  $('#settings-java-custom').classList.toggle('hidden', settingsState.javaMode !== 'custom');
+}
+
+async function loadJavaStatus() {
+  const status = await window.sg.java.status();
+  const el = $('#settings-java-status');
+  if (!status || !status.ok) {
+    el.textContent = '';
+    return;
+  }
+  const installed = status.installed.map((r) => r.version || r.component).join(', ');
+  el.textContent = installed
+    ? `Downloaded by SG-Client: Java ${installed}`
+    : 'Nothing downloaded yet. The right Java is fetched the first time you press Play.';
+}
+
+function applyReduceMotion(on) {
+  document.body.classList.toggle('reduce-motion', !!on);
+}
+
+async function loadSettingsView() {
+  const [result, sys] = await Promise.all([window.sg.settings.get(), window.sg.system.info()]);
+  if (!result.ok) {
+    $('#settings-error').textContent = result.error || 'Could not load settings.';
+    return;
+  }
+
+  if (sys && sys.ok) settingsState.totalMemoryMb = sys.totalMemoryMb;
+  const total = settingsState.totalMemoryMb;
+  const maxSlider = Math.max(2048, Math.floor((total - 512) / 512) * 512);
+  const range = $('#settings-max-memory-range');
+  range.min = 1024;
+  range.max = maxSlider;
+  $('#range-max-label').textContent = mbLabel(maxSlider);
+
+  const settings = result.settings;
+  $('#settings-min-memory').value = settings.minMemoryMb;
+  $('#settings-max-memory').value = settings.maxMemoryMb;
+  syncMemoryUi(false);
+  $('#settings-jvm-args').value = settings.jvmArgs || '';
+  setJavaMode(settings.javaMode);
+  $('#settings-java-path').value = settings.javaPath || '';
+  $('#settings-java-test').textContent = '';
+  $('#settings-game-width').value = settings.gameWidth || 0;
+  $('#settings-game-height').value = settings.gameHeight || 0;
+  $('#settings-fullscreen').checked = !!settings.fullscreen;
+  $('#settings-on-launch').value = settings.onLaunch || 'minimize';
+  $('#settings-reduce-motion').checked = !!settings.reduceMotion;
+  $('#settings-version').textContent = `SG-Client v${window.sg.config.appVersion}`;
+  $('#settings-error').textContent = '';
+  loadJavaStatus();
+}
+
+async function openSettings() {
+  showView('settings');
+  await loadSettingsView();
+}
+
+function initSettingsView() {
+  $('#btn-open-logs').addEventListener('click', () => window.sg.app.openLogs());
+  $('#btn-open-game-folder').addEventListener('click', () => window.sg.app.openGameFolder());
+  $('#btn-clear-cache').addEventListener('click', async () => {
+    const result = await window.sg.app.clearCache();
+    showToast(result.ok ? 'Download cache cleared' : (result.error || 'Could not clear the cache'), result.ok ? 'success' : 'error');
+  });
+
+  $('#sidebar-avatar').addEventListener('click', openSettings);
+  if ($('#nav-settings')) $('#nav-settings').addEventListener('click', openSettings);
+
+  $('#settings-max-memory-range').addEventListener('input', () => syncMemoryUi(true));
+  $('#settings-max-memory').addEventListener('input', () => syncMemoryUi(false));
+
+  document.querySelectorAll('#settings-java-mode button').forEach((b) => {
+    b.addEventListener('click', () => setJavaMode(b.dataset.mode));
+  });
+
+  $('#btn-java-pick').addEventListener('click', async () => {
+    const result = await window.sg.java.pickExecutable();
+    if (!result || result.canceled) return;
+    if (!result.ok) {
+      $('#settings-java-test').textContent = result.error;
+      return;
+    }
+    $('#settings-java-path').value = result.path;
+    $('#settings-java-test').textContent = `Works: ${result.version}`;
+  });
+
+  $('#btn-settings-save').addEventListener('click', async () => {
+    const minMemoryMb = parseInt($('#settings-min-memory').value, 10) || 1024;
+    const maxMemoryMb = parseInt($('#settings-max-memory').value, 10) || 4096;
+    const jvmArgs = $('#settings-jvm-args').value.trim();
+
+    if (minMemoryMb > maxMemoryMb) {
+      $('#settings-error').textContent = 'Minimum memory cannot be higher than maximum.';
+      return;
+    }
+    if (settingsState.javaMode === 'custom' && !$('#settings-java-path').value.trim()) {
+      $('#settings-error').textContent = 'Choose a Java executable, or switch Java back to Automatic.';
+      return;
+    }
+
+    $('#btn-settings-save').disabled = true;
+    const result = await window.sg.settings.save({
+      minMemoryMb,
+      maxMemoryMb,
+      jvmArgs,
+      javaMode: settingsState.javaMode,
+      javaPath: $('#settings-java-path').value.trim(),
+      gameWidth: parseInt($('#settings-game-width').value, 10) || 0,
+      gameHeight: parseInt($('#settings-game-height').value, 10) || 0,
+      fullscreen: $('#settings-fullscreen').checked,
+      onLaunch: $('#settings-on-launch').value,
+      reduceMotion: $('#settings-reduce-motion').checked
+    });
+    $('#btn-settings-save').disabled = false;
+
+    if (!result.ok) {
+      $('#settings-error').textContent = result.error || 'Could not save settings.';
+      return;
+    }
+
+    $('#settings-error').textContent = '';
+    applyReduceMotion(result.settings.reduceMotion);
+    // El backend del launcher puede ajustar valores (rango de RAM, flags).
+    $('#settings-min-memory').value = result.settings.minMemoryMb;
+    $('#settings-max-memory').value = result.settings.maxMemoryMb;
+    $('#settings-jvm-args').value = result.settings.jvmArgs;
+    syncMemoryUi(false);
+
+    if (result.rejectedJvmArgs && result.rejectedJvmArgs.length) {
+      showToast(`Saved. Removed unsafe JVM flags: ${result.rejectedJvmArgs.join(' ')}`, 'info');
+    } else {
+      showToast('Settings saved', 'success');
+    }
+  });
+}
+
+/* ---------------- Auto-updates ---------------- */
+
+function initUpdater() {
+  // El update ahora se instala al abrir (ventana de progreso aparte, antes de
+  // que exista esta ventana). Esto queda solo por si el main process vuelve a
+  // avisar un update en curso.
+  window.sg.updater.onInstalling((data) => {
+    showToast(`Installing update v${data.version}…`, 'info');
+  });
+}
+
+/* ---------------- Bootstrap ---------------- */
+
+document.addEventListener('DOMContentLoaded', () => {
+  // Sin esto, soltar un archivo en cualquier parte de la ventana que no sea
+  // una zona de drop específica hace que Electron intente "navegar" a ese
+  // archivo (lo abre como si fuera una URL) y rompe la app entera.
+  window.addEventListener('dragover', (event) => event.preventDefault());
+  window.addEventListener('drop', (event) => event.preventDefault());
+
+  initTitlebar();
+  initLogin();
+  initLogout();
+  initBannedWatcher();
+  initCrashToast();
+  initInstanceForm();
+  initContextMenu();
+  initPlayView();
+  initPermissionsView();
+  initBansView();
+  initLibrariesView();
+  initWhitelistView();
+  initInstancePermissionsView();
+  initConfigFilesView();
+  initHomeSearch();
+  initSettingsView();
+  initSkinsView();
+  initUpdater();
+  window.sg.settings.get().then((r) => r && r.ok && applyReduceMotion(r.settings.reduceMotion)).catch(() => {});
+  window.sg.instances.running().then((r) => {
+    if (r && r.ok) r.running.forEach((x) => state.runningIds.add(x.id));
+  }).catch(() => {});
+  checkSession();
+});

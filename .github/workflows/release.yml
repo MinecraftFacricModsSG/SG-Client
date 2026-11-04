@@ -1,0 +1,96 @@
+# Compila y publica SG-Client en el repo público SG-Client-Releases al pushear un
+# tag "vX.Y.Z" (el mismo número que "version" en package.json).
+#
+# Windows primero, luego macOS y luego Linux (needs) para que no se pisen
+# creando el mismo release de GitHub a la vez. Cada uno sube su latest*.yml,
+# que es lo que lee el auto-updater.
+#
+# Secrets obligatorios (repo SG-Client -> Settings -> Secrets and variables -> Actions):
+#   RELEASES_REPO_TOKEN   token con permiso para publicar releases en SG-Client-Releases
+# Secrets OPCIONALES para firmar + notarizar en Mac (ver README, "macOS"):
+#   CSC_LINK, CSC_KEY_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID
+# Si no existen, la app Mac se firma "ad-hoc" y todo sigue funcionando.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+# El token del propio workflow solo necesita leer el código; para publicar se
+# usa RELEASES_REPO_TOKEN (otro repo).
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: El tag tiene que coincidir con package.json
+        run: |
+          PKG="v$(node -p "require('./package.json').version")"
+          if [ "$PKG" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::El tag ${GITHUB_REF_NAME} no coincide con package.json ($PKG). Subí la versión en package.json."
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
+  windows:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx electron-builder --win --publish always
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+
+  macos:
+    needs: windows
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx electron-builder --mac --publish always
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          # Opcionales (vacíos = sin certificado -> firma ad-hoc):
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+  linux:
+    needs: macos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx electron-builder --linux --publish always
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}

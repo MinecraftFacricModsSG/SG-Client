@@ -1,0 +1,934 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>SG-Client</title>
+  <link rel="stylesheet" href="css/theme.css" />
+  <link rel="stylesheet" href="css/sg.css" />
+</head>
+<body>
+
+  <div class="titlebar">
+    <div class="titlebar-drag">
+      <span class="titlebar-logo"><span class="sg-mark" aria-hidden="true">SG</span><span class="titlebar-logo-word">SG-Client</span></span>
+      <span class="titlebar-version" id="titlebar-version"></span>
+    </div>
+    <div class="titlebar-controls">
+      <button id="btn-minimize" class="titlebar-btn" title="Minimize">&#8211;</button>
+      <button id="btn-maximize" class="titlebar-btn" title="Maximize">&#9723;</button>
+      <button id="btn-close" class="titlebar-btn titlebar-btn-close" title="Close">&#10005;</button>
+    </div>
+  </div>
+
+  <main class="app-shell">
+
+    <!-- Initial loading view while silent login is attempted -->
+    <section id="view-loading" class="view active">
+      <div class="center-box">
+        <div class="block-loader" aria-hidden="true"><span></span><span></span><span></span></div>
+        <p class="muted" id="loading-text">Signing in…</p>
+      </div>
+    </section>
+
+    <!-- Login view -->
+    <section id="view-login" class="view">
+      <div class="login-stage">
+        <div class="login-art" aria-hidden="true"></div>
+        <div class="login-panel">
+          <div class="login-wordmark" aria-label="SG-Client">SG<span>-Client</span></div>
+          <p class="login-lead">Your instances, your mods, one Play button. Sign in with the Microsoft account that owns Minecraft: Java Edition.</p>
+
+          <button id="btn-login" class="btn btn-primary btn-block btn-login-main" type="button">
+            <svg viewBox="0 0 23 23" width="16" height="16" class="ms-logo" aria-hidden="true"><path fill="#f35325" d="M1 1h10v10H1z"/><path fill="#81bc06" d="M12 1h10v10H12z"/><path fill="#05a6f0" d="M1 12h10v10H1z"/><path fill="#ffba08" d="M12 12h10v10H12z"/></svg>
+            <span id="btn-login-label">Sign in with Microsoft</span>
+          </button>
+          <button id="btn-login-cancel" class="btn btn-ghost btn-small hidden" type="button">Cancel sign-in</button>
+          <button id="btn-login-retry" class="btn btn-ghost btn-small hidden" type="button">Retry saved session</button>
+          <p id="login-error" class="error-text" role="alert"></p>
+          <p class="login-footnote muted small">The sign-in page opens in your browser. SG-Client never sees your password.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- View: unauthorized (no visible instances for this user) -->
+    <section id="view-unauthorized" class="view">
+      <div class="center-box unauthorized-box">
+        <h1 class="unauthorized-title">Unauthorized</h1>
+        <p class="muted unauthorized-text">Membership to instances is restricted at this moment. If you are anticipating participation in an event, kindly provide your Minecraft username to the event organizer via the appropriate Discord channel.</p>
+        <p class="muted">You are currently logged in as <strong id="unauthorized-username"></strong></p>
+        <button id="btn-unauthorized-logout" class="btn btn-danger-solid">Log Out</button>
+      </div>
+    </section>
+
+    <!-- View: banned (blacklisted account) -->
+    <section id="view-banned" class="view">
+      <div class="center-box banned-box">
+        <h1 class="banned-title">Account Banned</h1>
+        <p class="muted banned-text">This account has been banned from SG-Client and cannot sign in.</p>
+        <p class="muted banned-reason hidden" id="banned-reason"></p>
+        <button id="btn-banned-logout" class="btn btn-danger-solid">Log Out</button>
+      </div>
+    </section>
+
+    <!-- Persistent sidebar: visible on Home, Play and the form -->
+    <aside class="sidebar hidden" id="app-sidebar">
+      <div class="sidebar-icon sidebar-icon-active" id="nav-home" title="Home">
+        <svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M12 3l9 8h-3v9h-5v-6H11v6H6v-9H3l9-8z"/></svg>
+      </div>
+      <div class="sidebar-icon" id="nav-permissions" title="Global permissions">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M12 12c2.7 0 8 1.34 8 4v2H4v-2c0-2.66 5.3-4 8-4zm0-2a4 4 0 110-8 4 4 0 010 8z"/></svg>
+      </div>
+      <div class="sidebar-icon" id="nav-libraries" title="Global Files">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M21 16.5l-9 5-9-5v-9l9-5 9 5v9zM12 4.15L5 8.09v7.82l7 3.94 7-3.94V8.09l-7-3.94z"/></svg>
+      </div>
+
+      <div class="sidebar-icon" id="nav-skins" title="Skins">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M16 2a4 4 0 01-8 0L2.5 5 4.8 10 8 8.8V22h8V8.8l3.2 1.2 2.3-5L16 2z"/></svg>
+      </div>
+
+      <div class="sidebar-instances" id="sidebar-instances"></div>
+
+      <div class="sidebar-spacer"></div>
+      <div class="sidebar-add" id="nav-create" title="New instance">+</div>
+      <div class="sidebar-icon" id="nav-settings" title="Settings">
+        <svg viewBox="0 0 24 24" width="21" height="21"><path fill="currentColor" d="M19.4 13a7.7 7.7 0 000-2l2.1-1.6-2-3.4-2.5 1a7.4 7.4 0 00-1.7-1L15 3.3h-4l-.4 2.7a7.4 7.4 0 00-1.7 1l-2.5-1-2 3.4L6.6 11a7.7 7.7 0 000 2l-2.1 1.6 2 3.4 2.5-1c.5.4 1.1.8 1.7 1l.4 2.7h4l.4-2.7c.6-.2 1.2-.6 1.7-1l2.5 1 2-3.4L19.4 13zM13 15.5a3.5 3.5 0 110-7 3.5 3.5 0 010 7z" transform="translate(-1 0)"/></svg>
+      </div>
+      <img id="sidebar-avatar" class="sidebar-avatar" alt="Your skin" title="Settings" />
+    </aside>
+
+    <!-- Main view: instances -->
+    <section id="view-home" class="view">
+      <div class="content">
+        <header class="content-header">
+          <div>
+            <h1>Welcome, <span id="user-name">--</span></h1>
+            <p class="muted">Your Minecraft instances</p>
+          </div>
+          <div class="user-chip">
+            <button id="btn-logout" class="btn btn-ghost btn-small" type="button">Sign out</button>
+          </div>
+        </header>
+
+        <div class="home-search-row">
+          <svg viewBox="0 0 24 24" width="16" height="16" class="home-search-icon"><path fill="currentColor" d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 10-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1114 9.5 4.5 4.5 0 019.5 14z"/></svg>
+          <input type="text" id="home-search" placeholder="Search instances…" autocomplete="off" />
+        </div>
+
+        <section class="instances-section">
+          <h2 class="section-title">Available instances</h2>
+          <div id="grid-available" class="instances-grid"></div>
+          <p id="empty-available" class="muted empty-hint">No instances yet. Create the first one with the "+" button on the sidebar.</p>
+        </section>
+
+        <section class="instances-section" id="section-manage-only">
+          <h2 class="section-title">Instances you manage</h2>
+          <p class="muted small">You can manage files/whitelist here, but you're not whitelisted to play them.</p>
+          <div id="grid-manage-only" class="instances-grid"></div>
+        </section>
+
+        <section class="instances-section" id="section-archived">
+          <h2 class="section-title">Archived instances</h2>
+          <div id="grid-archived" class="instances-grid"></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- View: play / instance screen -->
+    <section id="view-instance-play" class="view">
+      <div class="play-hero" id="play-hero">
+        <div class="play-hero-content">
+          <div class="play-hero-icon" id="play-icon" aria-hidden="true"></div>
+          <h1 id="play-name" class="play-hero-title"></h1>
+          <p id="play-description" class="play-hero-desc muted"></p>
+
+          <div class="play-actions">
+            <button id="btn-play" class="btn btn-primary btn-play-big" type="button">Play</button>
+            <div id="playing-indicator" class="playing-indicator hidden">
+              <span class="playing-dot"></span>
+              <span>Playing <span id="playing-elapsed"></span></span>
+            </div>
+            <button id="btn-stop" class="btn btn-ghost btn-stop hidden" type="button" title="Force Minecraft to close">Stop</button>
+          </div>
+          <p class="play-meta">
+            <span id="play-version" class="play-meta-item"></span>
+            <span id="play-playtime" class="play-meta-item hidden"></span>
+            <span id="play-now-count" class="play-meta-item hidden"></span>
+          </p>
+
+          <div class="play-hero-links">
+            <button id="btn-play-discord" class="btn btn-ghost btn-small hidden" type="button">
+              <svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M20.3 4.4A19.6 19.6 0 0015.6 3l-.3.6a13.8 13.8 0 015.6 2.8 18.3 18.3 0 00-16 0A13.8 13.8 0 018 3.6L8.6 3a19.6 19.6 0 00-4.7 1.4C1 9 .3 13.5.6 18a19.7 19.7 0 006 3l1-1.6a12.7 12.7 0 01-1.9-.9l.5-.4a14 14 0 0011.6 0l.5.4a12.7 12.7 0 01-1.9.9l1 1.6a19.7 19.7 0 006-3c.4-5-.5-9.4-3.1-13.6zM8.8 15.4c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2zm6.4 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2z"/></svg>
+              Join Discord
+            </button>
+            <button id="btn-play-changelog" class="btn btn-ghost btn-small hidden" type="button">What's new</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="changelog-panel" class="changelog-panel hidden">
+        <div class="changelog-panel-header">
+          <h3>What's new</h3>
+          <button id="btn-changelog-close" type="button">&times;</button>
+        </div>
+        <p id="changelog-content" class="changelog-content"></p>
+      </div>
+    </section>
+
+    <!-- View: create / edit instance -->
+    <section id="view-instance-form" class="view">
+      <div class="form-page">
+        <h1 class="form-title" id="form-title">Create instance</h1>
+
+        <div class="form-field">
+          <label for="form-name">Display name *</label>
+          <input type="text" id="form-name" placeholder="E.g: Instance Name" />
+        </div>
+
+        <div class="form-field">
+          <label for="form-description">Description *</label>
+          <textarea id="form-description" placeholder="Briefly describe the instance"></textarea>
+        </div>
+
+        <div class="form-row">
+          <div class="form-field">
+            <label for="form-mc-version">Minecraft version *</label>
+            <input type="text" id="form-mc-version" list="mc-version-list" placeholder="E.g: 1.21.1" />
+            <datalist id="mc-version-list"></datalist>
+          </div>
+          <div class="form-field">
+            <label for="form-fabric-version">Fabric Loader version</label>
+            <input type="text" id="form-fabric-version" list="fabric-version-list" placeholder="E.g: 0.17.3" />
+            <datalist id="fabric-version-list"></datalist>
+          </div>
+        </div>
+
+        <div class="form-images">
+          <div class="image-picker">
+            <div class="image-preview" id="form-icon-preview"><span>Icon</span></div>
+            <button class="btn btn-ghost btn-small" type="button" id="btn-pick-icon">Upload icon</button>
+          </div>
+          <div class="image-picker">
+            <div class="image-preview image-preview-wide" id="form-thumb-preview"><span>Thumbnail (16:9)</span></div>
+            <button class="btn btn-ghost btn-small" type="button" id="btn-pick-thumb">Upload thumbnail</button>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="form-changelog">Changelog / patch notes <span class="muted small">(optional — shown on the Play screen)</span></label>
+          <textarea id="form-changelog" placeholder="E.g: Added new boss fight, fixed lag near spawn..."></textarea>
+        </div>
+
+        <div class="form-field">
+          <label for="form-discord-url">Discord invite link <span class="muted small">(optional)</span></label>
+          <input type="text" id="form-discord-url" placeholder="https://discord.gg/..." />
+        </div>
+
+        <div class="form-field form-field-box">
+          <label class="checkbox-row-single">
+            <input type="checkbox" id="form-discord-enabled" />
+            Show Discord Rich Presence while playing this instance
+          </label>
+          <div id="form-discord-presence-fields">
+            <div class="form-row">
+              <div class="form-field">
+                <label for="form-discord-details">Details line</label>
+                <input type="text" id="form-discord-details" placeholder="Playing {instance}" />
+              </div>
+              <div class="form-field">
+                <label for="form-discord-state">State line <span class="muted small">(optional)</span></label>
+                <input type="text" id="form-discord-state" placeholder="In game" />
+              </div>
+            </div>
+            <p class="muted small">Use <code>{instance}</code> anywhere to insert this instance's name. Leave blank to use the defaults shown above.</p>
+          </div>
+        </div>
+
+        <div class="checkbox-row">
+          <label><input type="checkbox" id="form-public" /> Public</label>
+          <label><input type="checkbox" id="form-archived" /> Archived</label>
+        </div>
+
+        <p class="muted small">All instance files are always encrypted at rest — there's nothing to toggle here anymore.</p>
+
+        <p id="form-error" class="error-text"></p>
+
+        <div class="form-actions">
+          <button id="btn-form-submit" class="btn btn-primary btn-wide">Create instance</button>
+          <button id="btn-form-delete" class="btn btn-danger btn-wide hidden">Delete instance</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- View: global permissions -->
+    <section id="view-permissions" class="view">
+      <div class="content">
+        <header class="content-header">
+          <div>
+            <h1>Global permissions</h1>
+            <p class="muted">Who can manage instances, libraries and users</p>
+          </div>
+          <button id="btn-perm-add" class="btn btn-primary">Add permission</button>
+        </header>
+
+        <div class="stats-panel" id="launcher-stats-panel">
+          <div class="stats-panel-item">
+            <span class="stats-panel-value" id="lstats-users">--</span>
+            <span class="stats-panel-label">Registered users</span>
+          </div>
+          <div class="stats-panel-item">
+            <span class="stats-panel-value" id="lstats-admins">--</span>
+            <span class="stats-panel-label">Admins</span>
+          </div>
+          <div class="stats-panel-item">
+            <span class="stats-panel-value" id="lstats-playing-now">--</span>
+            <span class="stats-panel-label">Playing now</span>
+          </div>
+        </div>
+
+        <p id="permissions-error" class="error-text"></p>
+        <table class="data-table">
+          <thead><tr><th></th><th>User</th><th>Permission</th><th></th></tr></thead>
+          <tbody id="permissions-table-body"></tbody>
+        </table>
+
+        <header class="content-header" style="margin-top: 32px;">
+          <div>
+            <h1>Blacklist</h1>
+            <p class="muted">Accounts banned from signing in at all</p>
+          </div>
+          <button id="btn-ban-add" class="btn btn-danger">Ban a user</button>
+        </header>
+
+        <p id="bans-error" class="error-text"></p>
+        <table class="data-table">
+          <thead><tr><th></th><th>User</th><th>Reason</th><th>Banned by</th><th></th></tr></thead>
+          <tbody id="bans-table-body"></tbody>
+        </table>
+
+        <header class="content-header" style="margin-top: 32px;">
+          <div>
+            <h1>Audit log</h1>
+            <p class="muted">Who did what, and when — bans and permission changes</p>
+          </div>
+        </header>
+
+        <p id="audit-error" class="error-text"></p>
+        <table class="data-table">
+          <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
+          <tbody id="audit-table-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- View: libraries (reused for global and per-instance) -->
+    <section id="view-libraries" class="view">
+      <div class="content">
+        <header class="content-header">
+          <div>
+            <h1 id="libraries-title">Global Files</h1>
+            <p class="muted" id="libraries-subtitle">Available to every instance</p>
+          </div>
+          <div class="header-actions">
+            <button id="btn-lib-copy-from" class="btn btn-ghost hidden">Copy from another instance</button>
+            <button id="btn-lib-add" class="btn btn-primary">Upload file(s)</button>
+          </div>
+        </header>
+
+        <div class="category-tabs">
+          <button class="category-tab active" data-category="mod">Mods</button>
+          <button class="category-tab" data-category="resourcepack">Resource Packs</button>
+          <button class="category-tab" data-category="shaderpack">Shaders</button>
+          <button class="category-tab" data-category="config">Config</button>
+          <button class="category-tab" data-category="extra">Extra</button>
+        </div>
+
+        <div class="libraries-toolbar">
+          <div class="home-search-row libraries-search-row">
+            <svg viewBox="0 0 24 24" width="16" height="16" class="home-search-icon"><path fill="currentColor" d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 10-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1114 9.5 4.5 4.5 0 019.5 14z"/></svg>
+            <input type="text" id="libraries-search" placeholder="Search mods…" autocomplete="off" />
+          </div>
+          <select id="libraries-sort" class="libraries-sort" title="Sort by">
+            <option value="name">Sort: Name</option>
+            <option value="updated">Sort: Recently updated</option>
+            <option value="size">Sort: Largest</option>
+          </select>
+          <span id="libraries-summary" class="libraries-summary muted small"></span>
+        </div>
+
+        <div id="libraries-bulk-bar" class="bulk-bar">
+          <span id="libraries-bulk-count" class="bulk-count">0 selected</span>
+          <button id="btn-lib-select-all" class="btn btn-ghost btn-small" type="button">Select all</button>
+          <button id="btn-lib-clear-selection" class="btn btn-ghost btn-small" type="button">Clear</button>
+          <span class="bulk-spacer"></span>
+          <button id="btn-lib-delete-selected" class="btn btn-danger-solid btn-small" type="button">Delete selected</button>
+        </div>
+
+        <p id="libraries-error" class="error-text"></p>
+
+        <!-- Mods / Resource Packs / Shaders -->
+        <div id="libraries-table-view">
+          <div id="libraries-dropzone" class="libraries-dropzone">
+            <div id="libraries-list" class="mod-list"></div>
+            <div class="dropzone-overlay"><div>Drop files to upload or update</div></div>
+          </div>
+        </div>
+
+        <!-- Config / Extra: carpetas navegables, ver/editar contenido -->
+        <div id="config-files-view" class="hidden">
+          <p class="muted small" id="config-files-extra-hint">Files here go straight in the instance's root folder — not inside config/. Use this for things like options.txt or servers.dat.</p>
+          <div class="header-actions config-files-toolbar">
+            <button id="btn-config-file-upload" class="btn btn-primary btn-small">Upload file</button>
+          </div>
+
+          <p id="config-files-error" class="error-text"></p>
+
+          <div class="config-files-layout">
+            <div class="config-files-list-panel">
+              <input type="text" id="config-files-search" placeholder="Search files…" autocomplete="off" />
+              <div id="config-files-list" class="config-files-list"></div>
+            </div>
+
+            <div class="config-files-editor-panel">
+              <p class="muted small" id="config-files-empty-hint">Select a file on the left to view or edit it.</p>
+
+              <div id="config-files-editor" class="config-files-editor hidden">
+                <div class="config-files-editor-header">
+                  <span id="config-files-editor-path"></span>
+                  <div class="config-files-editor-actions">
+                    <button id="btn-config-file-delete" class="btn-icon-danger">Delete</button>
+                    <button id="btn-config-file-save" class="btn btn-primary btn-small hidden">Save</button>
+                  </div>
+                </div>
+
+                <textarea id="config-files-editor-content" class="config-files-editor-content hidden"></textarea>
+                <img id="config-files-editor-image" class="config-files-editor-image hidden" alt="" />
+                <p id="config-files-editor-binary-hint" class="muted small hidden">This file type can't be previewed here — you can still delete or replace it by uploading a new version with the same name.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- View: instance whitelist -->
+    <section id="view-whitelist" class="view">
+      <div class="content">
+        <header class="content-header">
+          <div>
+            <h1>Whitelist</h1>
+            <p class="muted" id="whitelist-subtitle"></p>
+          </div>
+        </header>
+        <div class="whitelist-add-card">
+          <img id="whitelist-add-avatar" class="whitelist-add-avatar" alt="" />
+          <div class="whitelist-add-fields">
+            <label for="whitelist-username">Add a player</label>
+            <input type="text" id="whitelist-username" placeholder="Minecraft username" autocomplete="off" />
+          </div>
+          <button id="btn-whitelist-add" class="btn btn-primary">Add</button>
+        </div>
+        <p id="whitelist-error" class="error-text"></p>
+
+        <div class="whitelist-bulk-card">
+          <div class="whitelist-bulk-header">
+            <label for="whitelist-bulk-textarea">Add several players at once (CSV)</label>
+            <button id="btn-whitelist-import-csv" class="btn btn-ghost btn-small" type="button">Import CSV…</button>
+          </div>
+          <textarea id="whitelist-bulk-textarea" class="whitelist-bulk-textarea" placeholder="One nick per line, or separated by commas: Notch, jeb_, Dinnerbone..."></textarea>
+          <div class="whitelist-bulk-actions">
+            <button id="btn-whitelist-bulk-add" class="btn btn-primary btn-small" type="button">Add all</button>
+            <p id="whitelist-bulk-result" class="muted small hidden"></p>
+          </div>
+        </div>
+
+        <table class="data-table">
+          <thead><tr><th></th><th>User</th><th></th></tr></thead>
+          <tbody id="whitelist-table-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- View: instance-scoped permissions -->
+    <section id="view-instance-permissions" class="view">
+      <div class="content">
+        <header class="content-header">
+          <div>
+            <h1>Instance permissions</h1>
+            <p class="muted" id="instance-permissions-subtitle"></p>
+          </div>
+        </header>
+        <div class="whitelist-add-card">
+          <img id="instance-perm-add-avatar" class="whitelist-add-avatar" alt="" />
+          <div class="whitelist-add-fields">
+            <label for="instance-perm-username">Grant a permission (only for this instance)</label>
+            <input type="text" id="instance-perm-username" placeholder="Minecraft username" autocomplete="off" />
+          </div>
+          <select id="instance-perm-type">
+            <option value="Library Admin">Library Admin</option>
+            <option value="Whitelist Management">Whitelist Management</option>
+          </select>
+          <button id="btn-instance-perm-add" class="btn btn-primary">Add</button>
+        </div>
+        <p id="instance-permissions-error" class="error-text"></p>
+        <table class="data-table">
+          <thead><tr><th></th><th>User</th><th>Permission</th><th></th></tr></thead>
+          <tbody id="instance-permissions-table-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- View: skins -->
+    <section id="view-skins" class="view">
+      <div class="content skins-page">
+        <header class="content-header">
+          <div>
+            <h1>Skins</h1>
+            <p class="muted">Preview in 3D, keep a wardrobe, and apply to your account</p>
+          </div>
+          <div class="header-actions">
+            <button id="btn-skin-import-player" class="btn btn-ghost" type="button">Copy a player's skin</button>
+            <button id="btn-skin-add" class="btn btn-primary" type="button">Add skin</button>
+          </div>
+        </header>
+
+        <div class="skins-layout">
+          <div class="skin-stage-card">
+            <div class="skin-stage-top">
+              <div>
+                <div id="skin-stage-label" class="skin-stage-label">Current skin</div>
+                <div id="skin-stage-sub" class="muted small"></div>
+              </div>
+              <div class="segmented segmented-small" id="skin-pose">
+                <button type="button" data-pose="idle" class="active">Idle</button>
+                <button type="button" data-pose="walk">Walk</button>
+              </div>
+            </div>
+
+            <div id="skin-stage" class="skin-stage"></div>
+            <div id="skin-stage-empty" class="skin-stage-empty hidden"></div>
+            <div class="skin-stage-hint muted small">Drag to rotate · scroll to zoom · double-click to reset · drop a PNG here</div>
+
+            <div class="skin-stage-tools">
+              <button id="btn-skin-autorotate" class="icon-btn active" type="button" title="Auto-rotate">
+                <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 4V1L8 5l4 4V6a6 6 0 11-6 6H4a8 8 0 108-8z"/></svg>
+              </button>
+              <button id="btn-skin-reset-view" class="icon-btn" type="button" title="Reset view">
+                <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 8a4 4 0 100 8 4 4 0 000-8zm8.94 3A8.994 8.994 0 0013 3.06V1h-2v2.06A8.994 8.994 0 003.06 11H1v2h2.06A8.994 8.994 0 0011 20.94V23h2v-2.06A8.994 8.994 0 0020.94 13H23v-2h-2.06zM12 19a7 7 0 110-14 7 7 0 010 14z"/></svg>
+              </button>
+              <button id="btn-skin-download" class="icon-btn" type="button" title="Save skin as PNG">
+                <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>
+              </button>
+            </div>
+
+            <div class="skin-apply-bar">
+              <div class="segmented" id="skin-variant">
+                <button type="button" data-variant="classic" class="active">Classic</button>
+                <button type="button" data-variant="slim">Slim</button>
+              </div>
+              <div class="skin-apply-actions">
+                <button id="btn-skin-save" class="btn btn-ghost" type="button">Save to wardrobe</button>
+                <button id="btn-skin-apply" class="btn btn-primary" type="button" disabled>Apply to my account</button>
+              </div>
+            </div>
+            <p id="skin-error" class="error-text"></p>
+          </div>
+
+          <div class="skins-side">
+            <section class="skins-panel">
+              <div class="skins-panel-head">
+                <h2>Wardrobe</h2>
+                <span id="skin-wardrobe-count" class="muted small"></span>
+              </div>
+              <div id="skin-wardrobe" class="skin-wardrobe"></div>
+            </section>
+
+            <section class="skins-panel">
+              <div class="skins-panel-head">
+                <h2>Capes</h2>
+                <span class="muted small">Only the ones you own</span>
+              </div>
+              <div id="skin-capes" class="skin-capes"></div>
+            </section>
+
+            <section class="skins-panel skins-panel-danger">
+              <div class="skins-panel-head">
+                <h2>Account skin</h2>
+                <span id="skin-account-name" class="muted small"></span>
+              </div>
+              <p class="muted small">Go back to the default Steve/Alex skin on your Minecraft account.</p>
+              <button id="btn-skin-reset-account" class="btn btn-ghost btn-small" type="button">Reset to default skin</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- View: settings -->
+    <section id="view-settings" class="view">
+      <div class="content settings-page">
+        <header class="content-header">
+          <div>
+            <h1>Settings</h1>
+            <p class="muted">Applies to every instance on this computer</p>
+          </div>
+        </header>
+
+        <div class="settings-grid">
+          <section class="settings-card">
+            <div class="settings-card-header">
+              <div>
+                <h2>Memory</h2>
+                <p class="muted small" id="settings-ram-hint">How much RAM Minecraft can use</p>
+              </div>
+              <output id="settings-max-memory-label" class="settings-value" for="settings-max-memory-range"></output>
+            </div>
+            <input type="range" id="settings-max-memory-range" class="range" min="1024" step="512" aria-label="Maximum memory" />
+            <div class="range-scale"><span id="range-min-label">1 GB</span><span id="range-max-label"></span></div>
+            <div class="form-row">
+              <div class="form-field">
+                <label for="settings-min-memory">Minimum (MiB)</label>
+                <input type="number" id="settings-min-memory" min="256" step="256" />
+              </div>
+              <div class="form-field">
+                <label for="settings-max-memory">Maximum (MiB)</label>
+                <input type="number" id="settings-max-memory" min="512" step="256" />
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-card">
+            <div class="settings-card-header">
+              <div>
+                <h2>Java</h2>
+                <p class="muted small">Automatic downloads the exact Java each Minecraft version needs</p>
+              </div>
+            </div>
+            <div class="segmented" id="settings-java-mode" role="radiogroup" aria-label="Java mode">
+              <button type="button" data-mode="auto" role="radio">Automatic</button>
+              <button type="button" data-mode="custom" role="radio">Custom</button>
+            </div>
+            <div id="settings-java-custom" class="java-custom hidden">
+              <div class="java-path-row">
+                <input type="text" id="settings-java-path" placeholder="Path to java / javaw.exe" spellcheck="false" />
+                <button id="btn-java-pick" class="btn btn-ghost btn-small" type="button">Browse…</button>
+              </div>
+              <p id="settings-java-test" class="muted small"></p>
+            </div>
+            <p id="settings-java-status" class="muted small"></p>
+          </section>
+
+          <section class="settings-card">
+            <div class="settings-card-header">
+              <div>
+                <h2>Game window</h2>
+                <p class="muted small">Leave at 0 to use Minecraft's default size</p>
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-field">
+                <label for="settings-game-width">Width</label>
+                <input type="number" id="settings-game-width" min="0" step="1" />
+              </div>
+              <div class="form-field">
+                <label for="settings-game-height">Height</label>
+                <input type="number" id="settings-game-height" min="0" step="1" />
+              </div>
+            </div>
+            <label class="checkbox-row-single"><input type="checkbox" id="settings-fullscreen" /> Start in fullscreen</label>
+          </section>
+
+          <section class="settings-card">
+            <div class="settings-card-header">
+              <div>
+                <h2>When the game starts</h2>
+                <p class="muted small">What SG-Client does with its own window</p>
+              </div>
+            </div>
+            <select id="settings-on-launch" aria-label="When the game starts">
+              <option value="minimize">Minimize SG-Client</option>
+              <option value="hide">Hide SG-Client until the game closes</option>
+              <option value="keep">Keep SG-Client open</option>
+            </select>
+            <label class="checkbox-row-single"><input type="checkbox" id="settings-reduce-motion" /> Reduce animations</label>
+          </section>
+
+          <section class="settings-card settings-card-wide">
+            <div class="settings-card-header">
+              <div>
+                <h2>JVM arguments</h2>
+                <p class="muted small">Advanced. Flags that run programs or load agents are removed for safety.</p>
+              </div>
+            </div>
+            <textarea id="settings-jvm-args" placeholder="-XX:+UseG1GC -XX:MaxGCPauseMillis=100" spellcheck="false"></textarea>
+          </section>
+
+          <section class="settings-card settings-card-wide">
+            <div class="settings-card-header">
+              <div>
+                <h2>Maintenance</h2>
+                <p class="muted small">Clearing the cache never touches your worlds or instances</p>
+              </div>
+            </div>
+            <div class="maintenance-actions">
+              <button id="btn-open-game-folder" class="btn btn-ghost btn-small" type="button">Open game folder</button>
+              <button id="btn-clear-cache" class="btn btn-ghost btn-small" type="button">Clear download cache</button>
+              <button id="btn-open-logs" class="btn btn-ghost btn-small" type="button">Open app logs</button>
+            </div>
+          </section>
+        </div>
+
+        <p id="settings-error" class="error-text" role="alert"></p>
+        <div class="settings-footer">
+          <button id="btn-settings-save" class="btn btn-primary" type="button">Save settings</button>
+          <span class="muted small" id="settings-version"></span>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Toast notifications -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Floating download/launch progress card -->
+  <div id="progress-card" class="progress-card hidden">
+    <div class="progress-card-body">
+      <div id="progress-card-name" class="progress-card-name"></div>
+      <div class="progress-bar-track"><div id="progress-bar-fill" class="progress-bar-fill"></div></div>
+      <div id="progress-card-status" class="progress-card-status"></div>
+      <button id="btn-view-log" class="btn btn-ghost btn-small progress-card-log-btn hidden">View log</button>
+    </div>
+    <img id="progress-card-thumb" class="progress-card-thumb" alt="" />
+  </div>
+
+  <!-- Small floating crash notification -- global, shows up no matter which
+       view is open, unlike the progress card above which only lives inside
+       the Play screen. -->
+  <div id="crash-toast" class="crash-toast hidden">
+    <svg class="crash-toast-icon" viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 2L1 21h22L12 2zm0 5.5L19.5 19h-15L12 7.5zM11 10v5h2v-5h-2zm0 6v2h2v-2h-2z"/></svg>
+    <div class="crash-toast-body">
+      <div id="crash-toast-title" class="crash-toast-title">Minecraft crashed</div>
+      <div id="crash-toast-reason" class="crash-toast-reason"></div>
+      <div class="crash-toast-actions">
+        <button id="btn-crash-toast-log" class="btn btn-ghost btn-small">View crash log</button>
+      </div>
+    </div>
+    <button id="btn-crash-toast-close" class="crash-toast-close" type="button" title="Dismiss">&times;</button>
+  </div>
+
+  <!-- Instance context menu -->
+  <div id="instance-context-menu" class="context-menu">
+    <button data-action="open-folder">Open instance folder</button>
+    <button data-action="edit">Edit details</button>
+    <button data-action="whitelist">Edit whitelist</button>
+    <button data-action="libraries">Edit files</button>
+    <button data-action="instance-permissions">Instance permissions</button>
+    <button data-action="repair">Repair instance</button>
+    <button data-action="clone">Clone instance</button>
+    <div class="context-menu-divider"></div>
+    <button data-action="delete" class="context-menu-danger">Delete instance</button>
+  </div>
+
+  <!-- Modal: add permission -->
+  <div id="permission-modal" class="modal-overlay">
+    <div class="modal-box">
+      <h2>Add permission</h2>
+      <div class="form-field">
+        <label>Minecraft username</label>
+        <input type="text" id="perm-username" placeholder="E.g: Carlitos_sg" />
+      </div>
+      <div class="form-field">
+        <label>Permission type</label>
+        <select id="perm-type">
+          <option value="Admin">Admin (full access)</option>
+          <option value="Library Admin">Library Admin (upload files anywhere)</option>
+          <option value="Whitelist Management">Whitelist Management (add/remove players)</option>
+          <option value="Create Instance">Create Instance</option>
+          <option value="Delete Instance">Delete Instance</option>
+        </select>
+      </div>
+      <p id="perm-modal-error" class="error-text"></p>
+      <p class="muted small">Whitelist Management lets someone add/remove players from any instance's whitelist — it doesn't give them access to play those instances themselves.</p>
+      <div class="modal-actions">
+        <button id="btn-perm-cancel" class="btn btn-ghost">Cancel</button>
+        <button id="btn-perm-submit" class="btn btn-primary">Add</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: ban a user -->
+  <div id="ban-modal" class="modal-overlay">
+    <div class="modal-box">
+      <h2>Ban a user</h2>
+      <div class="form-field">
+        <label>Minecraft username</label>
+        <input type="text" id="ban-username" placeholder="E.g: Carlitos_sg" />
+      </div>
+      <div class="form-field">
+        <label>Reason <span class="muted small">(optional, shown to nobody but admins)</span></label>
+        <input type="text" id="ban-reason" placeholder="E.g: Cheating, toxicity, chargeback..." />
+      </div>
+      <p id="ban-modal-error" class="error-text"></p>
+      <p class="muted small">Banned users can't sign in at all, even if they'd otherwise be whitelisted somewhere.</p>
+      <div class="modal-actions">
+        <button id="btn-ban-cancel" class="btn btn-ghost">Cancel</button>
+        <button id="btn-ban-submit" class="btn btn-danger-solid">Ban</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: edit library (replace file / rename / re-version) -->
+  <div id="library-edit-modal" class="modal-overlay">
+    <div class="modal-box modal-box-wide">
+      <h2>Edit file</h2>
+      <div id="lib-edit-header" class="lib-edit-header"></div>
+      <p class="muted small modal-subtitle">Update the name/version, or drop a new file to replace it — no need to delete and re-upload.</p>
+
+      <div class="form-row">
+        <div class="form-field">
+          <label for="lib-edit-name">Name</label>
+          <input type="text" id="lib-edit-name" placeholder="Name" />
+        </div>
+        <div class="form-field">
+          <label for="lib-edit-version">Version <span class="muted small">(optional)</span></label>
+          <input type="text" id="lib-edit-version" placeholder="Version (optional)" />
+        </div>
+      </div>
+
+      <div class="lib-upload-zone" id="btn-lib-edit-pick">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M5 20h14v-2H5v2zM12 2L6.5 7.5l1.42 1.42L11 5.83V16h2V5.83l3.08 3.09L17.5 7.5 12 2z"/></svg>
+        <span id="lib-edit-pick-label">Click or drop a file here to replace it</span>
+      </div>
+      <div id="lib-edit-change" class="lib-edit-change hidden"></div>
+
+      <label class="lib-picked-active-toggle hidden" id="lib-edit-active-row">
+        <input type="checkbox" id="lib-edit-active" />
+        Enable automatically when the instance launches
+      </label>
+
+      <p id="lib-edit-error" class="error-text"></p>
+      <div class="modal-actions">
+        <button id="btn-lib-edit-cancel" class="btn btn-ghost">Cancel</button>
+        <button id="btn-lib-edit-submit" class="btn btn-primary">Save changes</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: upload library -->
+  <div id="library-modal" class="modal-overlay">
+    <div class="modal-box modal-box-wide modal-box-upload">
+      <h2>Upload files</h2>
+      <p class="muted small modal-subtitle">Mods are read automatically: if one is already uploaded you can update it instead of duplicating it.</p>
+
+      <div id="lib-drop" class="lib-dropbox">
+        <svg viewBox="0 0 24 24" width="30" height="30"><path fill="currentColor" d="M5 20h14v-2H5v2zM12 2L6.5 7.5l1.42 1.42L11 5.83V16h2V5.83l3.08 3.09L17.5 7.5 12 2z"/></svg>
+        <div class="lib-dropbox-text">
+          <strong>Drop files here</strong>
+          <span class="muted small">or choose them manually</span>
+        </div>
+        <div class="lib-dropbox-actions">
+          <button id="btn-lib-pick" class="btn btn-ghost btn-small" type="button">Choose files</button>
+          <button id="btn-lib-pick-folder" class="btn btn-ghost btn-small" type="button">Choose folder</button>
+        </div>
+      </div>
+
+      <div id="lib-picked-list" class="lib-picked-list"></div>
+
+      <div id="lib-upload-progress" class="lib-upload-progress">
+        <div class="progress-bar-track"><div id="lib-upload-progress-fill" class="progress-bar-fill"></div></div>
+        <span id="lib-upload-progress-label" class="muted small"></span>
+      </div>
+
+      <p id="lib-modal-error" class="error-text"></p>
+      <div class="modal-actions modal-actions-split">
+        <span id="lib-upload-summary" class="muted small"></span>
+        <div>
+          <button id="btn-lib-cancel" class="btn btn-ghost">Cancel</button>
+          <button id="btn-lib-submit" class="btn btn-primary">Upload</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: simple text prompt (rename, save as...) -->
+  <div id="prompt-modal" class="modal-overlay">
+    <div class="modal-box">
+      <h2 id="prompt-modal-title">Name</h2>
+      <p id="prompt-modal-message" class="muted small modal-subtitle"></p>
+      <div class="form-field">
+        <input type="text" id="prompt-modal-input" maxlength="40" autocomplete="off" />
+      </div>
+      <p id="prompt-modal-error" class="error-text"></p>
+      <div class="modal-actions">
+        <button id="prompt-modal-cancel" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="prompt-modal-ok" class="btn btn-primary" type="button">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: custom confirm (replaces the ugly native OS dialog) -->
+  <div id="confirm-modal" class="modal-overlay">
+    <div class="modal-box">
+      <h2 id="confirm-modal-title">Are you sure?</h2>
+      <p id="confirm-modal-message" class="muted"></p>
+      <div class="modal-actions">
+        <button id="confirm-modal-cancel" class="btn btn-ghost">Cancel</button>
+        <button id="confirm-modal-ok" class="btn btn-danger-solid">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: upload config file -->
+  <div id="config-file-upload-modal" class="modal-overlay">
+    <div class="modal-box modal-box-wide">
+      <h2>Upload config files</h2>
+      <p class="muted small modal-subtitle">Pick files, or an entire folder — nested structure is kept automatically</p>
+
+      <div class="lib-upload-row">
+        <div class="lib-upload-zone" id="btn-config-upload-pick">
+          <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M5 20h14v-2H5v2zM12 2L6.5 7.5l1.42 1.42L11 5.83V16h2V5.83l3.08 3.09L17.5 7.5 12 2z"/></svg>
+          <span>Click or drop file(s) here</span>
+        </div>
+        <div class="lib-upload-zone" id="btn-config-upload-pick-folder">
+          <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M10 4l2 2h8a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V6a2 2 0 012-2h6z"/></svg>
+          <span>Click or drop a folder here</span>
+        </div>
+      </div>
+
+      <div id="config-picked-list" class="lib-picked-list"></div>
+
+      <label class="lib-picked-active-toggle">
+        <input type="checkbox" id="config-upload-template-only" />
+        Only place these if the player doesn't already have them (don't overwrite their changes)
+      </label>
+      <p id="config-upload-error" class="error-text"></p>
+      <div class="modal-actions">
+        <button id="btn-config-upload-cancel" class="btn btn-ghost">Cancel</button>
+        <button id="btn-config-upload-confirm" class="btn btn-primary">Upload</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: copy files from another instance -->
+  <div id="copy-libraries-modal" class="modal-overlay">
+    <div class="modal-box">
+      <h2>Copy files from another instance</h2>
+      <p class="muted small">Copies ALL mods/resources/shaders/config from that instance into this one. Files already here aren't checked for duplicates.</p>
+      <div class="form-field">
+        <label for="copy-libraries-source">Source instance</label>
+        <select id="copy-libraries-source"></select>
+      </div>
+      <p id="copy-libraries-error" class="error-text"></p>
+      <div class="modal-actions">
+        <button id="btn-copy-libraries-cancel" class="btn btn-ghost">Cancel</button>
+        <button id="btn-copy-libraries-confirm" class="btn btn-primary">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/app.js"></script>
+  <script src="js/mods.js"></script>
+  <script src="js/skinViewer.js"></script>
+  <script src="js/skins.js"></script>
+</body>
+</html>
