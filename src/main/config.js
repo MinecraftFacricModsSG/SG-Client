@@ -18,12 +18,12 @@ module.exports = {
   // URL base del backend (instancias, permisos, whitelist, librerías).
   // Recomendado: ponerlo detrás de HTTPS (Cloudflare Tunnel / Caddy) y cambiar
   // esto a https://... — así el token de sesión no viaja en texto plano.
-  API_BASE_URL: 'http://nia.boxmine.xyz:4217',
+  API_BASE_URL: 'http://nia.boxmine.xyz:4206',
 
   // Client ID de la app en el Discord Developer Portal. El NOMBRE de esa app
   // es lo que sale en "Jugando a ..." en Discord, así que conviene crear una
   // app nueva llamada "SG-Client" y pegar su ID acá.
-  DISCORD_CLIENT_ID: '1393456453918003251',
+  DISCORD_CLIENT_ID: '',
 
   // Repo público donde se publican los releases (instaladores + latest*.yml).
   // Lo usan electron-builder.js (publish) y el updater de macOS.
