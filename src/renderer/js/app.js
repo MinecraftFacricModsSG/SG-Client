@@ -73,7 +73,7 @@ function showToast(message, type = 'success') {
   }, 3200);
 }
 
-const SIDEBAR_VIEWS = new Set(['home', 'instance-play', 'instance-form', 'permissions', 'libraries', 'whitelist', 'instance-permissions', 'settings', 'skins']);
+const SIDEBAR_VIEWS = new Set(['home', 'instance-play', 'instance-form', 'permissions', 'libraries', 'whitelist', 'instance-permissions', 'settings', 'skins', 'screenshots', 'analytics']);
 
 function showView(name) {
   document.querySelectorAll('.view').forEach((el) => el.classList.remove('active'));
@@ -83,13 +83,14 @@ function showView(name) {
   const sidebar = $('#app-sidebar');
   if (sidebar) sidebar.classList.toggle('hidden', !SIDEBAR_VIEWS.has(name));
 
-  const navFor = { home: '#nav-home', permissions: '#nav-permissions', skins: '#nav-skins', settings: '#nav-settings' };
+  const navFor = { home: '#nav-home', permissions: '#nav-permissions', skins: '#nav-skins', settings: '#nav-settings', screenshots: '#nav-gallery', analytics: '#nav-analytics' };
   document.querySelectorAll('.sidebar-icon').forEach((el) => el.classList.remove('sidebar-icon-active'));
   if (navFor[name] && $(navFor[name])) $(navFor[name]).classList.add('sidebar-icon-active');
   if (name === 'libraries' && state.librariesScope === null && $('#nav-libraries')) $('#nav-libraries').classList.add('sidebar-icon-active');
   if (name !== 'instance-play') {
     document.querySelectorAll('.sidebar-instance-icon.active').forEach((el) => el.classList.remove('active'));
   }
+  if (window.SGF) window.SGF.onView(name);
 
   // The download/launch card only makes sense inside the Play screen of the
   // instance that triggered it.
@@ -362,6 +363,7 @@ async function openPlayView(id) {
   }
 
   showView('instance-play');
+  if (window.SGF) window.SGF.onPlayView(instance);
 }
 
 function showProgressCard(instance) {
@@ -442,7 +444,7 @@ function initPlayView() {
     showPreparingState();
     showProgressCard(instance);
 
-    const result = await window.sg.instances.play(instance.id);
+    const result = await window.sg.instances.play(instance.id, { join: window.SGF ? window.SGF.joinServerFor(instance) : true });
 
     if (!result.ok) {
       updateProgressCard({ phase: 'error', message: result.error });
@@ -453,6 +455,10 @@ function initPlayView() {
   // This listener is global (not tied to which view is showing) so progress
   // keeps being tracked correctly even if you navigate away and come back.
   window.sg.instances.onLaunchProgress((data) => {
+    if (data.phase === 'crash-reported') {
+      showToast(data.message, 'info');
+      return;
+    }
     if (data.phase === 'exited' || data.phase === 'error' || data.phase === 'crashed') {
       state.instanceProgress.delete(data.instanceId);
       state.runningIds.delete(data.instanceId);
@@ -501,6 +507,7 @@ function applyPermissionVisibility() {
   $('#nav-create').classList.toggle('hidden', !hasPermission('Create Instance'));
   $('#nav-permissions').classList.toggle('hidden', !hasPermission());
   $('#nav-libraries').classList.toggle('hidden', !hasPermission('Library Admin'));
+  $('#nav-analytics').classList.toggle('hidden', !state.permissions.includes('Admin'));
 }
 
 function initHomeSearch() {
@@ -520,6 +527,7 @@ async function enterHome() {
   }
 
   showView('home');
+  if (window.SGF) window.SGF.onHome();
 }
 
 async function refreshInstances() {
@@ -587,6 +595,7 @@ function buildInstanceCard(instance) {
   card.className = 'instance-card';
   if (!instance.canPlay) card.classList.add('instance-card-manage-only');
   card.tabIndex = 0;
+  card.dataset.id = instance.id;
   card.innerHTML = `
     <div class="instance-card-thumb"></div>
     <div class="instance-card-body">
@@ -643,6 +652,7 @@ function renderInstanceGrids() {
   $('#empty-available').classList.toggle('hidden', available.length > 0);
   $('#section-manage-only').classList.toggle('hidden', manageOnly.length === 0);
   $('#section-archived').classList.toggle('hidden', archived.length === 0);
+  if (window.SGF) window.SGF.decorateCards();
 }
 
 function escapeHtml(text) {
@@ -741,6 +751,8 @@ function resetForm() {
   $('#form-fabric-version').value = '';
   $('#form-changelog').value = '';
   $('#form-discord-url').value = '';
+  $('#form-server-address').value = '';
+  $('#form-auto-join').checked = true;
   $('#form-discord-enabled').checked = true;
   $('#form-discord-details').value = '';
   $('#form-discord-state').value = '';
@@ -796,6 +808,8 @@ async function openEditForm(id) {
   $('#form-fabric-version').value = instance.fabricVersion || '';
   $('#form-changelog').value = instance.changelog || '';
   $('#form-discord-url').value = instance.discordUrl || '';
+  $('#form-server-address').value = instance.serverAddress || '';
+  $('#form-auto-join').checked = instance.autoJoin !== false;
   $('#form-discord-enabled').checked = instance.discordEnabled !== false;
   $('#form-discord-details').value = instance.discordDetails || '';
   $('#form-discord-state').value = instance.discordState || '';
@@ -888,6 +902,8 @@ function initInstanceForm() {
       thumbnail: state.formThumb,
       changelog: $('#form-changelog').value.trim(),
       discordUrl: $('#form-discord-url').value.trim(),
+      serverAddress: $('#form-server-address').value.trim(),
+      autoJoin: $('#form-auto-join').checked,
       discordEnabled: $('#form-discord-enabled').checked,
       discordDetails: $('#form-discord-details').value.trim(),
       discordState: $('#form-discord-state').value.trim(),
@@ -1922,6 +1938,7 @@ async function loadSettingsView() {
   $('#settings-version').textContent = `SG-Client v${window.sg.config.appVersion}`;
   $('#settings-error').textContent = '';
   loadJavaStatus();
+  if (window.SGF) window.SGF.loadSettings(settings);
 }
 
 async function openSettings() {
@@ -1983,7 +2000,8 @@ function initSettingsView() {
       gameHeight: parseInt($('#settings-game-height').value, 10) || 0,
       fullscreen: $('#settings-fullscreen').checked,
       onLaunch: $('#settings-on-launch').value,
-      reduceMotion: $('#settings-reduce-motion').checked
+      reduceMotion: $('#settings-reduce-motion').checked,
+      ...(window.SGF ? window.SGF.collectSettings() : {})
     });
     $('#btn-settings-save').disabled = false;
 
@@ -1994,6 +2012,7 @@ function initSettingsView() {
 
     $('#settings-error').textContent = '';
     applyReduceMotion(result.settings.reduceMotion);
+    if (window.SGF && window.SGF.afterSettingsSaved(result.settings)) return;
     // El backend del launcher puede ajustar valores (rango de RAM, flags).
     $('#settings-min-memory').value = result.settings.minMemoryMb;
     $('#settings-max-memory').value = result.settings.maxMemoryMb;

@@ -141,6 +141,7 @@ async function openLibrariesView(instanceId, instanceName) {
   $('#libraries-search').value = '';
 
   showView('libraries');
+  if (window.SGF) window.SGF.onLibrariesOpened();
   await loadLibraries();
 }
 
@@ -235,6 +236,8 @@ function libRowHtml(lib, { selected, duplicate, canManage }) {
   if (lib.loader) pills.push(`<span class="pill pill-loader">${escapeHtml(lib.loader)}</span>`);
   if (duplicate) pills.push('<span class="pill pill-warn" title="Another file in this list is the same mod. Two versions of one mod usually crash the game.">Duplicate</span>');
   if (lib.isFolder) pills.push('<span class="pill">Folder</span>');
+  const mrUpdate = state.modrinthUpdates && state.modrinthUpdates.get(lib.id);
+  if (mrUpdate) pills.push(`<span class="pill pill-update" title="${escapeHtml(mrUpdate.from)} → ${escapeHtml(mrUpdate.to)}">Update: ${escapeHtml(mrUpdate.to)}</span>`);
   if (lib.active && lib.category !== 'mod') pills.push('<span class="pill pill-ok">Auto-enabled</span>');
   (lib.tags || []).forEach((t) => pills.push(`<span class="pill">${escapeHtml(t)}</span>`));
 
@@ -254,6 +257,7 @@ function libRowHtml(lib, { selected, duplicate, canManage }) {
   const who = lib.updatedBy || lib.uploadedBy;
 
   const actions = canManage ? `
+    ${mrUpdate ? `<button class="icon-btn icon-btn-accent" data-act="modrinth-update" title="Update from Modrinth">${ICON.update}</button>` : ''}
     <button class="icon-btn" data-act="update" title="Update with a new file">${ICON.update}</button>
     <button class="icon-btn" data-act="edit" title="Edit">${ICON.edit}</button>
     <button class="icon-btn icon-btn-danger" data-act="delete" title="Delete">${ICON.trash}</button>
@@ -898,7 +902,8 @@ function initLibrariesView() {
     const id = row ? row.dataset.id : null;
     if (!id) return;
 
-    if (btn.dataset.act === 'edit') openLibraryEditModal(id);
+    if (btn.dataset.act === 'modrinth-update' && window.SGF) await window.SGF.applyModrinthUpdate(id, row);
+    else if (btn.dataset.act === 'edit') openLibraryEditModal(id);
     else if (btn.dataset.act === 'update') await quickUpdateLibrary(id, row);
     else if (btn.dataset.act === 'delete') await deleteLibraries([id]);
   });

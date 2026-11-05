@@ -11,7 +11,7 @@ const os = require('os');
 const { execFile } = require('child_process');
 
 // Todo lo que SÍ es nuestro se queda visible.
-const OWN_ENTRIES = new Set(['instances', 'game', 'session.dat', 'settings.json', 'logs', 'skins', 'playtime.json', 'instances.json']);
+const OWN_ENTRIES = new Set(['instances', 'game', 'session.dat', 'settings.json', 'logs', 'skins', 'playtime.json', 'instances.json', 'location.json']);
 
 function hideElectronCacheFolders(userDataPath) {
   if (os.platform() !== 'win32') return; // El atributo "oculto" es cosa de Windows.

@@ -33,9 +33,10 @@ function resolveArgumentList(rawArgs, vars, features = {}) {
   return result;
 }
 
-function buildLaunchArgs({ mergedVersionJson, classpath, nativesDir, instanceDir, assetsDir, assetIndexId, session, modsFolder, librariesDir, resolution, fullscreen, launcherVersion = '1.0.0' }) {
+function buildLaunchArgs({ mergedVersionJson, classpath, nativesDir, instanceDir, assetsDir, assetIndexId, session, modsFolder, librariesDir, resolution, fullscreen, launcherVersion = '1.0.0', quickPlayServer = null }) {
   const hasResolution = !!(resolution && resolution.width > 0 && resolution.height > 0);
-  const features = { has_custom_resolution: hasResolution };
+  // Quick Play (1.20+): el JSON de la versión trae la regla "is_quick_play_multiplayer".
+  const features = { has_custom_resolution: hasResolution, is_quick_play_multiplayer: !!quickPlayServer };
 
   const vars = {
     natives_directory: nativesDir,
@@ -55,6 +56,7 @@ function buildLaunchArgs({ mergedVersionJson, classpath, nativesDir, instanceDir
     auth_xuid: session.uuid,
     user_type: 'msa',
     version_type: mergedVersionJson.type || 'release',
+    quick_play_multiplayer: quickPlayServer || '',
     resolution_width: String(hasResolution ? resolution.width : 925),
     resolution_height: String(hasResolution ? resolution.height : 530)
   };
@@ -78,6 +80,13 @@ function buildLaunchArgs({ mergedVersionJson, classpath, nativesDir, instanceDir
     gameArgs.push('--width', vars.resolution_width, '--height', vars.resolution_height);
   }
   if (fullscreen) gameArgs.push('--fullscreen');
+
+  // Entrar directo al server. 1.20+ ya lo agregó por la regla de arriba; las
+  // versiones viejas usan --server/--port.
+  if (quickPlayServer && !gameArgs.includes('--quickPlayMultiplayer')) {
+    const m = quickPlayServer.match(/^(.*?)(?::(\d+))?$/);
+    gameArgs.push('--server', m[1], '--port', m[2] || '25565');
+  }
 
   return { jvmArgs, gameArgs };
 }

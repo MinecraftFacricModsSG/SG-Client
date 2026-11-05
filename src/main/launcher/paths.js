@@ -1,6 +1,6 @@
 // Estructura de carpetas del juego:
 //
-// userData/
+// <carpeta de datos>/   (userData por defecto; se puede mover en Ajustes)
 //   game/                 <- compartido entre TODAS las instancias (vanilla)
 //     versions/<mcVersion>/<mcVersion>.jar
 //     libraries/<...>.jar
@@ -12,8 +12,8 @@
 
 const path = require('path');
 const fs = require('fs');
-const { app } = require('electron');
 const { assertId } = require('../utils/safePath');
+const { getDataRoot } = require('../utils/dataLocation');
 
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -21,7 +21,7 @@ function ensureDir(dir) {
 }
 
 function getGameRoot() {
-  return ensureDir(path.join(app.getPath('userData'), 'game'));
+  return ensureDir(path.join(getDataRoot(), 'game'));
 }
 
 function getVersionsDir() {
@@ -41,7 +41,7 @@ function getAssetsObjectsDir() {
 }
 
 function getInstancesRootDir() {
-  return ensureDir(path.join(app.getPath('userData'), 'instances'));
+  return ensureDir(path.join(getDataRoot(), 'instances'));
 }
 
 // El id viene del renderer/backend: se valida SIEMPRE antes de armar la ruta

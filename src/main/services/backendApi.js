@@ -327,7 +327,52 @@ function bulkDeleteLibraries(token, instanceId, ids) {
   return request(path, { method: 'POST', token, body: { ids } });
 }
 
+// --- Reportes, galería, en vivo, analíticas ---
+
+function sendReport(token, report) {
+  return request('/api/reports', { method: 'POST', token, body: report, retries: 1 });
+}
+
+function getLive(token) {
+  return request('/api/live', { token, retries: 0 });
+}
+
+function listGallery(token, { limit = 60, before } = {}) {
+  const q = new URLSearchParams({ limit: String(limit) });
+  if (before) q.set('before', String(before));
+  return request(`/api/gallery?${q}`, { token });
+}
+
+async function uploadGallery(token, { filePath, caption, instanceId, instanceName, discord }) {
+  const form = new FormData();
+  form.append('file', await fileBlob(filePath), pathLib.basename(filePath));
+  if (caption) form.append('caption', String(caption).slice(0, 300));
+  if (instanceId) form.append('instanceId', instanceId);
+  if (instanceName) form.append('instanceName', instanceName);
+  form.append('discord', discord === false ? 'false' : 'true');
+  return upload('/api/gallery', { token, form });
+}
+
+function deleteGallery(token, id) {
+  return request(`/api/gallery/${e(id)}`, { method: 'DELETE', token });
+}
+
+function getAnalytics(token, { days = 30, tz = 0 } = {}) {
+  return request(`/api/admin/analytics?days=${e(days)}&tz=${e(tz)}`, { token });
+}
+
+function listReports(token, limit = 100) {
+  return request(`/api/admin/reports?limit=${e(limit)}`, { token });
+}
+
 module.exports = {
+  sendReport,
+  getLive,
+  listGallery,
+  uploadGallery,
+  deleteGallery,
+  getAnalytics,
+  listReports,
   createSession,
   verifySession,
   listInstances,

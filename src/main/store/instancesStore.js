@@ -15,7 +15,7 @@ function getStorePath() {
 }
 
 function getInstancesRootDir() {
-  const dir = path.join(app.getPath('userData'), 'instances');
+  const dir = path.join(require('../utils/dataLocation').getDataRoot(), 'instances');
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   return dir;
 }

@@ -49,7 +49,8 @@ function buildAssetDownloadList(assetIndexData) {
       url: `https://resources.download.minecraft.net/${prefix}/${hash}`,
       destPath: path.join(objectsDir, prefix, hash),
       sha1: hash,
-      size: obj.size
+      size: obj.size,
+      lanKey: { kind: 'asset', a: hash }
     });
   }
 

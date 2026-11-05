@@ -11,7 +11,7 @@ const { downloadFile, downloadAll, saveVerifiedIndex } = require('./downloader')
 const { resolveJava } = require('./javaRuntime');
 const { getInstanceManifest } = require('./instanceManifest');
 const { buildLaunchArgs, spawnGame, classpathSeparator } = require('./launch');
-const { syncFileCache, placeFilesForLaunch, wipeCategoryFolders, getActiveModsDir, applyActivePacks } = require('./fileCache');
+const { syncFileCache, placeFilesForLaunch, wipeCategoryFolders, getActiveModsDir, applyActivePacks, findMissingFiles } = require('./fileCache');
 const backendApi = require('../services/backendApi');
 const { API_BASE_URL } = require('../config');
 const appLog = require('../appLogger');
@@ -68,7 +68,7 @@ function mergeVersionJson(vanillaJson, fabricJson) {
   };
 }
 
-async function playInstance({ instance, session, backendToken, onProgress }) {
+async function playInstance({ instance, session, backendToken, onProgress, joinServer = true }) {
   // El log se crea YA, antes de cualquier otra cosa, para que "Ver log"
   // siempre tenga algo que mostrar aunque falle en el primer paso.
   const logFilePath = paths.getInstanceLatestLogPath(instance.id);
@@ -145,8 +145,10 @@ async function playInstance({ instance, session, backendToken, onProgress }) {
         const manifest = await getInstanceManifest(backendToken, instance.id);
         manifestFiles = (manifest.files || []).map((f) => ({
           path: f.path,
-          url: `${API_BASE_URL}${f.downloadPath}`,
+          // downloadUrl = CDN (Cloudflare R2, link firmado); si no, el backend.
+          url: typeof f.downloadUrl === 'string' && /^https:\/\//.test(f.downloadUrl) ? f.downloadUrl : `${API_BASE_URL}${f.downloadPath}`,
           sha1: f.sha1,
+          size: f.size || 0,
           isFolder: !!f.isFolder,
           active: !!f.active,
           templateOnly: !!f.templateOnly,
@@ -159,6 +161,15 @@ async function playInstance({ instance, session, backendToken, onProgress }) {
         encryptionKeyHex = keyData.key;
 
         appendLog(`Manifest: ${manifestFiles.length} file(s) specific to this instance.`);
+
+        // Delta: solo se baja lo nuevo/cambiado. Se avisa cuánto es.
+        const missing = await findMissingFiles(instance.id, manifestFiles);
+        if (missing.count) {
+          const mb = missing.bytes / 1048576;
+          const sizeText = mb >= 1 ? `${mb.toFixed(mb >= 100 ? 0 : 1)} MB` : `${Math.max(1, Math.round(missing.bytes / 1024))} KB`;
+          appendLog(`Update: ${missing.count} new/changed file(s), ${sizeText}.`);
+          report('downloading', `Downloading ${missing.count} new file(s) (${sizeText})...`, { done: 0, total: missing.count });
+        }
       } catch (err) {
         // Antes se seguía de largo y arrancaba Minecraft SIN los mods de la
         // instancia (vanilla), lo que confundía a todos. Ahora se corta acá.
@@ -235,8 +246,11 @@ async function playInstance({ instance, session, backendToken, onProgress }) {
       librariesDir: paths.getLibrariesDir(),
       resolution: { width: settings.gameWidth, height: settings.gameHeight },
       fullscreen: settings.fullscreen,
-      launcherVersion: APP_VERSION
+      launcherVersion: APP_VERSION,
+      // Quick join: entra directo al server de la instancia.
+      quickPlayServer: joinServer && instance.serverAddress && instance.autoJoin !== false ? instance.serverAddress : null
     });
+    if (joinServer && instance.serverAddress && instance.autoJoin !== false) appendLog(`Quick join: ${instance.serverAddress}`);
 
     // spawnGame espera unos segundos para confirmar que Java no crasheó al
     // toque; si crashea, esto lanza un error con el log real adjunto.

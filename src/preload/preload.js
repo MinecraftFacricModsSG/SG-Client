@@ -42,7 +42,49 @@ contextBridge.exposeInMainWorld('sg', {
     }
   },
   system: {
-    info: () => ipcRenderer.invoke('system:info')
+    info: () => ipcRenderer.invoke('system:info'),
+    gpu: () => ipcRenderer.invoke('system:gpu')
+  },
+  server: {
+    ping: (address, opts) => ipcRenderer.invoke('server:ping', address, opts || {})
+  },
+  live: {
+    status: () => ipcRenderer.invoke('live:status')
+  },
+  modrinth: {
+    search: (params) => ipcRenderer.invoke('modrinth:search', params),
+    install: (params) => ipcRenderer.invoke('modrinth:install', params),
+    checkUpdates: (params) => ipcRenderer.invoke('modrinth:check-updates', params),
+    applyUpdate: (params) => ipcRenderer.invoke('modrinth:apply-update', params)
+  },
+  reports: {
+    sendBug: (params) => ipcRenderer.invoke('reports:send-bug', params)
+  },
+  screenshots: {
+    list: (instanceId) => ipcRenderer.invoke('screenshots:list', instanceId),
+    view: (instanceId, name) => ipcRenderer.invoke('screenshots:view', instanceId, name),
+    open: (instanceId, name) => ipcRenderer.invoke('screenshots:open', instanceId, name),
+    openFolder: (instanceId) => ipcRenderer.invoke('screenshots:open-folder', instanceId),
+    copy: (instanceId, name) => ipcRenderer.invoke('screenshots:copy', instanceId, name),
+    remove: (instanceId, name) => ipcRenderer.invoke('screenshots:delete', instanceId, name),
+    share: (instanceId, name, opts) => ipcRenderer.invoke('screenshots:share', instanceId, name, opts || {})
+  },
+  gallery: {
+    list: (opts) => ipcRenderer.invoke('gallery:list', opts || {}),
+    remove: (id) => ipcRenderer.invoke('gallery:delete', id)
+  },
+  storage: {
+    usage: () => ipcRenderer.invoke('storage:usage'),
+    clean: (action, instanceId) => ipcRenderer.invoke('storage:clean', action, instanceId),
+    location: () => ipcRenderer.invoke('data:location'),
+    move: (opts) => ipcRenderer.invoke('data:move', opts || {}),
+    onMoveProgress: (callback) => subscribe('data:move-progress', callback)
+  },
+  lan: {
+    status: () => ipcRenderer.invoke('lan:status')
+  },
+  analytics: {
+    get: (params) => ipcRenderer.invoke('analytics:get', params || {})
   },
   java: {
     status: () => ipcRenderer.invoke('java:status'),
@@ -71,7 +113,8 @@ contextBridge.exposeInMainWorld('sg', {
     clone: (id) => ipcRenderer.invoke('instances:clone', id),
     openFolder: (id) => ipcRenderer.invoke('instances:open-folder', id),
     pickImage: () => ipcRenderer.invoke('instances:pick-image'),
-    play: (id) => ipcRenderer.invoke('instances:play', id),
+    play: (id, opts) => ipcRenderer.invoke('instances:play', id, opts || {}),
+    pendingUpdate: (id) => ipcRenderer.invoke('instances:pending-update', id),
     stop: (id) => ipcRenderer.invoke('instances:stop', id),
     running: () => ipcRenderer.invoke('instances:running'),
     playtime: (id) => ipcRenderer.invoke('instances:playtime', id),

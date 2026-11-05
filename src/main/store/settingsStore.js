@@ -22,7 +22,12 @@ const DEFAULTS = Object.freeze({
   gameHeight: 0,
   fullscreen: false,
   onLaunch: 'minimize', // 'keep' | 'minimize' | 'hide'
-  reduceMotion: false
+  reduceMotion: false,
+  language: 'auto', // 'auto' (el del sistema) | 'es' | 'en'
+  downloadLimitMbps: 0, // 0 = sin límite
+  lanSharing: false, // compartir descargas con otros SG-Client de la red local
+  autoReportCrashes: true, // mandar el crash report al staff automáticamente
+  dismissedGpuWarning: '' // versión de driver cuyo aviso ya se cerró
 });
 
 // Flags de la JVM que ejecutan comandos/código arbitrario. Se bloquean: si
@@ -82,6 +87,11 @@ function sanitize(input, base = DEFAULTS) {
   if ('fullscreen' in src) s.fullscreen = !!src.fullscreen;
   if ('onLaunch' in src) s.onLaunch = ['keep', 'minimize', 'hide'].includes(src.onLaunch) ? src.onLaunch : 'minimize';
   if ('reduceMotion' in src) s.reduceMotion = !!src.reduceMotion;
+  if ('language' in src) s.language = ['auto', 'es', 'en'].includes(src.language) ? src.language : 'auto';
+  if ('downloadLimitMbps' in src) s.downloadLimitMbps = Math.max(0, Math.min(1000, Number(src.downloadLimitMbps) || 0));
+  if ('lanSharing' in src) s.lanSharing = !!src.lanSharing;
+  if ('autoReportCrashes' in src) s.autoReportCrashes = !!src.autoReportCrashes;
+  if ('dismissedGpuWarning' in src) s.dismissedGpuWarning = typeof src.dismissedGpuWarning === 'string' ? src.dismissedGpuWarning.slice(0, 200) : '';
   return s;
 }
 

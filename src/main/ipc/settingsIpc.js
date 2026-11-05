@@ -7,7 +7,13 @@ const { clearVerifiedIndex } = require('../launcher/downloader');
 const paths = require('../launcher/paths');
 const { logError } = require('../appLogger');
 
-module.exports = function registerSettingsIpc(deps) {
+// Ajustes que cambian algo en el proceso principal al toque.
+function applyRuntimeSettings(settings) {
+  require('../launcher/throttle').setLimitMbps(settings.downloadLimitMbps);
+  require('../services/lanShare').setEnabled(!!settings.lanSharing);
+}
+
+function registerSettingsIpc(deps) {
   const { ipcMain, dialog, shell, getWindow } = deps;
 
   ipcMain.handle('settings:get', () => {
@@ -22,7 +28,9 @@ module.exports = function registerSettingsIpc(deps) {
   ipcMain.handle('settings:save', async (_event, partial) => {
     try {
       const rejected = partial && typeof partial.jvmArgs === 'string' ? sanitizeJvmArgs(partial.jvmArgs).rejected : [];
-      return { ok: true, settings: await saveSettings(partial), rejectedJvmArgs: rejected };
+      const saved = await saveSettings(partial);
+      applyRuntimeSettings(saved);
+      return { ok: true, settings: saved, rejectedJvmArgs: rejected };
     } catch (err) {
       logError('settings:save', err);
       return { ok: false, error: err.message };
@@ -81,4 +89,7 @@ module.exports = function registerSettingsIpc(deps) {
       return { ok: false, error: err.message };
     }
   });
-};
+}
+
+module.exports = registerSettingsIpc;
+module.exports.applyRuntimeSettings = applyRuntimeSettings;

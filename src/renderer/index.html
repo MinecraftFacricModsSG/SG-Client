@@ -82,6 +82,12 @@
         <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M21 16.5l-9 5-9-5v-9l9-5 9 5v9zM12 4.15L5 8.09v7.82l7 3.94 7-3.94V8.09l-7-3.94z"/></svg>
       </div>
 
+      <div class="sidebar-icon hidden" id="nav-analytics" title="Analytics">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M4 20V10h3v10H4zm6.5 0V4h3v16h-3zM17 20v-7h3v7h-3z"/></svg>
+      </div>
+      <div class="sidebar-icon" id="nav-gallery" title="Screenshots">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M9 3L7.2 5H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V7a2 2 0 00-2-2h-3.2L15 3H9zm3 15a5 5 0 110-10 5 5 0 010 10zm0-2a3 3 0 100-6 3 3 0 000 6z"/></svg>
+      </div>
       <div class="sidebar-icon" id="nav-skins" title="Skins">
         <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M16 2a4 4 0 01-8 0L2.5 5 4.8 10 8 8.8V22h8V8.8l3.2 1.2 2.3-5L16 2z"/></svg>
       </div>
@@ -105,9 +111,19 @@
             <p class="muted">Your Minecraft instances</p>
           </div>
           <div class="user-chip">
+            <button id="btn-report-bug-home" class="btn btn-ghost btn-small" type="button">Report a problem</button>
             <button id="btn-logout" class="btn btn-ghost btn-small" type="button">Sign out</button>
           </div>
         </header>
+
+        <a id="live-banner" class="live-banner hidden" href="#" role="button">
+          <span class="live-badge"><span class="live-dot"></span><span>LIVE</span></span>
+          <span class="live-text">
+            <strong id="live-title">Carlitos_sg is live</strong>
+            <span id="live-sub" class="muted small"></span>
+          </span>
+          <span class="live-cta" id="live-cta">Watch</span>
+        </a>
 
         <div class="home-search-row">
           <svg viewBox="0 0 24 24" width="16" height="16" class="home-search-icon"><path fill="currentColor" d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 10-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1114 9.5 4.5 4.5 0 019.5 14z"/></svg>
@@ -153,7 +169,29 @@
             <span id="play-version" class="play-meta-item"></span>
             <span id="play-playtime" class="play-meta-item hidden"></span>
             <span id="play-now-count" class="play-meta-item hidden"></span>
+            <span id="play-update" class="play-meta-item hidden"></span>
           </p>
+
+          <div id="play-server" class="play-server hidden">
+            <img id="play-server-favicon" class="play-server-favicon hidden" alt="" />
+            <div class="play-server-main">
+              <div class="play-server-line">
+                <span id="play-server-dot" class="server-dot"></span>
+                <span id="play-server-state" class="play-server-state">Checking server…</span>
+                <span id="play-server-ping" class="muted small"></span>
+              </div>
+              <div id="play-server-motd" class="play-server-motd muted small"></div>
+            </div>
+            <label class="play-server-join checkbox-row-single" title="Join this server as soon as the game opens">
+              <input type="checkbox" id="play-join-server" checked /> <span>Join server</span>
+            </label>
+          </div>
+
+          <div id="gpu-warning" class="gpu-warning hidden" role="status">
+            <span id="gpu-warning-text"></span>
+            <button id="btn-gpu-update" class="btn btn-ghost btn-small" type="button">Update driver</button>
+            <button id="btn-gpu-dismiss" class="icon-btn" type="button" title="Dismiss">&times;</button>
+          </div>
 
           <div class="play-hero-links">
             <button id="btn-play-discord" class="btn btn-ghost btn-small hidden" type="button">
@@ -161,9 +199,13 @@
               Join Discord
             </button>
             <button id="btn-play-changelog" class="btn btn-ghost btn-small hidden" type="button">What's new</button>
+            <button id="btn-play-screenshots" class="btn btn-ghost btn-small" type="button">Screenshots</button>
+            <button id="btn-play-report" class="btn btn-ghost btn-small" type="button">Report a problem</button>
           </div>
         </div>
       </div>
+
+      <a id="live-pill" class="live-pill hidden" href="#" role="button"><span class="live-dot"></span><span id="live-pill-text">Carlitos_sg is live</span></a>
 
       <div id="changelog-panel" class="changelog-panel hidden">
         <div class="changelog-panel-header">
@@ -221,6 +263,15 @@
         <div class="form-field">
           <label for="form-discord-url">Discord invite link <span class="muted small">(optional)</span></label>
           <input type="text" id="form-discord-url" placeholder="https://discord.gg/..." />
+        </div>
+
+        <div class="form-field form-field-box">
+          <label for="form-server-address">Minecraft server <span class="muted small">(optional — host or host:port)</span></label>
+          <input type="text" id="form-server-address" placeholder="mc.yourserver.com:25565" spellcheck="false" />
+          <label class="checkbox-row-single">
+            <input type="checkbox" id="form-auto-join" checked />
+            Join this server automatically when pressing Play
+          </label>
         </div>
 
         <div class="form-field form-field-box">
@@ -329,6 +380,8 @@
             <p class="muted" id="libraries-subtitle">Available to every instance</p>
           </div>
           <div class="header-actions">
+            <button id="btn-lib-updates" class="btn btn-ghost hidden" type="button">Check for updates</button>
+            <button id="btn-lib-modrinth" class="btn btn-ghost hidden" type="button">Browse Modrinth</button>
             <button id="btn-lib-copy-from" class="btn btn-ghost hidden">Copy from another instance</button>
             <button id="btn-lib-add" class="btn btn-primary">Upload file(s)</button>
           </div>
@@ -353,6 +406,12 @@
             <option value="size">Sort: Largest</option>
           </select>
           <span id="libraries-summary" class="libraries-summary muted small"></span>
+        </div>
+
+        <div id="libraries-updates-bar" class="updates-bar hidden">
+          <span id="libraries-updates-text"></span>
+          <span class="bulk-spacer"></span>
+          <button id="btn-lib-update-all" class="btn btn-primary btn-small" type="button">Update all</button>
         </div>
 
         <div id="libraries-bulk-bar" class="bulk-bar">
@@ -662,6 +721,78 @@
             <textarea id="settings-jvm-args" placeholder="-XX:+UseG1GC -XX:MaxGCPauseMillis=100" spellcheck="false"></textarea>
           </section>
 
+          <section class="settings-card">
+            <div class="settings-card-header">
+              <div>
+                <h2>Language</h2>
+                <p class="muted small">Language of the launcher · Idioma del launcher</p>
+              </div>
+            </div>
+            <select id="settings-language" aria-label="Language">
+              <option value="auto">Automatic (system language)</option>
+              <option value="es">Español</option>
+              <option value="en">English</option>
+            </select>
+          </section>
+
+          <section class="settings-card">
+            <div class="settings-card-header">
+              <div>
+                <h2>Downloads</h2>
+                <p class="muted small">Limit the speed so your stream or calls don't lag</p>
+              </div>
+              <output id="settings-download-label" class="settings-value"></output>
+            </div>
+            <input type="range" id="settings-download-limit" class="range" min="0" max="100" step="1" aria-label="Download speed limit" />
+            <div class="range-scale"><span>No limit</span><span>100 Mbps</span></div>
+            <label class="checkbox-row-single"><input type="checkbox" id="settings-lan-sharing" /> Share downloads with other SG-Client players on my local network</label>
+            <p id="settings-lan-status" class="muted small"></p>
+          </section>
+
+          <section class="settings-card">
+            <div class="settings-card-header">
+              <div>
+                <h2>Crash reports</h2>
+                <p class="muted small">Helps the staff fix problems without asking you for logs</p>
+              </div>
+            </div>
+            <label class="checkbox-row-single"><input type="checkbox" id="settings-auto-report" /> Send crash reports to the staff automatically</label>
+            <button id="btn-report-bug-settings" class="btn btn-ghost btn-small" type="button">Report a problem</button>
+          </section>
+
+          <section class="settings-card">
+            <div class="settings-card-header">
+              <div>
+                <h2>Your PC</h2>
+                <p class="muted small">Graphics card and driver</p>
+              </div>
+            </div>
+            <div id="settings-gpu" class="gpu-list muted small">Checking…</div>
+          </section>
+
+          <section class="settings-card settings-card-wide">
+            <div class="settings-card-header">
+              <div>
+                <h2>Storage</h2>
+                <p class="muted small" id="settings-storage-location"></p>
+              </div>
+              <output id="settings-storage-total" class="settings-value"></output>
+            </div>
+            <div id="settings-storage" class="storage-list muted small">Calculating…</div>
+            <div class="maintenance-actions">
+              <button id="btn-storage-orphans" class="btn btn-ghost btn-small" type="button">Delete removed instances</button>
+              <button id="btn-storage-logs" class="btn btn-ghost btn-small" type="button">Delete old logs</button>
+              <button id="btn-storage-java" class="btn btn-ghost btn-small" type="button">Delete downloaded Java</button>
+              <span class="bulk-spacer"></span>
+              <button id="btn-storage-move" class="btn btn-ghost btn-small" type="button">Move game folder…</button>
+              <button id="btn-storage-reset" class="btn btn-ghost btn-small hidden" type="button">Move back to default</button>
+            </div>
+            <div id="storage-move-progress" class="move-progress hidden">
+              <div class="progress-bar-track"><div class="progress-bar-fill" id="storage-move-fill"></div></div>
+              <span id="storage-move-text" class="muted small"></span>
+            </div>
+          </section>
+
           <section class="settings-card settings-card-wide">
             <div class="settings-card-header">
               <div>
@@ -681,6 +812,62 @@
         <div class="settings-footer">
           <button id="btn-settings-save" class="btn btn-primary" type="button">Save settings</button>
           <span class="muted small" id="settings-version"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- View: screenshots + community gallery -->
+    <section id="view-screenshots" class="view">
+      <div class="content">
+        <header class="content-header">
+          <div>
+            <h1>Screenshots</h1>
+            <p class="muted" id="shots-subtitle">Press F2 in game to take one</p>
+          </div>
+          <div class="header-actions">
+            <select id="shots-instance" class="libraries-sort" aria-label="Instance"></select>
+            <button id="btn-shots-folder" class="btn btn-ghost" type="button">Open folder</button>
+          </div>
+        </header>
+        <div class="category-tabs">
+          <button class="category-tab active" data-shots-tab="mine" type="button">My screenshots</button>
+          <button class="category-tab" data-shots-tab="community" type="button">Community</button>
+        </div>
+        <p id="shots-error" class="error-text"></p>
+        <div id="shots-grid" class="shots-grid"></div>
+        <div class="shots-more"><button id="btn-shots-more" class="btn btn-ghost btn-small hidden" type="button">Load more</button></div>
+      </div>
+    </section>
+
+    <!-- View: analytics (admin) -->
+    <section id="view-analytics" class="view">
+      <div class="content">
+        <header class="content-header">
+          <div>
+            <h1>Analytics</h1>
+            <p class="muted">Who plays what, and when</p>
+          </div>
+          <div class="segmented" id="analytics-range" role="radiogroup" aria-label="Range">
+            <button type="button" data-days="7">7 days</button>
+            <button type="button" data-days="30" class="active">30 days</button>
+            <button type="button" data-days="90">90 days</button>
+          </div>
+        </header>
+        <p id="analytics-error" class="error-text"></p>
+        <div class="kpi-row" id="analytics-kpis"></div>
+        <div class="analytics-grid">
+          <section class="settings-card settings-card-wide">
+            <div class="settings-card-header"><div><h2>Players per day</h2></div></div>
+            <div id="analytics-daily" class="chart-daily"></div>
+          </section>
+          <section class="settings-card settings-card-wide">
+            <div class="settings-card-header"><div><h2>When people play</h2><p class="muted small">Minutes played by weekday and hour (your time zone). The darker, the busier — a good time for events.</p></div></div>
+            <div id="analytics-heatmap" class="heatmap"></div>
+          </section>
+          <section class="settings-card settings-card-wide">
+            <div class="settings-card-header"><div><h2>Instances</h2></div></div>
+            <table class="data-table"><thead><tr><th>Instance</th><th>Players</th><th>Sessions</th><th>Hours</th><th>Avg. session</th></tr></thead><tbody id="analytics-instances"></tbody></table>
+          </section>
         </div>
       </div>
     </section>
@@ -926,9 +1113,78 @@
     </div>
   </div>
 
+  <!-- Modal: report a problem -->
+  <div id="bug-modal" class="modal-overlay">
+    <div class="modal-box modal-box-left">
+      <h2>Report a problem</h2>
+      <p class="muted small">Goes straight to the staff's Discord with your logs attached. Your password and session never leave your PC.</p>
+      <div class="form-field">
+        <label for="bug-instance">Instance</label>
+        <select id="bug-instance"></select>
+      </div>
+      <div class="form-field">
+        <label for="bug-description">What happened?</label>
+        <textarea id="bug-description" maxlength="4000" placeholder="E.g: the game closes when I enter the Nether"></textarea>
+      </div>
+      <label class="checkbox-row-single"><input type="checkbox" id="bug-include-logs" checked /> Attach logs</label>
+      <p id="bug-error" class="error-text"></p>
+      <div class="modal-actions">
+        <button id="btn-bug-cancel" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="btn-bug-send" class="btn btn-primary" type="button">Send report</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: screenshot viewer -->
+  <div id="shot-modal" class="modal-overlay">
+    <div class="modal-box shot-modal-box">
+      <img id="shot-modal-img" class="shot-modal-img" alt="" />
+      <div class="shot-modal-bar">
+        <span id="shot-modal-meta" class="muted small"></span>
+        <span class="bulk-spacer"></span>
+        <button id="btn-shot-copy" class="btn btn-ghost btn-small" type="button">Copy</button>
+        <button id="btn-shot-open" class="btn btn-ghost btn-small" type="button">Open</button>
+        <button id="btn-shot-delete" class="btn btn-ghost btn-small" type="button">Delete</button>
+        <button id="btn-shot-close" class="btn btn-ghost btn-small" type="button">Close</button>
+      </div>
+      <div class="shot-share" id="shot-share">
+        <input type="text" id="shot-caption" maxlength="300" placeholder="Add a caption (optional)" />
+        <label class="checkbox-row-single"><input type="checkbox" id="shot-discord" checked /> Also post on Discord</label>
+        <button id="btn-shot-share" class="btn btn-primary btn-small" type="button">Share with the community</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Modrinth browser -->
+  <div id="modrinth-modal" class="modal-overlay">
+    <div class="modal-box modrinth-box">
+      <div class="modrinth-head">
+        <h2 id="modrinth-title">Browse Modrinth</h2>
+        <span id="modrinth-version" class="tag-pill"></span>
+        <span class="bulk-spacer"></span>
+        <button id="btn-modrinth-close" class="icon-btn" type="button" title="Close">&times;</button>
+      </div>
+      <div class="modrinth-toolbar">
+        <input type="text" id="modrinth-query" placeholder="Search Modrinth…" autocomplete="off" />
+        <select id="modrinth-sort" class="libraries-sort" aria-label="Sort">
+          <option value="relevance">Relevance</option>
+          <option value="downloads">Most downloaded</option>
+          <option value="updated">Recently updated</option>
+          <option value="newest">Newest</option>
+        </select>
+        <select id="modrinth-mcversion" class="libraries-sort hidden" aria-label="Minecraft version"></select>
+      </div>
+      <p id="modrinth-error" class="error-text"></p>
+      <div id="modrinth-results" class="modrinth-results"></div>
+      <div class="shots-more"><button id="btn-modrinth-more" class="btn btn-ghost btn-small hidden" type="button">Load more</button></div>
+    </div>
+  </div>
+
+  <script src="js/i18n.js"></script>
   <script src="js/app.js"></script>
   <script src="js/mods.js"></script>
   <script src="js/skinViewer.js"></script>
   <script src="js/skins.js"></script>
+  <script src="js/features.js"></script>
 </body>
 </html>

@@ -14,6 +14,9 @@ const backendApi = require('../services/backendApi');
 const discordPresence = require('../discordPresence');
 const { isValidId } = require('../utils/safePath');
 const { clearVerifiedIndex } = require('../launcher/downloader');
+const { buildReport } = require('../utils/reportBuilder');
+
+const HEARTBEAT_MS = 5 * 60 * 1000;
 
 const launchingInstances = new Set();
 const runningInstances = new Map(); // instanceId -> { child, startedAt }
@@ -167,8 +170,9 @@ module.exports = function registerLaunchIpc(deps) {
     }
   });
 
-  ipcMain.handle('instances:play', async (_event, instanceId) => {
+  ipcMain.handle('instances:play', async (_event, instanceId, opts = {}) => {
     if (!isValidId(instanceId)) return invalid();
+    const joinServer = !(opts && opts.join === false);
     if (launchingInstances.has(instanceId) || runningInstances.has(instanceId)) {
       return { ok: false, error: 'This instance is already running or starting.' };
     }
@@ -208,10 +212,11 @@ module.exports = function registerLaunchIpc(deps) {
         instance,
         session: gameSession,
         backendToken: token,
-        onProgress: sendProgress
+        onProgress: sendProgress,
+        joinServer
       });
 
-      const running = { child, startedAt: Date.now(), stoppedByUser: false };
+      const running = { child, startedAt: Date.now(), stoppedByUser: false, heartbeat: null };
       runningInstances.set(instanceId, running);
       appLog.info(`Minecraft started: "${instance.displayName}" (${instance.mcVersion}${instance.fabricVersion ? ` + Fabric ${instance.fabricVersion}` : ''}).`);
       applyOnLaunchBehavior();
@@ -219,6 +224,13 @@ module.exports = function registerLaunchIpc(deps) {
       if (token) {
         backendApi.recordLaunch(token, instanceId).catch(() => {});
         backendApi.reportPresence(token, instanceId, 'start').catch(() => {});
+        // Heartbeat: el backend sabe que seguimos jugando (analíticas y
+        // "jugando ahora" correctos aunque el launcher se cierre de golpe).
+        running.heartbeat = setInterval(() => {
+          const t = currentBackendToken();
+          if (t) backendApi.reportPresence(t, instanceId, 'heartbeat').catch(() => {});
+        }, HEARTBEAT_MS);
+        running.heartbeat.unref();
       }
 
       if (instance.discordEnabled !== false) {
@@ -228,6 +240,7 @@ module.exports = function registerLaunchIpc(deps) {
       }
 
       child.on('exit', (code) => {
+        clearInterval(running.heartbeat);
         runningInstances.delete(instanceId);
         playtime.recordSession(instanceId, running.startedAt);
 
@@ -238,6 +251,15 @@ module.exports = function registerLaunchIpc(deps) {
           crashLogPaths.set(instanceId, crashReportPath);
           const reason = extractCrashReason(crashReportPath) || `Minecraft crashed (exit code ${code}).`;
           sendProgress({ phase: 'crashed', message: reason });
+
+          // Reporte automático al staff (se puede apagar en Ajustes).
+          const reportToken = currentBackendToken();
+          if (reportToken && getSettings().autoReportCrashes) {
+            buildReport({ type: 'crash', instance, crashReportPath, reason })
+              .then((report) => backendApi.sendReport(reportToken, report))
+              .then(() => sendProgress({ phase: 'crash-reported', message: 'Crash report sent to the staff.' }))
+              .catch((err) => appLog.warn(`No se pudo enviar el crash report: ${err.message}`));
+          }
         } else {
           sendProgress({ phase: 'exited', message: running.stoppedByUser ? 'Minecraft was stopped.' : 'Minecraft closed.' });
         }
@@ -264,3 +286,6 @@ module.exports = function registerLaunchIpc(deps) {
     runningInstances.forEach((_r, id) => backendApi.reportPresence(token, id, 'stop').catch(() => {}));
   });
 };
+
+// Para otras partes (almacenamiento, mover datos): qué instancias están abiertas.
+module.exports.getRunningIds = () => [...runningInstances.keys(), ...launchingInstances];

@@ -29,6 +29,7 @@ const { execFile } = require('child_process');
 const paths = require('./paths');
 const { safeJoin, safeExtractZip } = require('../utils/safePath');
 const { isValidSha1, fetchWithTimeout } = require('./downloader');
+const throttle = require('./throttle');
 
 // Cuántos archivos de la instancia se bajan en paralelo (antes: de a uno).
 const SYNC_CONCURRENCY = 6;
@@ -135,13 +136,35 @@ async function syncOne(instanceId, file, keyHex, onIntegrityFail) {
     await fsp.rm(cachedPath, { force: true });
   }
 
+  // Red local primero (si está activado): el blob viene cifrado igual que el
+  // nuestro; se verifica descifrando y comparando el hash antes de usarlo.
+  const lan = require('../services/lanShare');
+  if (lan.isEnabled()) {
+    const blob = await lan.fetchBlob('inst', instanceId, file.sha1);
+    if (blob) {
+      let plain = null;
+      try {
+        plain = keyHex ? decryptBuffer(blob, keyHex) : blob;
+      } catch (err) {
+        plain = null;
+      }
+      if (plain && sha1OfBuffer(plain) === file.sha1) {
+        const tmp = `${cachedPath}.part`;
+        await fsp.writeFile(tmp, keyHex ? blob : plain);
+        await fsp.rename(tmp, cachedPath);
+        lan.noteReceived(blob.length);
+        return;
+      }
+    }
+  }
+
   let lastError;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
       const res = await fetchWithTimeout(file.url, { timeoutMs: 60000 });
       if (!res.ok) throw new Error(`Could not download "${file.path}" (HTTP ${res.status}).`);
 
-      let buffer = Buffer.from(await res.arrayBuffer());
+      let buffer = await throttle.readBody(res);
       // Lo que bajó tiene que ser EXACTAMENTE lo que dice el manifiesto.
       if (sha1OfBuffer(buffer) !== file.sha1) throw new Error(`"${file.path}" arrived corrupted (hash mismatch).`);
       if (keyHex) buffer = encryptBuffer(buffer, keyHex);
@@ -156,6 +179,21 @@ async function syncOne(instanceId, file, keyHex, onIntegrityFail) {
     }
   }
   throw lastError;
+}
+
+// Qué archivos del manifiesto todavía NO están en la caché local (para avisar
+// "3 archivos nuevos, 12 MB" sin hashear nada: solo se mira si existen).
+async function findMissingFiles(instanceId, files) {
+  let count = 0;
+  let bytes = 0;
+  const dir = await getCacheDir(instanceId);
+  await Promise.all(files.filter((f) => f.sha1 && isValidSha1(f.sha1)).map(async (f) => {
+    if (!(await pathExists(path.join(dir, f.sha1)))) {
+      count += 1;
+      bytes += f.size || 0;
+    }
+  }));
+  return { count, bytes, total: files.length };
 }
 
 async function syncFileCache(instanceId, files, keyHex, onIntegrityFail, onFileDone) {
@@ -373,4 +411,5 @@ async function wipeCategoryFolders(instanceId) {
   await ensureEmptyVisibleModsFolder(instanceId);
 }
 
-module.exports = { syncFileCache, placeFilesForLaunch, wipeCategoryFolders, getActiveModsDir, ensureEmptyVisibleModsFolder, applyActivePacks };
+module.exports = {
+  findMissingFiles, syncFileCache, placeFilesForLaunch, wipeCategoryFolders, getActiveModsDir, ensureEmptyVisibleModsFolder, applyActivePacks };

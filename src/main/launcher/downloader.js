@@ -17,6 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Readable, Transform } = require('stream');
 const { pipeline } = require('stream/promises');
+const throttle = require('./throttle');
 
 const SHA1_RE = /^[a-f0-9]{40}$/i;
 
@@ -163,7 +164,7 @@ async function isAlreadyValid(destPath, expectedSha1, expectedSize, { trustIndex
 
 // Descarga un archivo solo si no existe o su hash no coincide. Reintenta con
 // backoff; corta si la conexión se queda colgada (sin bytes por idleMs).
-async function downloadFile(url, destPath, expectedSha1, { size, retries = 3, connectTimeoutMs = 15000, idleMs = 30000, trustIndex = true } = {}) {
+async function downloadFile(url, destPath, expectedSha1, { size, retries = 3, connectTimeoutMs = 15000, idleMs = 30000, trustIndex = true, lanKey = null } = {}) {
   const sha1 = isValidSha1(expectedSha1) ? expectedSha1.toLowerCase() : null;
 
   const existing = await isAlreadyValid(destPath, sha1, size, { trustIndex });
@@ -171,6 +172,21 @@ async function downloadFile(url, destPath, expectedSha1, { size, retries = 3, co
 
   await fsp.mkdir(path.dirname(destPath), { recursive: true });
   const partPath = `${destPath}.part`;
+
+  // ¿Otro SG-Client de la red local ya lo tiene? (solo si está activado)
+  if (lanKey && sha1) {
+    const lan = require('../services/lanShare');
+    if (lan.isEnabled()) {
+      const buf = await lan.fetchBlob(lanKey.kind, lanKey.a, lanKey.b);
+      if (buf && crypto.createHash('sha1').update(buf).digest('hex') === sha1) {
+        await fsp.writeFile(partPath, buf);
+        await fsp.rename(partPath, destPath);
+        markVerified(destPath, await fsp.stat(destPath), sha1);
+        lan.noteReceived(buf.length);
+        return { skipped: false, size: buf.length, lan: true };
+      }
+    }
+  }
 
   let lastError;
   for (let attempt = 1; attempt <= retries; attempt += 1) {
@@ -196,6 +212,7 @@ async function downloadFile(url, destPath, expectedSha1, { size, retries = 3, co
       armIdle();
       await pipeline(
         Readable.fromWeb(res.body),
+        throttle.createThrottle(),
         new Transform({
           transform(chunk, _enc, cb) {
             armIdle();
@@ -257,7 +274,7 @@ async function downloadAll(files, { concurrency = 8, onProgress, progressEveryMs
       const file = queue.shift();
       if (!file) break;
       try {
-        const result = await downloadFile(file.url, file.destPath, file.sha1, { size: file.size });
+        const result = await downloadFile(file.url, file.destPath, file.sha1, { size: file.size, lanKey: file.lanKey || null });
         if (!result.skipped) bytes += result.size;
       } catch (err) {
         failed = err;

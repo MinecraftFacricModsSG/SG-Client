@@ -33,6 +33,7 @@ const registerConfigFilesIpc = require('./ipc/configFilesIpc');
 const registerSettingsIpc = require('./ipc/settingsIpc');
 const registerAccountIpc = require('./ipc/accountIpc');
 const registerUpdaterIpc = require('./ipc/updaterIpc');
+const registerFeaturesIpc = require('./ipc/featuresIpc');
 const { runStartupUpdate } = require('./updater');
 const { hideElectronCacheFolders } = require('./utils/hideCacheFolders');
 const { startSessionWatcher } = require('./services/sessionWatcher');
@@ -51,7 +52,7 @@ function applyContentSecurityPolicy() {
     "form-action 'none'",
     "frame-ancestors 'none'",
     "frame-src 'none'",
-    `img-src 'self' data: blob: https://minotar.net https://crafatar.com https://mc-heads.net ${API_BASE_URL}`,
+    `img-src 'self' data: blob: https://minotar.net https://crafatar.com https://mc-heads.net https://cdn.modrinth.com ${API_BASE_URL}`,
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
     `connect-src 'self' ${API_BASE_URL}`
@@ -93,6 +94,10 @@ function initGameCaches() {
   const paths = require('./launcher/paths');
   const { setVerifiedIndexPath } = require('./launcher/downloader');
   setVerifiedIndexPath(path.join(paths.getMetaCacheDir(), 'verified.json'));
+
+  // Ajustes con efecto en el proceso principal: límite de descarga y red local.
+  const { applyRuntimeSettings } = require('./ipc/settingsIpc');
+  applyRuntimeSettings(require('./store/settingsStore').getSettings());
 }
 
 let mainWindow = null;
@@ -211,6 +216,7 @@ registerConfigFilesIpc({ ipcMain: secureIpc, dialog, getWindow });
 registerSettingsIpc({ ipcMain: secureIpc, dialog, shell, getWindow });
 registerAccountIpc({ ipcMain: secureIpc, dialog, getWindow });
 registerUpdaterIpc({ ipcMain: secureIpc });
+registerFeaturesIpc({ ipcMain: secureIpc, dialog, getWindow, getRunningIds: registerLaunchIpc.getRunningIds });
 secureIpc.handle('app:open-logs', () => shell.openPath(getLogsDir()));
 
 // Una sola instancia del launcher: la segunda le pasa el foco a la primera

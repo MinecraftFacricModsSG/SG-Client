@@ -1,7 +1,7 @@
 {
   "name": "sg-client",
   "productName": "SG-Client",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "SG-Client - Launcher de Minecraft custom de Carlitos_sg",
   "main": "src/main/index.js",
   "author": "Carlitos_sg",
