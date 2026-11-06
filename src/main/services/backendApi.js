@@ -116,6 +116,11 @@ function verifySession(token) {
   return request('/api/auth/verify', { token });
 }
 
+// Config pública del backend (sin auth): base del CDN de assets, etc.
+function getServerConfig() {
+  return request('/api/config', {});
+}
+
 // --- Instancias ---
 function listInstances(token) {
   return request('/api/instances', { token });
@@ -375,6 +380,7 @@ module.exports = {
   listReports,
   createSession,
   verifySession,
+  getServerConfig,
   listInstances,
   getInstance,
   createInstance,

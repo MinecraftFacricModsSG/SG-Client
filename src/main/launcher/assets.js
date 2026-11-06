@@ -36,17 +36,22 @@ async function getAssetIndex(vanillaVersionJson) {
 }
 
 // Convierte el índice de assets en una lista de descargas { url, destPath, sha1, size }.
-function buildAssetDownloadList(assetIndexData) {
+// assetsBase: si el backend tiene un CDN de assets (Cloudflare/R2), se baja de
+// ahí y Mojang queda como respaldo. Desde LatAm el CDN suele ser más rápido.
+function buildAssetDownloadList(assetIndexData, { assetsBase = null } = {}) {
   const files = [];
   const objectsDir = getAssetsObjectsDir();
+  const base = typeof assetsBase === 'string' && /^https:\/\//.test(assetsBase) ? assetsBase.replace(/\/+$/, '') : null;
 
   for (const obj of Object.values(assetIndexData.objects || {})) {
     const hash = String(obj.hash || '');
     if (!/^[a-f0-9]{40}$/.test(hash)) continue;
     const prefix = hash.slice(0, 2);
+    const mojang = `https://resources.download.minecraft.net/${prefix}/${hash}`;
 
     files.push({
-      url: `https://resources.download.minecraft.net/${prefix}/${hash}`,
+      url: base ? `${base}/${prefix}/${hash}` : mojang,
+      fallbackUrl: base ? mojang : null,
       destPath: path.join(objectsDir, prefix, hash),
       sha1: hash,
       size: obj.size,

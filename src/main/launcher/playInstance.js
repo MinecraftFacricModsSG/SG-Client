@@ -12,6 +12,7 @@ const { resolveJava } = require('./javaRuntime');
 const { getInstanceManifest } = require('./instanceManifest');
 const { buildLaunchArgs, spawnGame, classpathSeparator } = require('./launch');
 const { syncFileCache, placeFilesForLaunch, wipeCategoryFolders, getActiveModsDir, applyActivePacks, findMissingFiles } = require('./fileCache');
+const { scanForBannedMods } = require('./bannedMods');
 const backendApi = require('../services/backendApi');
 const { API_BASE_URL } = require('../config');
 const appLog = require('../appLogger');
@@ -130,7 +131,11 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
     // --- Assets ---
     report('checking', 'Resolving assets...');
     const { id: assetIndexId, index: assetIndexData } = await getAssetIndex(vanillaJson);
-    const assetDownloads = buildAssetDownloadList(assetIndexData);
+    // CDN de assets del backend (Cloudflare/R2), con Mojang de respaldo. Si no
+    // está configurado, se baja de Mojang como siempre.
+    const serverConfig = await backendApi.getServerConfig().catch(() => null);
+    const assetsBase = serverConfig && serverConfig.assetsBase ? serverConfig.assetsBase : null;
+    const assetDownloads = buildAssetDownloadList(assetIndexData, { assetsBase });
 
     // --- Instance files (mods/resourcepacks/shaders/config, from the backend) ---
     // These NEVER go through the generic downloader straight into their
@@ -143,17 +148,26 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
       report('checking', 'Checking instance files...');
       try {
         const manifest = await getInstanceManifest(backendToken, instance.id);
-        manifestFiles = (manifest.files || []).map((f) => ({
-          path: f.path,
-          // downloadUrl = CDN (Cloudflare R2, link firmado); si no, el backend.
-          url: typeof f.downloadUrl === 'string' && /^https:\/\//.test(f.downloadUrl) ? f.downloadUrl : `${API_BASE_URL}${f.downloadPath}`,
-          sha1: f.sha1,
-          size: f.size || 0,
-          isFolder: !!f.isFolder,
-          active: !!f.active,
-          templateOnly: !!f.templateOnly,
-          category: f.category
-        }));
+        manifestFiles = (manifest.files || []).map((f) => {
+          // downloadUrl = CDN (Cloudflare R2, link firmado). Si existe, se baja
+          // de ahí y el backend queda como respaldo; si no, directo del backend.
+          const cdn = typeof f.downloadUrl === 'string' && /^https:\/\//.test(f.downloadUrl) ? f.downloadUrl : null;
+          const backendUrl = f.downloadPath ? `${API_BASE_URL}${f.downloadPath}` : null;
+          return {
+            path: f.path,
+            url: cdn || backendUrl,
+            fallbackUrl: cdn ? backendUrl : null,
+            sha1: f.sha1,
+            size: f.size || 0,
+            isFolder: !!f.isFolder,
+            active: !!f.active,
+            templateOnly: !!f.templateOnly,
+            category: f.category,
+            // Lo esencial primero: mods y config antes que resource packs y
+            // shaders (que pueden terminar de bajar mientras el juego abre).
+            priority: (f.category === 'resourcepack' || f.category === 'shaderpack') ? 2 : 0
+          };
+        });
 
         // Todo se cifra siempre, sin depender de ningún checkbox — cada
         // instancia ya tiene su propia clave generada desde que se creó.
@@ -226,6 +240,33 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
     // tienen mods/resource packs.
     await applyActivePacks(instance.id, manifestFiles);
 
+    // --- Anti-trampas: revisa jars que el jugador haya metido por su cuenta
+    // (xray, freecam, clientes de hacks). Los oficiales de la instancia se
+    // saltan por nombre. Si encuentra algo, NO abre el juego y avisa al staff.
+    if (instance.fabricVersion) {
+      const knownModFiles = new Set(
+        manifestFiles.filter((f) => f.category === 'mod').map((f) => path.basename(f.path))
+      );
+      const activeModsDir = await getActiveModsDir(instance.id);
+      const visibleModsDir = path.join(paths.getInstanceDir(instance.id), 'mods');
+      const banned = scanForBannedMods([activeModsDir, visibleModsDir], knownModFiles);
+      if (banned.length) {
+        const names = banned.map((b) => `${b.file} (${b.label})`);
+        appendLog(`BLOCKED: mods no permitidos en la instancia: ${names.join(', ')}`, 'error');
+        // Aviso al staff (best effort, no frena el bloqueo si falla).
+        if (backendToken) {
+          backendApi.sendReport(backendToken, {
+            type: 'bug',
+            instanceId: instance.id,
+            description: `[MOD BLOQUEADO] Se bloqueó el arranque de "${instance.displayName || instance.id}" por: ${names.join(', ')}`,
+            includeLogs: false
+          }).catch(() => {});
+        }
+        const label = banned.map((b) => b.label).filter((v, i, a) => a.indexOf(v) === i).join(', ');
+        throw new Error(`This instance has mods that aren't allowed (${label}). Remove them from the instance folder to play.`);
+      }
+    }
+
     // --- Classpath ---
     const classpathParts = [...classpathEntries.map((e) => e.destPath), clientJarPath];
     const classpath = classpathParts.join(classpathSeparator());
@@ -252,6 +293,30 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
     });
     if (joinServer && instance.serverAddress && instance.autoJoin !== false) appendLog(`Quick join: ${instance.serverAddress}`);
 
+    // --- Optimizaciones de arranque/rendimiento ---------------------------------
+    const optimizationArgs = [];
+
+    // AppCDS: una caché de clases por instancia. La primera vez se crea al
+    // cerrar el juego; a partir de ahí Java arranca bastante más rápido. Solo
+    // en Java 19+ (AutoCreateSharedArchive); 1.21 usa Java 21. Si la caché se
+    // invalida (cambia Java o los mods), Java la regenera solo.
+    const javaMajor = (mergedJson.javaVersion && mergedJson.javaVersion.majorVersion)
+      || (vanillaJson.javaVersion && vanillaJson.javaVersion.majorVersion) || 0;
+    if (settings.fasterStartup !== false && javaMajor >= 19) {
+      const cdsPath = path.join(paths.getInstanceDir(instance.id), 'appcds.jsa');
+      optimizationArgs.push('-XX:+AutoCreateSharedArchive', `-XX:SharedArchiveFile=${cdsPath}`);
+      appendLog(`AppCDS: ${cdsPath}`);
+    }
+
+    // Forzar la GPU dedicada (laptops híbridas en Windows). Best effort: se hace
+    // sobre el javaw.exe que va a renderizar, justo antes de abrirlo.
+    if (process.platform === 'win32' && settings.forceDedicatedGpu !== false) {
+      const ok = await require('../utils/winGpu').setHighPerformanceGpu(java.javaPath);
+      appendLog(ok ? 'GPU: Java marcado como "alto rendimiento" (GPU dedicada).' : 'GPU: no se pudo fijar la preferencia (se usa la del sistema).', ok ? 'info' : 'warn');
+    }
+
+    const userJvmArgs = sanitizeJvmArgs(settings.jvmArgs).value.split(/\s+/).filter(Boolean);
+
     // spawnGame espera unos segundos para confirmar que Java no crasheó al
     // toque; si crashea, esto lanza un error con el log real adjunto.
     const child = await spawnGame({
@@ -262,7 +327,7 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
       cwd: instanceDir,
       minMemoryMb: settings.minMemoryMb,
       maxMemoryMb: settings.maxMemoryMb,
-      extraJvmArgs: sanitizeJvmArgs(settings.jvmArgs).value.split(/\s+/).filter(Boolean),
+      extraJvmArgs: [...optimizationArgs, ...userJvmArgs],
       logFilePath
     });
 

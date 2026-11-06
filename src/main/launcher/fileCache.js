@@ -158,24 +158,28 @@ async function syncOne(instanceId, file, keyHex, onIntegrityFail) {
     }
   }
 
+  // Fuente principal (R2/CDN si lo trae) con respaldo al backend.
+  const sources = [file.url, file.fallbackUrl].filter(Boolean);
   let lastError;
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    try {
-      const res = await fetchWithTimeout(file.url, { timeoutMs: 60000 });
-      if (!res.ok) throw new Error(`Could not download "${file.path}" (HTTP ${res.status}).`);
+  for (const src of sources) {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        const res = await fetchWithTimeout(src, { timeoutMs: 60000 });
+        if (!res.ok) throw new Error(`Could not download "${file.path}" (HTTP ${res.status}).`);
 
-      let buffer = await throttle.readBody(res);
-      // Lo que bajó tiene que ser EXACTAMENTE lo que dice el manifiesto.
-      if (sha1OfBuffer(buffer) !== file.sha1) throw new Error(`"${file.path}" arrived corrupted (hash mismatch).`);
-      if (keyHex) buffer = encryptBuffer(buffer, keyHex);
+        let buffer = await throttle.readBody(res);
+        // Lo que bajó tiene que ser EXACTAMENTE lo que dice el manifiesto.
+        if (sha1OfBuffer(buffer) !== file.sha1) throw new Error(`"${file.path}" arrived corrupted (hash mismatch).`);
+        if (keyHex) buffer = encryptBuffer(buffer, keyHex);
 
-      const tmp = `${cachedPath}.part`;
-      await fsp.writeFile(tmp, buffer);
-      await fsp.rename(tmp, cachedPath);
-      return;
-    } catch (err) {
-      lastError = err;
-      if (attempt < 3) await new Promise((r) => setTimeout(r, 600 * attempt));
+        const tmp = `${cachedPath}.part`;
+        await fsp.writeFile(tmp, buffer);
+        await fsp.rename(tmp, cachedPath);
+        return;
+      } catch (err) {
+        lastError = err;
+        if (attempt < 3) await new Promise((r) => setTimeout(r, 600 * attempt));
+      }
     }
   }
   throw lastError;
@@ -198,6 +202,8 @@ async function findMissingFiles(instanceId, files) {
 
 async function syncFileCache(instanceId, files, keyHex, onIntegrityFail, onFileDone) {
   const queue = files.filter((f) => f.sha1 && isValidSha1(f.sha1));
+  // Lo esencial primero (mods/config antes que resource packs y shaders).
+  queue.sort((a, b) => (a.priority || 0) - (b.priority || 0));
   await getCacheDir(instanceId);
 
   async function worker() {
@@ -412,4 +418,4 @@ async function wipeCategoryFolders(instanceId) {
 }
 
 module.exports = {
-  findMissingFiles, syncFileCache, placeFilesForLaunch, wipeCategoryFolders, getActiveModsDir, ensureEmptyVisibleModsFolder, applyActivePacks };
+  findMissingFiles, syncFileCache, placeFilesForLaunch, wipeCategoryFolders, getActiveModsDir, ensureEmptyVisibleModsFolder, applyActivePacks, decryptBuffer };

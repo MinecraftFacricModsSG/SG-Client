@@ -7,6 +7,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 const { nativeImage, clipboard, shell } = require('electron');
 const appLog = require('../appLogger');
+const { API_BASE_URL } = require('../config');
 const backendApi = require('../services/backendApi');
 const { currentBackendToken } = require('../auth/tokenStore');
 const { pingServer } = require('../services/serverPing');
@@ -18,8 +19,10 @@ const { buildReport } = require('../utils/reportBuilder');
 const { isValidId } = require('../utils/safePath');
 const { getDataRoot, isDefaultRoot } = require('../utils/dataLocation');
 const paths = require('../launcher/paths');
-const { findMissingFiles } = require('../launcher/fileCache');
-const { setVerifiedIndexPath, clearVerifiedIndex } = require('../launcher/downloader');
+const os = require('os');
+const { findMissingFiles, decryptBuffer } = require('../launcher/fileCache');
+const { setVerifiedIndexPath, clearVerifiedIndex, downloadFile } = require('../launcher/downloader');
+const { readMrpack, buildMrpack } = require('../services/mrpack');
 
 const SHOT_RE = /^[\w .()[\]-]{1,200}\.(png|jpe?g)$/i;
 const thumbCache = new Map(); // file|mtime -> dataURL
@@ -173,6 +176,112 @@ module.exports = function registerFeaturesIpc({ ipcMain, dialog, getWindow, getR
       fsp.rm(file.dir, { recursive: true, force: true }).catch(() => {});
     }
     return { version: version.version_number };
+  }));
+
+  // --- Modpacks de Modrinth (.mrpack) --------------------------------------------
+  // Importar crea una instancia nueva (solo admin) con todos los mods del pack.
+  ipcMain.handle('mrpack:import', safe(async () => {
+    const token = needToken();
+    const picked = await dialog.showOpenDialog(getWindow(), {
+      title: 'Import a Modrinth modpack', properties: ['openFile'],
+      filters: [{ name: 'Modrinth modpack', extensions: ['mrpack'] }]
+    });
+    if (picked.canceled || !picked.filePaths.length) return { canceled: true };
+
+    const pack = readMrpack(picked.filePaths[0]);
+    if (!pack.mcVersion) throw new Error('The modpack does not say which Minecraft version it needs.');
+    if (pack.loader && pack.loader !== 'fabric') throw new Error(`This launcher only supports Fabric packs (this one uses ${pack.loader}).`);
+
+    const instance = await backendApi.createInstance(token, {
+      displayName: pack.name,
+      description: pack.summary || `Imported from ${path.basename(picked.filePaths[0])}`,
+      mcVersion: pack.mcVersion,
+      fabricVersion: pack.loader === 'fabric' ? pack.loaderVersion : '',
+      isPublic: false
+    });
+
+    const clientFiles = pack.files.filter((f) => f.clientSupported);
+    const total = clientFiles.length + pack.overrides.length;
+    let done = 0;
+    const tick = (phase) => {
+      done += 1;
+      const w = getWindow && getWindow();
+      if (w && !w.isDestroyed()) w.webContents.send('mrpack:progress', { done, total, phase });
+    };
+
+    const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'sg-mrpack-'));
+    try {
+      for (const f of clientFiles) {
+        const dest = path.join(tmpRoot, path.basename(f.path));
+        await downloadFile(f.url, dest, f.sha1, { size: f.size, fallbackUrl: f.mirrors[0] || null });
+        await backendApi.uploadLibrary(token, instance.id, {
+          filePath: dest, fileName: path.basename(f.path), name: path.basename(f.path), category: f.category, active: true
+        });
+        await fsp.rm(dest, { force: true }).catch(() => {});
+        tick('files');
+      }
+      for (const o of pack.overrides) {
+        const dest = path.join(tmpRoot, `ovr-${done}-${path.basename(o.path)}`);
+        await fsp.writeFile(dest, o.data);
+        if (o.category === 'mod' || o.category === 'resourcepack' || o.category === 'shaderpack') {
+          await backendApi.uploadLibrary(token, instance.id, {
+            filePath: dest, fileName: path.basename(o.path), name: path.basename(o.path), category: o.category, active: true
+          });
+        } else {
+          const folder = o.category === 'config' ? path.posix.dirname(o.path).replace(/^config\/?/, '').replace(/^\.$/, '') : '';
+          await backendApi.uploadConfigFile(token, instance.id, {
+            filePath: dest, fileName: path.basename(o.path), folder, templateOnly: false, category: o.category === 'config' ? 'config' : 'extra'
+          });
+        }
+        await fsp.rm(dest, { force: true }).catch(() => {});
+        tick('overrides');
+      }
+    } finally {
+      await fsp.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
+    }
+    appLog.info(`[mrpack] Importado "${pack.name}" -> instancia ${instance.id} (${clientFiles.length} mods, ${pack.overrides.length} overrides)`);
+    return { instanceId: instance.id, name: pack.name, files: clientFiles.length, overrides: pack.overrides.length };
+  }));
+
+  // Exportar arma un .mrpack portable (todo va en overrides/, sin depender de
+  // URLs externas) con los mods/resource packs/shaders/config de la instancia.
+  ipcMain.handle('mrpack:export', safe(async (_e, instanceId) => {
+    const token = needToken();
+    if (!isValidId(instanceId)) throw new Error('Invalid instance.');
+    const instance = await backendApi.getInstance(token, instanceId);
+    const saveTo = await dialog.showSaveDialog(getWindow(), {
+      title: 'Export as a Modrinth modpack',
+      defaultPath: `${(instance.displayName || 'instance').replace(/[^\w.-]+/g, '_')}.mrpack`,
+      filters: [{ name: 'Modrinth modpack', extensions: ['mrpack'] }]
+    });
+    if (saveTo.canceled || !saveTo.filePath) return { canceled: true };
+
+    const manifest = await backendApi.getInstanceManifest(token, instanceId);
+    const keyData = await backendApi.getEncryptionKey(token, instanceId).catch(() => null);
+    const keyHex = keyData ? keyData.key : null;
+
+    const entries = (manifest.files || []).filter((f) => !f.isFolder && f.path);
+    const files = [];
+    for (const f of entries) {
+      const url = typeof f.downloadUrl === 'string' && /^https:\/\//.test(f.downloadUrl) ? f.downloadUrl : `${API_BASE_URL}${f.downloadPath}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Could not read "${f.path}" from the server.`);
+      let buf = Buffer.from(await res.arrayBuffer());
+      if (keyHex) buf = decryptBuffer(buf, keyHex);
+      // mods/resourcepacks/shaderpacks/config ya vienen como ruta relativa.
+      files.push({ path: f.path, data: buf });
+    }
+
+    const packBuf = buildMrpack({
+      name: instance.displayName,
+      summary: instance.description || '',
+      versionId: '1.0.0',
+      mcVersion: instance.mcVersion,
+      loader: instance.fabricVersion ? 'fabric' : null,
+      loaderVersion: instance.fabricVersion || null
+    }, files);
+    await fsp.writeFile(saveTo.filePath, packBuf);
+    return { path: saveTo.filePath, files: files.length };
   }));
 
   // --- Reportar un problema ------------------------------------------------------

@@ -1,4 +1,5 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const localStore = require('../store/instancesStore');
 const backendApi = require('../services/backendApi');
@@ -97,6 +98,8 @@ module.exports = function registerInstancesIpc(deps) {
     localStore.openInstanceFolder(id);
   });
 
+  // Solo ELIGE la imagen y la devuelve cruda. El renderer la reduce y la pasa
+  // a WebP (Chromium lo hace nativo) y recién ahí la sube con 'upload-image'.
   ipcMain.handle('instances:pick-image', async () => {
     const result = await dialog.showOpenDialog({
       properties: ['openFile'],
@@ -107,21 +110,31 @@ module.exports = function registerInstancesIpc(deps) {
 
     const filePath = result.filePaths[0];
     const buffer = fs.readFileSync(filePath);
+    if (buffer.length > 16 * 1024 * 1024) return { error: 'That image is too large (16 MB max).' };
     const ext = path.extname(filePath).slice(1).toLowerCase();
     const mime = ext === 'jpg' ? 'jpeg' : ext;
-    const previewDataUrl = `data:image/${mime};base64,${buffer.toString('base64')}`;
+    return { dataUrl: `data:image/${mime};base64,${buffer.toString('base64')}` };
+  });
 
+  // Recibe el WebP ya reducido (data URL), lo escribe a un temporal y lo sube.
+  // La instancia solo guarda la URL chiquita que devuelve el backend, no la
+  // imagen entera en base64.
+  ipcMain.handle('instances:upload-image', async (_event, dataUrl) => {
     const token = currentToken();
     if (!token) return { error: 'You are not signed in.' };
-
+    const match = /^data:image\/(webp|png|jpeg);base64,(.+)$/.exec(String(dataUrl || ''));
+    if (!match) return { error: 'Invalid image.' };
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length > 8 * 1024 * 1024) return { error: 'That image is too large.' };
+    const tmp = path.join(os.tmpdir(), `sg-img-${Date.now()}-${Math.random().toString(36).slice(2)}.${match[1] === 'jpeg' ? 'jpg' : match[1]}`);
     try {
-      // Se sube YA — la instancia solo va a guardar esta URL chiquita, no la
-      // imagen completa en base64 (eso era lo que dejaba las respuestas del
-      // backend pesando varios MB y hacía todo lento).
-      const { url } = await backendApi.uploadInstanceImage(token, filePath);
-      return { url, previewDataUrl };
+      fs.writeFileSync(tmp, buffer);
+      const { url } = await backendApi.uploadInstanceImage(token, tmp);
+      return { url };
     } catch (err) {
       return { error: err.message };
+    } finally {
+      fs.rmSync(tmp, { force: true });
     }
   });
 };

@@ -57,6 +57,11 @@ contextBridge.exposeInMainWorld('sg', {
     checkUpdates: (params) => ipcRenderer.invoke('modrinth:check-updates', params),
     applyUpdate: (params) => ipcRenderer.invoke('modrinth:apply-update', params)
   },
+  mrpack: {
+    import: () => ipcRenderer.invoke('mrpack:import'),
+    export: (instanceId) => ipcRenderer.invoke('mrpack:export', instanceId),
+    onProgress: (cb) => ipcRenderer.on('mrpack:progress', (_e, p) => cb(p))
+  },
   reports: {
     sendBug: (params) => ipcRenderer.invoke('reports:send-bug', params)
   },
@@ -113,6 +118,7 @@ contextBridge.exposeInMainWorld('sg', {
     clone: (id) => ipcRenderer.invoke('instances:clone', id),
     openFolder: (id) => ipcRenderer.invoke('instances:open-folder', id),
     pickImage: () => ipcRenderer.invoke('instances:pick-image'),
+    uploadImage: (dataUrl) => ipcRenderer.invoke('instances:upload-image', dataUrl),
     play: (id, opts) => ipcRenderer.invoke('instances:play', id, opts || {}),
     pendingUpdate: (id) => ipcRenderer.invoke('instances:pending-update', id),
     stop: (id) => ipcRenderer.invoke('instances:stop', id),

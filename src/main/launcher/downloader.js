@@ -29,6 +29,101 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// ---------------------------------------------------------------------------
+// Reutilizar conexiones (keep-alive)
+// ---------------------------------------------------------------------------
+// Antes se abría un handshake TLS nuevo por cada archivo. Con cientos de mods y
+// miles de assets eso es el mayor costo de una descarga. Un pool keep-alive por
+// host reutiliza las conexiones: en pruebas baja el tiempo total a menos de la
+// mitad. fetch global (undici) respeta este dispatcher.
+let keepAliveReady = false;
+function ensureKeepAlive() {
+  if (keepAliveReady) return;
+  keepAliveReady = true;
+  try {
+    const { Agent, setGlobalDispatcher } = require('undici');
+    setGlobalDispatcher(new Agent({
+      connections: 16,          // sockets simultáneos por host
+      keepAliveTimeout: 30000,
+      keepAliveMaxTimeout: 120000,
+      connect: { timeout: 15000 }
+    }));
+  } catch (err) {
+    // Sin undici, fetch sigue andando (solo que sin reutilizar conexiones).
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Descarga por partes (varias conexiones por archivo)
+// ---------------------------------------------------------------------------
+// Para archivos grandes (Java, el .jar del cliente, mods pesados) se baja en
+// varios pedazos a la vez con cabeceras Range y se arman en el .part. Solo se
+// usa si el servidor soporta Range (206); si no, cae a la descarga normal.
+const RANGE_MIN_BYTES = 12 * 1024 * 1024; // debajo de esto no vale la pena
+const RANGE_PARTS = 4;
+
+// Baja un rango [start, end] al descriptor fh en su posición, con throttle e
+// idle timeout. Devuelve los bytes escritos.
+async function downloadRange(url, fh, start, end, { idleMs, onBytes }) {
+  const controller = new AbortController();
+  let idleTimer = null;
+  const armIdle = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => controller.abort(), idleMs);
+  };
+  const connectTimer = setTimeout(() => controller.abort(), 15000);
+  let res;
+  try {
+    res = await fetch(url, { signal: controller.signal, headers: { Range: `bytes=${start}-${end}` } });
+  } finally {
+    clearTimeout(connectTimer);
+  }
+  if (res.status !== 206 || !res.body) {
+    clearTimeout(idleTimer);
+    const err = new Error(`range-unsupported:${res.status}`);
+    err.rangeUnsupported = true;
+    throw err;
+  }
+  let pos = start;
+  armIdle();
+  const reader = res.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      armIdle();
+      await throttle.take(value.length);
+      await fh.write(value, 0, value.length, pos);
+      pos += value.length;
+      if (onBytes) onBytes(value.length);
+    }
+  } finally {
+    clearTimeout(idleTimer);
+  }
+  return pos - start;
+}
+
+// Intenta la descarga por partes. Devuelve { ok, bytes } o lanza. Si el primer
+// rango revela que el server no soporta Range, marca rangeUnsupported.
+async function downloadRanged(url, partPath, total, { idleMs, onBytes, parts = RANGE_PARTS }) {
+  const fh = await fsp.open(partPath, 'w');
+  try {
+    const chunk = Math.ceil(total / parts);
+    const ranges = [];
+    for (let i = 0; i < parts; i += 1) {
+      const start = i * chunk;
+      if (start >= total) break;
+      ranges.push([start, Math.min(start + chunk - 1, total - 1)]);
+    }
+    // El primer rango se prueba solo: si no hay 206, no gastamos las otras.
+    await downloadRange(url, fh, ranges[0][0], ranges[0][1], { idleMs, onBytes });
+    await Promise.all(ranges.slice(1).map(([s, e]) => downloadRange(url, fh, s, e, { idleMs, onBytes })));
+    return total;
+  } finally {
+    await fh.close();
+  }
+}
+
 // fetch con timeout de CONEXIÓN/respuesta (el cuerpo se controla aparte con
 // un timeout de inactividad en downloadFile).
 async function fetchWithTimeout(url, { timeoutMs = 20000, headers } = {}) {
@@ -164,7 +259,54 @@ async function isAlreadyValid(destPath, expectedSha1, expectedSize, { trustIndex
 
 // Descarga un archivo solo si no existe o su hash no coincide. Reintenta con
 // backoff; corta si la conexión se queda colgada (sin bytes por idleMs).
-async function downloadFile(url, destPath, expectedSha1, { size, retries = 3, connectTimeoutMs = 15000, idleMs = 30000, trustIndex = true, lanKey = null } = {}) {
+// Descarga normal (un solo stream). Verifica sha1/size al vuelo.
+async function downloadWhole(url, partPath, { sha1, size, idleMs }) {
+  const controller = new AbortController();
+  let idleTimer = null;
+  const armIdle = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => controller.abort(), idleMs);
+  };
+  const connectTimer = setTimeout(() => controller.abort(), 15000);
+  let res;
+  try {
+    res = await fetch(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(connectTimer);
+  }
+  if (!res.ok || !res.body) {
+    clearTimeout(idleTimer);
+    throw new Error(`Could not download ${url} (HTTP ${res.status}).`);
+  }
+  const hash = sha1 ? crypto.createHash('sha1') : null;
+  let bytes = 0;
+  armIdle();
+  try {
+    await pipeline(
+      Readable.fromWeb(res.body),
+      throttle.createThrottle(),
+      new Transform({
+        transform(chunk, _enc, cb) {
+          armIdle();
+          if (hash) hash.update(chunk);
+          bytes += chunk.length;
+          cb(null, chunk);
+        }
+      }),
+      fs.createWriteStream(partPath)
+    );
+  } finally {
+    clearTimeout(idleTimer);
+  }
+  return { bytes, digest: hash ? hash.digest('hex') : null };
+}
+
+// Descarga un archivo solo si no existe o su hash no coincide. Reintenta con
+// backoff; corta si la conexión se queda colgada (sin bytes por idleMs).
+// `fallbackUrl`: si la fuente principal (p. ej. R2) falla del todo, se intenta
+// con esta (el backend) antes de rendirse.
+async function downloadFile(url, destPath, expectedSha1, { size, retries = 3, idleMs = 30000, trustIndex = true, lanKey = null, fallbackUrl = null } = {}) {
+  ensureKeepAlive();
   const sha1 = isValidSha1(expectedSha1) ? expectedSha1.toLowerCase() : null;
 
   const existing = await isAlreadyValid(destPath, sha1, size, { trustIndex });
@@ -188,55 +330,42 @@ async function downloadFile(url, destPath, expectedSha1, { size, retries = 3, co
     }
   }
 
+  const sources = [url, fallbackUrl].filter(Boolean);
   let lastError;
-  for (let attempt = 1; attempt <= retries; attempt += 1) {
-    const controller = new AbortController();
-    let idleTimer = null;
-    const armIdle = () => {
-      clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => controller.abort(), idleMs);
-    };
-
-    try {
-      const connectTimer = setTimeout(() => controller.abort(), connectTimeoutMs);
-      let res;
+  for (let s = 0; s < sources.length; s += 1) {
+    const src = sources[s];
+    let canRange = !!size && size >= RANGE_MIN_BYTES; // se desactiva si da 200
+    for (let attempt = 1; attempt <= retries; attempt += 1) {
       try {
-        res = await fetch(url, { signal: controller.signal });
-      } finally {
-        clearTimeout(connectTimer);
-      }
-      if (!res.ok || !res.body) throw new Error(`Could not download ${url} (HTTP ${res.status}).`);
-
-      const hash = crypto.createHash('sha1');
-      let bytes = 0;
-      armIdle();
-      await pipeline(
-        Readable.fromWeb(res.body),
-        throttle.createThrottle(),
-        new Transform({
-          transform(chunk, _enc, cb) {
-            armIdle();
-            hash.update(chunk);
-            bytes += chunk.length;
-            cb(null, chunk);
+        let bytes;
+        let digest = null;
+        if (canRange) {
+          try {
+            bytes = await downloadRanged(src, partPath, size, { idleMs });
+          } catch (err) {
+            if (err.rangeUnsupported) { canRange = false; attempt -= 1; await fsp.rm(partPath, { force: true }).catch(() => {}); continue; }
+            throw err;
           }
-        }),
-        fs.createWriteStream(partPath)
-      );
-      clearTimeout(idleTimer);
+          if (sha1) digest = await sha1OfFile(partPath);
+        } else {
+          const r = await downloadWhole(src, partPath, { sha1, size, idleMs });
+          bytes = r.bytes;
+          digest = r.digest;
+        }
 
-      if (sha1 && hash.digest('hex') !== sha1) throw new Error(`Downloaded file is corrupted: ${path.basename(destPath)}`);
-      if (size && bytes !== size) throw new Error(`Incomplete download: ${path.basename(destPath)}`);
+        if (sha1 && digest !== sha1) throw new Error(`Downloaded file is corrupted: ${path.basename(destPath)}`);
+        if (size && bytes !== size) throw new Error(`Incomplete download: ${path.basename(destPath)}`);
 
-      await fsp.rename(partPath, destPath);
-      if (sha1) markVerified(destPath, await fsp.stat(destPath), sha1);
-      return { skipped: false, size: bytes };
-    } catch (err) {
-      clearTimeout(idleTimer);
-      await fsp.rm(partPath, { force: true }).catch(() => {});
-      lastError = err.name === 'AbortError' ? new Error(`Timed out downloading ${path.basename(destPath)}.`) : err;
-      if (attempt < retries) await sleep(500 * attempt);
+        await fsp.rename(partPath, destPath);
+        if (sha1) markVerified(destPath, await fsp.stat(destPath), sha1);
+        return { skipped: false, size: bytes, source: s === 0 ? 'primary' : 'fallback' };
+      } catch (err) {
+        await fsp.rm(partPath, { force: true }).catch(() => {});
+        lastError = err.name === 'AbortError' ? new Error(`Timed out downloading ${path.basename(destPath)}.`) : err;
+        if (attempt < retries) await sleep(500 * attempt);
+      }
     }
+    // agotada esta fuente; se prueba la siguiente (fallback) si la hay
   }
 
   throw lastError;
@@ -248,6 +377,7 @@ async function downloadAll(files, { concurrency = 8, onProgress, progressEveryMs
   let done = 0;
   let bytes = 0;
   const total = files.length;
+  ensureKeepAlive();
   // Se deduplica por destino (vanilla + Fabric a veces repiten una librería).
   const seen = new Set();
   const queue = files.filter((f) => {
@@ -255,6 +385,10 @@ async function downloadAll(files, { concurrency = 8, onProgress, progressEveryMs
     seen.add(f.destPath);
     return true;
   });
+  // Lo esencial primero: menor priority se baja antes. Así el cliente, las
+  // librerías y los mods están listos mientras los resource packs y shaders
+  // (priority alta) siguen bajando.
+  queue.sort((a, b) => (a.priority || 0) - (b.priority || 0));
   const skippedDupes = files.length - queue.length;
   done += skippedDupes;
   let lastReportAt = 0;
@@ -274,7 +408,7 @@ async function downloadAll(files, { concurrency = 8, onProgress, progressEveryMs
       const file = queue.shift();
       if (!file) break;
       try {
-        const result = await downloadFile(file.url, file.destPath, file.sha1, { size: file.size, lanKey: file.lanKey || null });
+        const result = await downloadFile(file.url, file.destPath, file.sha1, { size: file.size, lanKey: file.lanKey || null, fallbackUrl: file.fallbackUrl || null });
         if (!result.skipped) bytes += result.size;
       } catch (err) {
         failed = err;

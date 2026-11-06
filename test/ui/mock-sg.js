@@ -50,6 +50,7 @@
     },
     lan: { status: () => ok({ status: { enabled: false, peers: [], receivedBytes: 0, servedBytes: 0 } }) },
     analytics: { get: () => ok({ analytics: mockAnalytics() }) },
+    mrpack: { import: () => ok({ canceled: true }), export: () => ok({ canceled: true }), onProgress() {} },
     java: { status: () => ok({ installed: [{ component: 'java-runtime-delta', version: '21.0.7' }] }), pickExecutable: () => ok({ canceled: true }), test: () => ok() },
     window: { minimize() {}, maximize() {}, close() {}, onStateChange() {} },
     auth: {

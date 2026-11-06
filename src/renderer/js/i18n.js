@@ -215,6 +215,14 @@
     'That project is already in this list.': 'Ese proyecto ya está en esta lista.', 'That version has no file.': 'Esa versión no tiene archivo.',
     'Modrinth took too long to answer.': 'Modrinth tardó demasiado en responder.', 'Modrinth is rate limiting us, try again in a minute.': 'Modrinth nos está limitando, intenta en un minuto.',
     'Unexpected download host.': 'Servidor de descarga inesperado.',
+    'Heads up about the mods you just uploaded': 'Ojo con los mods que acabas de subir',
+    'They were uploaded anyway — this is just a warning.': 'Se subieron igual, esto es solo un aviso.',
+    'Got it': 'Entendido', 'Mod check': 'Revisión de mods',
+    'This mod is server-side only — it won\'t do anything on the client.': 'Este mod es solo de servidor; en el cliente no hace nada.',
+    'This looks like a {loader} mod, but the instance is {expected}.': 'Esto parece un mod de {loader}, pero la instancia es {expected}.',
+    'This mod targets Minecraft {need}, but the instance is {have}.': 'Este mod es para Minecraft {need}, pero la instancia es {have}.',
+    'Needs Fabric API, which isn\'t in this instance.': 'Necesita Fabric API, que no está en esta instancia.',
+    'Needs "{dep}", which isn\'t in this instance.': 'Necesita "{dep}", que no está en esta instancia.',
 
     // --- Ajustes ---
     'Applies to every instance on this computer': 'Aplica a todas las instancias de esta PC', 'Save settings': 'Guardar ajustes', 'Settings saved': 'Ajustes guardados',
@@ -319,6 +327,32 @@
     'Name cannot be empty.': 'El nombre no puede estar vacío.', 'This cannot be empty.': 'Esto no puede estar vacío.', 'Invalid image data.': 'Datos de imagen inválidos.',
     'Unexpected skin location.': 'Ubicación de skin inesperada.', 'Click to preview': 'Clic para ver',
 
+    // --- v1.2: accesos del Inicio, skins en Ajustes, modo liviano, mrpack ---
+    'Permissions': 'Permisos',
+    'Your account & skins': 'Tu cuenta y skins',
+    'Preview skins in 3D, keep a wardrobe, and apply them to your Minecraft account': 'Prueba skins en 3D, guarda un guardarropa y aplícalas a tu cuenta de Minecraft',
+    'Open skins': 'Abrir skins',
+    'Back to settings': 'Volver a Ajustes',
+    'Interface mode': 'Modo de interfaz',
+    'Automatic (light on weaker PCs)': 'Automático (liviano en PCs flojas)',
+    'Light (fewer animations)': 'Liviano (menos animaciones)',
+    'Full': 'Completo',
+    'Light mode turns off heavy animations and backgrounds so the launcher stays smooth.': 'El modo liviano apaga animaciones y fondos pesados para que el launcher vaya fluido.',
+    'Run Minecraft on the dedicated graphics card': 'Correr Minecraft en la tarjeta gráfica dedicada',
+    'On laptops with two GPUs, this stops the game from using the slow integrated one. Windows only.': 'En laptops con dos gráficas, evita que el juego use la integrada (la lenta). Solo en Windows.',
+    'Faster startup (class cache)': 'Arranque más rápido (caché de clases)',
+    'Caches Java classes per instance so the game opens quicker after the first launch.': 'Guarda las clases de Java por instancia para que el juego abra más rápido después de la primera vez.',
+    'Import modpack': 'Importar modpack',
+    'Create an instance from a Modrinth modpack (.mrpack)': 'Crear una instancia desde un modpack de Modrinth (.mrpack)',
+    'Export as .mrpack': 'Exportar como .mrpack',
+    'Reading modpack…': 'Leyendo el modpack…',
+    'Could not import the modpack.': 'No se pudo importar el modpack.',
+    'Imported "{name}" · {files} mods': 'Importado "{name}" · {files} mods',
+    'Importing modpack… {done}/{total}': 'Importando modpack… {done}/{total}',
+    'Preparing the modpack…': 'Preparando el modpack…',
+    'Could not export the modpack.': 'No se pudo exportar el modpack.',
+    'Modpack saved · {files} files': 'Modpack guardado · {files} archivos',
+
     // --- Updater ---
     'Checking for updates…': 'Buscando actualizaciones…'
   };
@@ -397,7 +431,8 @@
     [/^Your (.+) driver is (\d+) years old\. Updating it usually fixes crashes and black screens\.$/, 'El driver de tu $1 tiene $2 años. Actualizarlo suele arreglar crashes y pantallas negras.'],
     [/^Your (.+) driver is over (\d+) months old\. Consider updating it\.$/, 'El driver de tu $1 tiene más de $2 meses. Conviene actualizarlo.'],
     [/^Failed on "(.+)": (.+)$/, 'Falló en "$1": $2'],
-    [/^Mojang has no (.+) Java runtime for (.+)\.$/, 'Mojang no tiene el Java $1 para $2.']
+    [/^Mojang has no (.+) Java runtime for (.+)\.$/, 'Mojang no tiene el Java $1 para $2.'],
+    [/^This instance has mods that aren't allowed \((.+)\)\. Remove them from the instance folder to play\.$/, 'Esta instancia tiene mods que no están permitidos ($1). Quítalos de la carpeta de la instancia para poder jugar.']
   ];
 
   // Contenido del usuario: nunca se traduce.

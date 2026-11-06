@@ -83,10 +83,12 @@ function showView(name) {
   const sidebar = $('#app-sidebar');
   if (sidebar) sidebar.classList.toggle('hidden', !SIDEBAR_VIEWS.has(name));
 
-  const navFor = { home: '#nav-home', permissions: '#nav-permissions', skins: '#nav-skins', settings: '#nav-settings', screenshots: '#nav-gallery', analytics: '#nav-analytics' };
+  // El sidebar ahora solo tiene Inicio, instancias, "+" y Ajustes. El resto
+  // (permisos, analíticas, capturas) son accesos del Inicio, y Skins vive en
+  // Ajustes, así que la barra no se llena ni se desborda en pantallas chicas.
+  const navFor = { home: '#nav-home', settings: '#nav-settings', skins: '#nav-settings' };
   document.querySelectorAll('.sidebar-icon').forEach((el) => el.classList.remove('sidebar-icon-active'));
   if (navFor[name] && $(navFor[name])) $(navFor[name]).classList.add('sidebar-icon-active');
-  if (name === 'libraries' && state.librariesScope === null && $('#nav-libraries')) $('#nav-libraries').classList.add('sidebar-icon-active');
   if (name !== 'instance-play') {
     document.querySelectorAll('.sidebar-instance-icon.active').forEach((el) => el.classList.remove('active'));
   }
@@ -505,9 +507,10 @@ function hasPermission(...types) {
 
 function applyPermissionVisibility() {
   $('#nav-create').classList.toggle('hidden', !hasPermission('Create Instance'));
-  $('#nav-permissions').classList.toggle('hidden', !hasPermission());
-  $('#nav-libraries').classList.toggle('hidden', !hasPermission('Library Admin'));
-  $('#nav-analytics').classList.toggle('hidden', !state.permissions.includes('Admin'));
+  // Accesos del Inicio (ya no son íconos del sidebar).
+  $('#btn-home-import').classList.toggle('hidden', !hasPermission('Create Instance'));
+  $('#btn-home-permissions').classList.toggle('hidden', !hasPermission());
+  $('#btn-home-analytics').classList.toggle('hidden', !state.permissions.includes('Admin'));
 }
 
 function initHomeSearch() {
@@ -670,6 +673,7 @@ function openContextMenu(x, y, instanceId) {
   menu.querySelector('[data-action="edit"]').classList.toggle('hidden', !hasPermission());
   menu.querySelector('[data-action="whitelist"]').classList.toggle('hidden', !hasPermission('Whitelist Management'));
   menu.querySelector('[data-action="libraries"]').classList.toggle('hidden', !hasPermission('Library Admin'));
+  menu.querySelector('[data-action="export-mrpack"]').classList.toggle('hidden', !hasPermission('Library Admin'));
   menu.querySelector('[data-action="instance-permissions"]').classList.toggle('hidden', !hasPermission());
 
   const instance = state.instances.find((i) => i.id === instanceId);
@@ -712,6 +716,8 @@ function initContextMenu() {
     } else if (action === 'libraries') {
       const instance = state.instances.find((i) => i.id === id);
       openLibrariesView(id, instance ? instance.displayName : '');
+    } else if (action === 'export-mrpack') {
+      if (window.SGF) window.SGF.exportModpack(id);
     } else if (action === 'instance-permissions') {
       const instance = state.instances.find((i) => i.id === id);
       openInstancePermissionsView(id, instance ? instance.displayName : '');
@@ -774,6 +780,48 @@ function setPreview(selector, dataUrl, placeholder) {
   } else {
     el.style.backgroundImage = '';
     el.innerHTML = `<span>${placeholder}</span>`;
+  }
+}
+
+// Reduce una imagen (data URL) y la pasa a WebP usando el canvas de Chromium.
+// Sin dependencias: así los íconos/banners pesan una fracción y la interfaz
+// carga mucho más rápido. Si el navegador no soportara WebP, cae a PNG.
+function toWebp(dataUrl, { maxW, maxH, quality = 0.85 } = {}) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      let { width, height } = img;
+      const scale = Math.min(1, maxW / width, maxH / height);
+      width = Math.max(1, Math.round(width * scale));
+      height = Math.max(1, Math.round(height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, width, height);
+      let out = '';
+      try { out = canvas.toDataURL('image/webp', quality); } catch (err) { out = ''; }
+      if (!out || out.indexOf('data:image/webp') !== 0) out = canvas.toDataURL('image/png');
+      resolve(out);
+    };
+    img.onerror = () => reject(new Error('Could not load the image.'));
+    img.src = dataUrl;
+  });
+}
+
+async function pickAndUploadImage({ maxW, maxH, previewSel, previewLabel, assign }) {
+  const picked = await window.sg.instances.pickImage();
+  if (!picked) return;
+  if (picked.error) { $('#form-error').textContent = picked.error; return; }
+  try {
+    const webp = await toWebp(picked.dataUrl, { maxW, maxH });
+    setPreview(previewSel, webp, previewLabel); // vista previa inmediata
+    const result = await window.sg.instances.uploadImage(webp);
+    if (result.error) { $('#form-error').textContent = result.error; return; }
+    assign(result.url);
+  } catch (err) {
+    $('#form-error').textContent = err.message;
   }
 }
 
@@ -860,27 +908,13 @@ function initInstanceForm() {
 
   $('#form-discord-enabled').addEventListener('change', updateDiscordFieldsState);
 
-  $('#btn-pick-icon').addEventListener('click', async () => {
-    const result = await window.sg.instances.pickImage();
-    if (!result) return;
-    if (result.error) {
-      $('#form-error').textContent = result.error;
-      return;
-    }
-    state.formIcon = result.url;
-    setPreview('#form-icon-preview', result.previewDataUrl, 'Icon');
-  });
+  $('#btn-pick-icon').addEventListener('click', () => pickAndUploadImage({
+    maxW: 256, maxH: 256, previewSel: '#form-icon-preview', previewLabel: 'Icon', assign: (url) => { state.formIcon = url; }
+  }));
 
-  $('#btn-pick-thumb').addEventListener('click', async () => {
-    const result = await window.sg.instances.pickImage();
-    if (!result) return;
-    if (result.error) {
-      $('#form-error').textContent = result.error;
-      return;
-    }
-    state.formThumb = result.url;
-    setPreview('#form-thumb-preview', result.previewDataUrl, 'Thumbnail (16:9)');
-  });
+  $('#btn-pick-thumb').addEventListener('click', () => pickAndUploadImage({
+    maxW: 960, maxH: 540, previewSel: '#form-thumb-preview', previewLabel: 'Thumbnail (16:9)', assign: (url) => { state.formThumb = url; }
+  }));
 
   $('#btn-form-submit').addEventListener('click', async () => {
     const displayName = $('#form-name').value.trim();
@@ -1052,7 +1086,7 @@ async function loadPermissions() {
 }
 
 function initPermissionsView() {
-  $('#nav-permissions').addEventListener('click', async () => {
+  $('#btn-home-permissions').addEventListener('click', async () => {
     showView('permissions');
     await loadPermissions();
     await loadBans();

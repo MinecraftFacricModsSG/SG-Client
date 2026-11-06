@@ -406,7 +406,8 @@ async function selectCape(capeId) {
 /* ---------------- Init ---------------- */
 
 function initSkinsView() {
-  $('#nav-skins').addEventListener('click', () => openSkinsView());
+  $('#btn-open-skins').addEventListener('click', () => openSkinsView());
+  $('#btn-skins-back').addEventListener('click', () => showView('settings'));
   $('#btn-skin-add').addEventListener('click', pickAndPreviewSkin);
   $('#btn-skin-apply').addEventListener('click', applyCurrentSkin);
   $('#btn-skin-save').addEventListener('click', saveCurrentToWardrobe);

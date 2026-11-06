@@ -207,7 +207,7 @@
   }
 
   function applyAnalyticsVisibility() {
-    q('#nav-analytics').classList.toggle('hidden', !isAdmin());
+    q('#btn-home-analytics').classList.toggle('hidden', !isAdmin());
   }
 
   /* ------------------------------------------------------ bug report */
@@ -539,9 +539,30 @@
     updateRangeFill(q('#settings-download-limit'));
     q('#settings-lan-sharing').checked = !!settings.lanSharing;
     q('#settings-auto-report').checked = settings.autoReportCrashes !== false;
+    q('#settings-light-mode').value = settings.lightMode || 'auto';
+    q('#settings-force-gpu').checked = settings.forceDedicatedGpu !== false;
+    q('#settings-faster-startup').checked = settings.fasterStartup !== false;
     renderLanStatus();
     renderGpu();
     renderStorage();
+    applyLightMode(settings.lightMode || 'auto');
+  }
+
+  // Modo PC liviana: apaga animaciones y fondos pesados. En 'auto' se enciende
+  // solo si la PC tiene poca RAM o una GPU vieja/sin driver.
+  async function applyLightMode(mode) {
+    let active = mode === 'on';
+    if (mode === 'auto') {
+      let lowRam = false;
+      try {
+        const info = await window.sg.system.info();
+        lowRam = info && info.ok && info.totalMemoryMb && info.totalMemoryMb < 8192;
+      } catch (err) { /* nada */ }
+      const gpu = await loadGpu().catch(() => null);
+      const weakGpu = gpu && ['old', 'very-old', 'missing'].includes(gpu.worst);
+      active = !!(lowRam || weakGpu);
+    }
+    document.body.classList.toggle('sg-light', active);
   }
 
   function updateRangeFill(range) {
@@ -554,7 +575,10 @@
       language: q('#settings-language').value,
       downloadLimitMbps: parseInt(q('#settings-download-limit').value, 10) || 0,
       lanSharing: q('#settings-lan-sharing').checked,
-      autoReportCrashes: q('#settings-auto-report').checked
+      autoReportCrashes: q('#settings-auto-report').checked,
+      lightMode: q('#settings-light-mode').value,
+      forceDedicatedGpu: q('#settings-force-gpu').checked,
+      fasterStartup: q('#settings-faster-startup').checked
     };
   }
 
@@ -716,7 +740,40 @@
 
   /* ---------------------------------------------------------------- init */
 
+  async function importModpack() {
+    const btn = q('#btn-home-import');
+    btn.disabled = true;
+    const toast = document.createElement('div');
+    toast.className = 'toast toast-info toast-visible';
+    toast.textContent = t('Reading modpack…');
+    q('#toast-container').appendChild(toast);
+    S.importing = toast;
+    try {
+      const res = await window.sg.mrpack.import();
+      if (res && res.canceled) return;
+      if (!res || !res.ok) { showToast((res && res.error) || t('Could not import the modpack.'), 'error'); return; }
+      showToast(t('Imported "{name}" · {files} mods', { name: res.name, files: res.files }), 'success');
+      if (typeof refreshInstances === 'function') await refreshInstances();
+    } finally {
+      S.importing = null;
+      toast.remove();
+      btn.disabled = false;
+    }
+  }
+
+  // Exportar una instancia como .mrpack (lo llama el menú de la tarjeta).
+  async function exportModpack(instanceId) {
+    showToast(t('Preparing the modpack…'), 'info');
+    const res = await window.sg.mrpack.export(instanceId);
+    if (res && res.canceled) return;
+    if (!res || !res.ok) { showToast((res && res.error) || t('Could not export the modpack.'), 'error'); return; }
+    showToast(t('Modpack saved · {files} files', { files: res.files }), 'success');
+  }
+
   function init() {
+    // Aplica el modo PC liviana apenas arranca, sin esperar a abrir Ajustes.
+    window.sg.settings.get().then((r) => { if (r && r.ok) applyLightMode(r.settings.lightMode || 'auto'); }).catch(() => {});
+
     q('#live-banner').addEventListener('click', openLive);
     q('#live-pill').addEventListener('click', openLive);
 
@@ -732,8 +789,14 @@
     q('#btn-bug-cancel').addEventListener('click', () => closeModal('#bug-modal'));
     q('#btn-bug-send').addEventListener('click', sendBug);
 
+    // Importar modpack (.mrpack)
+    q('#btn-home-import').addEventListener('click', importModpack);
+    window.sg.mrpack.onProgress((p) => {
+      if (S.importing && p.total) S.importing.textContent = t('Importing modpack… {done}/{total}', { done: p.done, total: p.total });
+    });
+
     // Capturas
-    q('#nav-gallery').addEventListener('click', () => openScreenshots(null));
+    q('#btn-home-screenshots').addEventListener('click', () => openScreenshots(null));
     q('#btn-play-screenshots').addEventListener('click', () => openScreenshots(S.current ? S.current.id : null));
     q('#shots-instance').addEventListener('change', () => {
       S.shots.instanceId = q('#shots-instance').value;
@@ -818,7 +881,7 @@
     });
 
     // Analíticas
-    q('#nav-analytics').addEventListener('click', openAnalytics);
+    q('#btn-home-analytics').addEventListener('click', openAnalytics);
     document.querySelectorAll('#analytics-range button').forEach((b) => b.addEventListener('click', () => {
       S.analyticsDays = Number(b.dataset.days);
       loadAnalytics();
@@ -826,6 +889,7 @@
   }
 
   window.SGF = {
+    exportModpack,
     onView,
     onHome,
     onPlayView,

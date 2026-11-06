@@ -238,6 +238,26 @@ test('i18n: Spanish for es systems, English otherwise', () => {
   assert.strictEqual(en.t('{n} watching', { n: 5 }), '5 watching');
 });
 
+test('banned mods: detects cheats by filename and by internal mod id, skips legit', () => {
+  const AdmZip = require('adm-zip');
+  const { scanForBannedMods, inspectJar } = require('../src/main/launcher/bannedMods');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-'));
+  const jar = (name, fmj) => {
+    const z = new AdmZip();
+    if (fmj) z.addFile('fabric.mod.json', Buffer.from(JSON.stringify(fmj)));
+    const p = path.join(dir, name); z.writeZip(p); return p;
+  };
+  jar('freecam-1.2.jar', { id: 'x', name: 'X' });
+  jar('cool-utils.jar', { id: 'wurst', name: 'Wurst Client' }); // oculto por nombre, cae por modId
+  jar('sodium-0.6.jar', { id: 'sodium', name: 'Sodium' });
+  jar('xaeros-minimap.jar', { id: 'xaerominimap', name: "Xaero's Minimap" });
+  const found = scanForBannedMods([dir], new Set(['sodium-0.6.jar']));
+  const files = found.map((f) => f.file).sort();
+  assert.deepStrictEqual(files, ['cool-utils.jar', 'freecam-1.2.jar']);
+  assert.strictEqual(inspectJar(path.join(dir, 'xaeros-minimap.jar')), null);
+  assert.strictEqual(inspectJar(path.join(dir, 'sodium-0.6.jar')), null);
+});
+
 test('i18n: every t() key used by features.js has a Spanish entry', () => {
   const es = loadI18n('es');
   const src = fs.readFileSync(path.join(__dirname, '../src/renderer/js/features.js'), 'utf-8');
@@ -246,4 +266,43 @@ test('i18n: every t() key used by features.js has a Spanish entry', () => {
   const same = new Set(['mods', 'resource packs', 'shaders', 'Driver', 'Java', 'General / launcher']);
   const missing = [...new Set(keys)].filter((k) => !same.has(k) && es.t(k) === k);
   assert.deepStrictEqual(missing, []);
+});
+
+const winGpu = require('../src/main/utils/winGpu');
+
+test('winGpu builds the right reg command and is safe off-Windows', async () => {
+  const args = winGpu.gpuPrefArgs('C:\\SG\\javaw.exe');
+  assert.strictEqual(args[0], 'add');
+  assert.ok(args.includes('HKCU\\Software\\Microsoft\\DirectX\\UserGpuPreferences'));
+  assert.strictEqual(args[args.indexOf('/v') + 1], 'C:\\SG\\javaw.exe');
+  assert.strictEqual(args[args.indexOf('/d') + 1], 'GpuPreference=2;');
+  assert.ok(args.includes('/f'));
+  // En Linux/macOS no toca el registro: devuelve false sin lanzar.
+  if (process.platform !== 'win32') assert.strictEqual(await winGpu.setHighPerformanceGpu('x'), false);
+});
+
+test('settings: GPU and startup toggles sanitize to booleans', async () => {
+  const s = await saveSettings({ forceDedicatedGpu: 0, fasterStartup: 'yes' });
+  assert.strictEqual(s.forceDedicatedGpu, false);
+  assert.strictEqual(s.fasterStartup, true);
+  const d = await saveSettings({ forceDedicatedGpu: true, fasterStartup: false });
+  assert.strictEqual(d.forceDedicatedGpu, true);
+  assert.strictEqual(d.fasterStartup, false);
+});
+
+const { buildAssetDownloadList } = require('../src/main/launcher/assets');
+
+test('assets use the CDN with Mojang as fallback when a base is set', () => {
+  const index = { objects: { 'minecraft/sounds/x.ogg': { hash: 'a'.repeat(40), size: 100 } } };
+  const noCdn = buildAssetDownloadList(index);
+  assert.ok(noCdn[0].url.startsWith('https://resources.download.minecraft.net/aa/'));
+  assert.strictEqual(noCdn[0].fallbackUrl, null);
+
+  const withCdn = buildAssetDownloadList(index, { assetsBase: 'https://cdn.carlitossg.com/mc-assets/' });
+  assert.strictEqual(withCdn[0].url, `https://cdn.carlitossg.com/mc-assets/aa/${'a'.repeat(40)}`);
+  assert.ok(withCdn[0].fallbackUrl.startsWith('https://resources.download.minecraft.net/aa/'));
+
+  // Una base que no sea https se ignora (no se confía).
+  const bad = buildAssetDownloadList(index, { assetsBase: 'http://insecure/' });
+  assert.ok(bad[0].url.startsWith('https://resources.download.minecraft.net/'));
 });

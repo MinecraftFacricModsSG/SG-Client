@@ -861,3 +861,43 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 }
 #modrinth-query:focus, #shot-caption:focus { outline: none; border-color: var(--amethyst); }
 .modal-box-left > h2 + p.muted { margin: 6px 0 18px; line-height: 1.45; }
+
+/* ============================================ v1.2 — accesos del Inicio */
+.home-toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin: 2px 0 18px; }
+.home-tool {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 8px 14px; background: var(--bg-elevated); border: 1px solid var(--border);
+  border-radius: 999px; color: var(--text); font: inherit; font-size: 13px; font-weight: 600;
+  cursor: pointer; transition: background 0.15s, border-color 0.15s, transform 0.15s;
+}
+.home-tool:hover { background: var(--bg-hover); border-color: var(--accent); transform: translateY(-1px); }
+.home-tool svg { color: var(--accent); }
+
+/* Botón volver (Skins ahora se entra desde Ajustes) */
+.header-with-back { display: flex; align-items: center; gap: 12px; }
+.btn-back {
+  display: inline-grid; place-items: center; width: 38px; height: 38px; flex: none;
+  background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 50%;
+  color: var(--text); cursor: pointer; transition: background 0.15s, border-color 0.15s;
+}
+.btn-back:hover { background: var(--bg-hover); border-color: var(--accent); }
+.account-card .settings-card-header { align-items: center; }
+#confirm-modal-message { white-space: pre-line; text-align: left; }
+
+/* ================================================ v1.2 — modo PC liviana */
+/* Apaga animaciones, transiciones y efectos pesados para PCs flojas. */
+body.sg-light *, body.sg-light *::before, body.sg-light *::after {
+  animation-duration: 0.001s !important;
+  animation-delay: 0s !important;
+  transition-duration: 0.001s !important;
+}
+body.sg-light .live-dot { animation: none !important; }
+body.sg-light .play-hero-bg,
+body.sg-light .shot-tile img { transition: none !important; }
+body.sg-light .shot-tile:hover img { transform: none !important; }
+body.sg-light .home-tool:hover,
+body.sg-light .live-banner:hover,
+body.sg-light .instance-card:hover { transform: none !important; }
+/* Fondos difuminados costosos → color plano */
+body.sg-light .play-server,
+body.sg-light .live-pill { backdrop-filter: none !important; }

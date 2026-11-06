@@ -27,7 +27,10 @@ const DEFAULTS = Object.freeze({
   downloadLimitMbps: 0, // 0 = sin límite
   lanSharing: false, // compartir descargas con otros SG-Client de la red local
   autoReportCrashes: true, // mandar el crash report al staff automáticamente
-  dismissedGpuWarning: '' // versión de driver cuyo aviso ya se cerró
+  dismissedGpuWarning: '', // versión de driver cuyo aviso ya se cerró
+  lightMode: 'auto', // interfaz: 'auto' (según la PC) | 'on' (liviana) | 'off' (completa)
+  forceDedicatedGpu: true, // Windows: correr Java en la GPU dedicada (laptops híbridas)
+  fasterStartup: true // AppCDS: caché de clases de Java para abrir el juego más rápido
 });
 
 // Flags de la JVM que ejecutan comandos/código arbitrario. Se bloquean: si
@@ -92,6 +95,9 @@ function sanitize(input, base = DEFAULTS) {
   if ('lanSharing' in src) s.lanSharing = !!src.lanSharing;
   if ('autoReportCrashes' in src) s.autoReportCrashes = !!src.autoReportCrashes;
   if ('dismissedGpuWarning' in src) s.dismissedGpuWarning = typeof src.dismissedGpuWarning === 'string' ? src.dismissedGpuWarning.slice(0, 200) : '';
+  if ('lightMode' in src) s.lightMode = ['auto', 'on', 'off'].includes(src.lightMode) ? src.lightMode : 'auto';
+  if ('forceDedicatedGpu' in src) s.forceDedicatedGpu = !!src.forceDedicatedGpu;
+  if ('fasterStartup' in src) s.fasterStartup = !!src.fasterStartup;
   return s;
 }
 

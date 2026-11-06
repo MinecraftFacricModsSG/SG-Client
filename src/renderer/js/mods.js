@@ -649,6 +649,7 @@ async function submitLibraryUploads() {
   let uploaded = 0;
   let updated = 0;
   let failed = 0;
+  const modWarnings = [];
 
   for (let i = 0; i < work.length; i += 1) {
     const item = work[i];
@@ -677,6 +678,9 @@ async function submitLibraryUploads() {
 
     if (result.ok) {
       item.status = 'done';
+      if (Array.isArray(result.warnings) && result.warnings.length) {
+        modWarnings.push({ name: item.name.trim() || item.fileName, warnings: result.warnings });
+      }
       if (item.mode === 'update') updated += 1;
       else uploaded += 1;
     } else {
@@ -707,6 +711,35 @@ async function submitLibraryUploads() {
 
   $('#library-modal').classList.remove('active');
   showToast(summary || 'Done', 'success');
+  if (modWarnings.length) showModWarnings(modWarnings);
+}
+
+// Avisos del backend al subir un mod (dependencia faltante, versión de MC que
+// no cuadra, mod solo de servidor, loader equivocado). No bloquean nada.
+function modWarningText(w) {
+  const tt = (window.i18n && window.i18n.t) ? window.i18n.t : (s) => s;
+  switch (w.code) {
+    case 'server-only': return tt('This mod is server-side only — it won\'t do anything on the client.');
+    case 'wrong-loader': return tt('This looks like a {loader} mod, but the instance is {expected}.', { loader: w.loader, expected: w.expected });
+    case 'mc-mismatch': return tt('This mod targets Minecraft {need}, but the instance is {have}.', { need: w.need, have: w.have });
+    case 'missing-fabric-api': return tt('Needs Fabric API, which isn\'t in this instance.');
+    case 'missing-dep': return tt('Needs "{dep}", which isn\'t in this instance.', { dep: w.dep });
+    default: return '';
+  }
+}
+
+function showModWarnings(groups) {
+  const tt = (window.i18n && window.i18n.t) ? window.i18n.t : (s) => s;
+  const lines = [];
+  groups.forEach((g) => {
+    g.warnings.forEach((w) => {
+      const text = modWarningText(w);
+      if (text) lines.push(`• ${g.name}: ${text}`);
+    });
+  });
+  if (!lines.length) return;
+  const msg = `${tt('They were uploaded anyway — this is just a warning.')}\n\n${lines.join('\n')}`;
+  showConfirm(msg, { title: tt('Heads up about the mods you just uploaded'), confirmText: tt('Got it') });
 }
 
 /* ---------------- Modal de edición ---------------- */
@@ -835,8 +868,8 @@ function initLibraryEditModal() {
 /* ---------------- Init ---------------- */
 
 function initLibrariesView() {
-  $('#nav-libraries').addEventListener('click', () => openLibrariesView(null, null));
-
+  // "Global Files" se quitó del sidebar (no se usaba). La vista de librerías
+  // sigue existiendo, pero solo se abre con alcance de instancia (Editar archivos).
   $('#libraries-search').addEventListener('input', () => renderLibrariesTable());
   $('#libraries-sort').addEventListener('change', (event) => {
     state.libSort = event.target.value;
