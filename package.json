@@ -1,7 +1,7 @@
 {
   "name": "sg-client",
   "productName": "SG-Client",
-  "version": "1.0.3",
+  "version": "1.2.0",
   "description": "SG-Client - Launcher de Minecraft custom de Carlitos_sg",
   "main": "src/main/index.js",
   "author": "Carlitos_sg",
@@ -18,7 +18,7 @@
     "release": "electron-builder --publish always"
   },
   "dependencies": {
-    "adm-zip": "^0.5.16",
+    "adm-zip": "^0.6.1",
     "electron-updater": "^6.8.3"
   },
   "devDependencies": {

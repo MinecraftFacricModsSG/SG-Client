@@ -1,16 +1,17 @@
 :root {
-  /* SG-Client — "deepslate & amethyst" */
-  --bg-app: #15171e;      /* deepslate */
-  --bg-panel: #1c1f28;
-  --bg-elevated: #252935; /* tuff */
-  --bg-hover: #2e3341;
-  --border: #343949;
-  --text: #eceaf3;        /* calcite */
-  --text-muted: #9599ab;
-  --accent: #a985ff;      /* amethyst */
-  --accent-soft: rgba(169, 133, 255, 0.12);
-  --danger: #e5534b;      /* redstone */
-  --radius: 8px;
+  /* SG-Client — morado de marca sobre un violeta muy profundo (no gris neutro:
+     el matiz violáceo de los fondos es parte de la identidad). */
+  --bg-app: #121019;
+  --bg-panel: #1a1726;
+  --bg-elevated: #221d33;
+  --bg-hover: #2b2440;
+  --border: #352c4c;
+  --text: #efeaf6;
+  --text-muted: #a89bc0;
+  --accent: #9d5cff;
+  --accent-soft: rgba(145, 70, 255, 0.14);
+  --danger: #e5534b;
+  --radius: 10px;
 }
 
 * {

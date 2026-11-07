@@ -60,7 +60,7 @@ contextBridge.exposeInMainWorld('sg', {
   mrpack: {
     import: () => ipcRenderer.invoke('mrpack:import'),
     export: (instanceId) => ipcRenderer.invoke('mrpack:export', instanceId),
-    onProgress: (cb) => ipcRenderer.on('mrpack:progress', (_e, p) => cb(p))
+    onProgress: (cb) => subscribe('mrpack:progress', cb)
   },
   reports: {
     sendBug: (params) => ipcRenderer.invoke('reports:send-bug', params)

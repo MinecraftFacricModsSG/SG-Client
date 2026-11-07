@@ -74,9 +74,40 @@ function applyContentSecurityPolicy() {
 
 // Ninguna ventana puede navegar a otro lado ni abrir popups: los links http(s)
 // se mandan al navegador del sistema, todo lo demás se descarta.
+//
+// Allowlist: solo se abren links de dominios conocidos (Discord, Twitch/Kick,
+// Modrinth, páginas de drivers, Microsoft, GitHub y el propio dominio/backend).
+// Así, aunque un texto del backend o de una instancia trajera un link raro, no
+// se abre nada inesperado en el navegador del usuario.
+const ALLOWED_EXTERNAL_DOMAINS = [
+  'discord.gg', 'discord.com', 'discordapp.com',
+  'twitch.tv', 'kick.com',
+  'modrinth.com',
+  'nvidia.com', 'amd.com', 'intel.com', 'intel.la',
+  'microsoft.com', 'microsoftonline.com', 'live.com', 'xbox.com',
+  'minecraft.net', 'mojang.com',
+  'github.com',
+  'carlitossg.com'
+];
+
+function backendHost() {
+  try { return new URL(API_BASE_URL).hostname.toLowerCase(); } catch (err) { return null; }
+}
+
+function isAllowedExternal(rawUrl) {
+  let u;
+  try { u = new URL(rawUrl); } catch (err) { return false; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+  if (u.username || u.password) return false; // nada de user:pass@host
+  const host = u.hostname.toLowerCase();
+  if (host === backendHost()) return true;
+  return ALLOWED_EXTERNAL_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+}
+
 function lockDownWebContents(contents) {
   contents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    if (isAllowedExternal(url)) shell.openExternal(url);
+    else log(`Bloqueado openExternal a un dominio no permitido: ${url}`);
     return { action: 'deny' };
   });
 
