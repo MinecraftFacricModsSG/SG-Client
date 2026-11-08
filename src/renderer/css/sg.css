@@ -534,6 +534,16 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .toast-success { border-left-color: var(--verdigris); }
 .toast-info { border-left-color: var(--amethyst); }
 
+/* Toast con progreso: una línea morada en el borde izquierdo que se llena
+   hacia abajo según avanza, y el mensaje desaparece solo al terminar. */
+.toast-progress { position: relative; overflow: hidden; border-left-color: var(--bg-hover); }
+.toast-progress-bar {
+  position: absolute; left: 0; top: 0; width: 4px; height: 0%;
+  background: var(--amethyst); box-shadow: 0 0 8px rgba(145, 70, 255, 0.55);
+  transition: height 0.3s ease;
+}
+.toast-progress-text { display: block; }
+
 /* ------------------------------------------------------------ forms */
 input[type="text"], input[type="number"], textarea, select,
 .form-field input, .form-field textarea {

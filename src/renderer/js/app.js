@@ -120,7 +120,7 @@ function initTitlebar() {
 
 function renderUserChrome(profile) {
   $('#user-name').textContent = profile.name;
-  $('#sidebar-avatar').src = `https://minotar.net/bust/${encodeURIComponent(profile.name)}/64`;
+  $('#sidebar-avatar').src = `https://mc-heads.net/body/${encodeURIComponent(profile.name)}/64`;
   $('#sidebar-avatar').onerror = () => { $('#sidebar-avatar').style.visibility = 'hidden'; };
 }
 
@@ -1076,7 +1076,7 @@ async function loadPermissions() {
   result.permissions.forEach((perm) => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td><img class="table-avatar" src="https://minotar.net/helm/${encodeURIComponent(perm.username)}/24" alt="" /></td>
+      <td><img class="table-avatar" src="https://mc-heads.net/avatar/${encodeURIComponent(perm.username)}/24" alt="" /></td>
       <td>${escapeHtml(perm.username)}</td>
       <td>${escapeHtml(perm.type)}</td>
       <td><button class="btn-icon-danger" data-id="${perm.id}">Remove</button></td>
@@ -1159,7 +1159,7 @@ async function loadBans() {
   result.bans.forEach((ban) => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td><img class="table-avatar" src="https://minotar.net/helm/${encodeURIComponent(ban.username)}/24" alt="" /></td>
+      <td><img class="table-avatar" src="https://mc-heads.net/avatar/${encodeURIComponent(ban.username)}/24" alt="" /></td>
       <td>${escapeHtml(ban.username)}</td>
       <td>${escapeHtml(ban.reason || '—')}</td>
       <td>${escapeHtml(ban.bannedBy || '—')}</td>
@@ -1282,7 +1282,7 @@ async function openWhitelistView(instanceId, instanceName) {
   $('#whitelist-subtitle').textContent = `Instance: ${instanceName}`;
   $('#whitelist-username').value = '';
   $('#whitelist-error').textContent = '';
-  $('#whitelist-add-avatar').src = 'https://minotar.net/helm/MHF_Question/48';
+  $('#whitelist-add-avatar').src = 'https://mc-heads.net/avatar/MHF_Question/48';
   $('.whitelist-add-card').classList.toggle('hidden', !hasPermission('Whitelist Management'));
   $('#whitelist-bulk-textarea').value = '';
   $('#whitelist-bulk-result').classList.add('hidden');
@@ -1309,7 +1309,7 @@ async function loadWhitelist() {
     const tr = document.createElement('tr');
     const removeBtn = canRemove ? `<button class="btn-icon-danger" data-id="${entry.id}">Remove</button>` : '';
     tr.innerHTML = `
-      <td><img class="table-avatar" src="https://minotar.net/helm/${encodeURIComponent(entry.username)}/24" alt="" /></td>
+      <td><img class="table-avatar" src="https://mc-heads.net/avatar/${encodeURIComponent(entry.username)}/24" alt="" /></td>
       <td>${escapeHtml(entry.username)}</td>
       <td>${removeBtn}</td>
     `;
@@ -1343,7 +1343,7 @@ function parseUsernamesInput(rawText) {
 function initWhitelistView() {
   $('#whitelist-username').addEventListener('input', () => {
     const val = $('#whitelist-username').value.trim();
-    $('#whitelist-add-avatar').src = `https://minotar.net/helm/${encodeURIComponent(val || 'MHF_Question')}/48`;
+    $('#whitelist-add-avatar').src = `https://mc-heads.net/avatar/${encodeURIComponent(val || 'MHF_Question')}/48`;
   });
 
   $('#btn-whitelist-add').addEventListener('click', async () => {
@@ -1358,7 +1358,7 @@ function initWhitelistView() {
 
     $('#whitelist-username').value = '';
     $('#whitelist-error').textContent = '';
-    $('#whitelist-add-avatar').src = 'https://minotar.net/helm/MHF_Question/48';
+    $('#whitelist-add-avatar').src = 'https://mc-heads.net/avatar/MHF_Question/48';
     await loadWhitelist();
     showToast(`${username} added to the whitelist`, 'success');
   });
@@ -1427,7 +1427,7 @@ async function openInstancePermissionsView(instanceId, instanceName) {
   $('#instance-permissions-subtitle').textContent = `Instance: ${instanceName}`;
   $('#instance-perm-username').value = '';
   $('#instance-permissions-error').textContent = '';
-  $('#instance-perm-add-avatar').src = 'https://minotar.net/helm/MHF_Question/48';
+  $('#instance-perm-add-avatar').src = 'https://mc-heads.net/avatar/MHF_Question/48';
 
   showView('instance-permissions');
   await loadInstancePermissions();
@@ -1447,7 +1447,7 @@ async function loadInstancePermissions() {
   result.permissions.forEach((perm) => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td><img class="table-avatar" src="https://minotar.net/helm/${encodeURIComponent(perm.username)}/24" alt="" /></td>
+      <td><img class="table-avatar" src="https://mc-heads.net/avatar/${encodeURIComponent(perm.username)}/24" alt="" /></td>
       <td>${escapeHtml(perm.username)}</td>
       <td>${escapeHtml(perm.type)}</td>
       <td><button class="btn-icon-danger" data-id="${perm.id}">Remove</button></td>
@@ -1463,7 +1463,7 @@ async function loadInstancePermissions() {
 function initInstancePermissionsView() {
   $('#instance-perm-username').addEventListener('input', () => {
     const val = $('#instance-perm-username').value.trim();
-    $('#instance-perm-add-avatar').src = `https://minotar.net/helm/${encodeURIComponent(val || 'MHF_Question')}/48`;
+    $('#instance-perm-add-avatar').src = `https://mc-heads.net/avatar/${encodeURIComponent(val || 'MHF_Question')}/48`;
   });
 
   $('#btn-instance-perm-add').addEventListener('click', async () => {
@@ -1479,7 +1479,7 @@ function initInstancePermissionsView() {
 
     $('#instance-perm-username').value = '';
     $('#instance-permissions-error').textContent = '';
-    $('#instance-perm-add-avatar').src = 'https://minotar.net/helm/MHF_Question/48';
+    $('#instance-perm-add-avatar').src = 'https://mc-heads.net/avatar/MHF_Question/48';
     await loadInstancePermissions();
     showToast(`${type} granted to ${username} for this instance`, 'success');
   });
@@ -2080,6 +2080,15 @@ document.addEventListener('DOMContentLoaded', () => {
   // archivo (lo abre como si fuera una URL) y rompe la app entera.
   window.addEventListener('dragover', (event) => event.preventDefault());
   window.addEventListener('drop', (event) => event.preventDefault());
+
+  // Si una cara de jugador (mc-heads) no carga, se reintenta con minotar. El
+  // evento 'error' no burbujea, por eso se escucha en fase de captura.
+  document.addEventListener('error', (event) => {
+    const img = event.target;
+    if (!img || img.tagName !== 'IMG' || img.dataset.faceFb) return;
+    const m = /mc-heads\.net\/(?:avatar|body)\/([^/]+)\/(\d+)/.exec(img.src || '');
+    if (m) { img.dataset.faceFb = '1'; img.src = `https://minotar.net/helm/${m[1]}/${m[2]}`; }
+  }, true);
 
   initTitlebar();
   initLogin();

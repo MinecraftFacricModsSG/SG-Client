@@ -110,7 +110,13 @@ module.exports = function registerIpc(deps) {
     return { ok: true };
   });
 
-  ipcMain.handle('auth:logout', () => {
+  ipcMain.handle('auth:logout', async () => {
+    // Avisa al backend (para el log de actividad) mientras el token sigue
+    // disponible; si falla, no importa, igual se cierra sesión localmente.
+    try {
+      const session = loadSession();
+      if (session && session.token) await backendApi.logout(session.token).catch(() => {});
+    } catch (err) { /* nada */ }
     clearSession();
     return { ok: true };
   });

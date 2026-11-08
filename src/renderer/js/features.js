@@ -744,10 +744,11 @@
     const btn = q('#btn-home-import');
     btn.disabled = true;
     const toast = document.createElement('div');
-    toast.className = 'toast toast-info toast-visible';
-    toast.textContent = t('Reading modpack…');
+    toast.className = 'toast toast-progress toast-visible';
+    toast.innerHTML = '<span class="toast-progress-bar"></span><span class="toast-progress-text"></span>';
+    toast.querySelector('.toast-progress-text').textContent = t('Reading modpack…');
     q('#toast-container').appendChild(toast);
-    S.importing = toast;
+    S.importing = { toast, bar: toast.querySelector('.toast-progress-bar'), text: toast.querySelector('.toast-progress-text') };
     try {
       const res = await window.sg.mrpack.import();
       if (res && res.canceled) return;
@@ -755,8 +756,10 @@
       showToast(t('Imported "{name}" · {files} mods', { name: res.name, files: res.files }), 'success');
       if (typeof refreshInstances === 'function') await refreshInstances();
     } finally {
+      // Al terminar, el mensaje desaparece solo.
       S.importing = null;
-      toast.remove();
+      toast.classList.remove('toast-visible');
+      setTimeout(() => toast.remove(), 250);
       btn.disabled = false;
     }
   }
@@ -792,7 +795,9 @@
     // Importar modpack (.mrpack)
     q('#btn-home-import').addEventListener('click', importModpack);
     window.sg.mrpack.onProgress((p) => {
-      if (S.importing && p.total) S.importing.textContent = t('Importing modpack… {done}/{total}', { done: p.done, total: p.total });
+      if (!S.importing || !p.total) return;
+      S.importing.text.textContent = t('Importing modpack… {done}/{total}', { done: p.done, total: p.total });
+      S.importing.bar.style.height = `${Math.min(100, Math.round((p.done / p.total) * 100))}%`;
     });
 
     // Capturas

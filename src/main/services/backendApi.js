@@ -116,6 +116,11 @@ function verifySession(token) {
   return request('/api/auth/verify', { token });
 }
 
+// Avisa al backend que se cerró sesión (solo para el log de actividad).
+function logout(token) {
+  return request('/api/auth/logout', { method: 'POST', token });
+}
+
 // Config pública del backend (sin auth): base del CDN de assets, etc.
 function getServerConfig() {
   return request('/api/config', {});
@@ -380,6 +385,7 @@ module.exports = {
   listReports,
   createSession,
   verifySession,
+  logout,
   getServerConfig,
   listInstances,
   getInstance,
