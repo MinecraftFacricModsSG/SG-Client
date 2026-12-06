@@ -43,6 +43,8 @@ async function buildReport({ type, instance, crashReportPath = null, reason = ''
     instanceName: instance ? instance.displayName || '' : '',
     mcVersion: instance ? instance.mcVersion || '' : '',
     fabricVersion: instance ? instance.fabricVersion || '' : '',
+    loader: instance ? instance.loader || (instance.fabricVersion ? 'fabric' : 'vanilla') : '',
+    loaderVersion: instance ? instance.loaderVersion || instance.fabricVersion || '' : '',
     launcherVersion: APP_VERSION,
     os: osLine(),
     ramMb: Math.round(os.totalmem() / 1048576),

@@ -265,14 +265,18 @@ async function getMinecraftProfile(mcAccessToken) {
 
 async function fullChainFromMsAccessToken(msAccessToken) {
   const xbl = await authenticateXboxLive(msAccessToken);
-  const xblToken = xbl.Token;
-  const uhs = xbl.DisplayClaims.xui[0].uhs;
+  const xblToken = xbl?.Token;
+  const uhs = xbl?.DisplayClaims?.xui?.[0]?.uhs;
+  if (!xblToken || !uhs) throw new Error('Xbox Live returned an invalid authentication response.');
 
   const xsts = await authenticateXSTS(xblToken);
-  const xstsToken = xsts.Token;
+  const xstsToken = xsts?.Token;
+  if (!xstsToken) throw new Error('XSTS returned an invalid authentication response.');
 
   const mcAuth = await authenticateMinecraft(uhs, xstsToken);
+  if (!mcAuth?.access_token || !Number.isFinite(mcAuth.expires_in)) throw new Error('Minecraft Services returned an invalid authentication response.');
   const profile = await getMinecraftProfile(mcAuth.access_token);
+  if (!profile?.id || !profile?.name) throw new Error('Minecraft Services returned an invalid profile.');
 
   return {
     mcAccessToken: mcAuth.access_token,
@@ -290,10 +294,12 @@ async function startExternalLogin() {
   const redirectUri = `http://127.0.0.1:${port}${LOOPBACK_PATH}`;
 
   const authUrl = buildAuthorizeUrl(challenge, redirectUri, state);
-  await shell.openExternal(authUrl);
+  try { await shell.openExternal(authUrl); }
+  catch (err) { cancelExternalLogin(); throw err; }
 
   const code = await codePromise;
   const tokenData = await exchangeCodeForTokens(code, verifier, redirectUri);
+  if (!tokenData?.access_token || !tokenData?.refresh_token) throw new Error('Microsoft returned an invalid authentication response.');
   const chain = await fullChainFromMsAccessToken(tokenData.access_token);
 
   return { ...chain, msRefreshToken: tokenData.refresh_token };
@@ -302,8 +308,9 @@ async function startExternalLogin() {
 // Runs on every launcher startup: silent, no browser, no window.
 async function silentLogin(storedRefreshToken) {
   const tokenData = await refreshMsToken(storedRefreshToken);
+  if (!tokenData?.access_token) throw new Error('Microsoft returned an invalid authentication response.');
   const chain = await fullChainFromMsAccessToken(tokenData.access_token);
-  return { ...chain, msRefreshToken: tokenData.refresh_token };
+  return { ...chain, msRefreshToken: tokenData.refresh_token || storedRefreshToken };
 }
 
 function cancelExternalLogin() {

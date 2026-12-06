@@ -5,6 +5,8 @@ const os = require('os');
 const paths = require('./paths');
 const { getSettings, sanitizeJvmArgs } = require('../store/settingsStore');
 const { getVanillaVersionJson, getFabricVersionJson } = require('./versionResolver');
+const { getLoader, label } = require('./loaders');
+const { getForgeProfile } = require('./forgeInstaller');
 const { resolveLibraries, extractNatives } = require('./libraries');
 const { getAssetIndex, buildAssetDownloadList } = require('./assets');
 const { downloadFile, downloadAll, saveVerifiedIndex } = require('./downloader');
@@ -54,17 +56,20 @@ function describeError(err) {
 // Junta el JSON de vanilla con el de Fabric (si aplica): Fabric aporta sus
 // propias librerías + mainClass, pero los argumentos de juego (usuario,
 // assets, etc.) siguen siendo los de vanilla.
-function mergeVersionJson(vanillaJson, fabricJson) {
-  if (!fabricJson) return vanillaJson;
-
+function mergeVersionJson(vanillaJson, loaderJson) {
+  if (!loaderJson) return vanillaJson;
+  // Loader libraries override vanilla artifacts with the same group/artifact/classifier.
+  const key = lib => { const [g,a,v,c] = (lib.name || '').split(':'); return g && a ? [g,a,c||'',JSON.stringify(lib.rules||[]),JSON.stringify(lib.natives||{})].join(':') : lib.downloads?.artifact?.path; };
+  const child = loaderJson.libraries || [];
+  const keys = new Set(child.map(key).filter(Boolean));
   return {
     ...vanillaJson,
-    id: fabricJson.id || vanillaJson.id,
-    mainClass: fabricJson.mainClass,
-    libraries: [...(fabricJson.libraries || []), ...(vanillaJson.libraries || [])],
+    id: loaderJson.id || vanillaJson.id,
+    mainClass: loaderJson.mainClass,
+    libraries: [...child, ...(vanillaJson.libraries || []).filter(l=>!keys.has(key(l)))],
     arguments: {
-      game: (vanillaJson.arguments && vanillaJson.arguments.game) || [],
-      jvm: (vanillaJson.arguments && vanillaJson.arguments.jvm) || []
+      game: [...(vanillaJson.arguments?.game || []), ...(loaderJson.arguments?.game || [])],
+      jvm: [...(vanillaJson.arguments?.jvm || []), ...(loaderJson.arguments?.jvm || [])]
     }
   };
 }
@@ -89,20 +94,19 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
     if (onProgress) onProgress({ phase, message, ...extra });
   };
 
+  let filesPlaced = false;
   try {
     const settings = getSettings();
+    const { loader, loaderVersion } = getLoader(instance);
+    const forgeLike = loader === 'forge' || loader === 'neoforge';
     appendLog(`System: ${os.type()} ${os.release()} (${os.arch()}) · ${Math.round(os.totalmem() / 1024 / 1024)} MiB RAM`);
-    appendLog(`Minecraft ${instance.mcVersion}${instance.fabricVersion ? ` · Fabric ${instance.fabricVersion}` : ''} · SG-Client v${APP_VERSION}`);
+    appendLog(`Minecraft ${instance.mcVersion}${loaderVersion ? ` · ${label(loader)} ${loaderVersion}` : ''} · SG-Client v${APP_VERSION}`);
 
     report('checking', 'Checking Minecraft client...');
     const vanillaJson = await getVanillaVersionJson(instance.mcVersion);
 
-    let fabricJson = null;
-    if (instance.fabricVersion) {
-      fabricJson = await getFabricVersionJson(instance.mcVersion, instance.fabricVersion);
-    }
-
-    const mergedJson = mergeVersionJson(vanillaJson, fabricJson);
+    let loaderJson = null;
+    if (loader === 'fabric') loaderJson = await getFabricVersionJson(instance.mcVersion, loaderVersion);
 
     // --- Java: el que pide esta versión (descargado y gestionado por SG-Client) ---
     report('checking', 'Preparing Java...');
@@ -119,13 +123,18 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
     if (!client || !client.url) throw new Error('This Minecraft version has no client download.');
     const clientJarPath = path.join(paths.getVersionsDir(), instance.mcVersion, `${instance.mcVersion}.jar`);
     await downloadFile(client.url, clientJarPath, client.sha1, { size: client.size, trustIndex: false });
+    if (forgeLike) {
+      report('checking', 'Installing ' + label(loader) + '...');
+      loaderJson = await getForgeProfile({loader, mcVersion:instance.mcVersion, loaderVersion, javaPath:java.javaPath, log:appendLog});
+    }
+    const mergedJson = mergeVersionJson(vanillaJson, loaderJson);
 
     // --- Librerías (vanilla + fabric) ---
     report('checking', 'Resolving libraries...');
     const { classpathEntries, nativeEntries } = resolveLibraries(mergedJson.libraries);
     appendLog(`Classpath libraries: ${classpathEntries.length} — natives: ${nativeEntries.length}`);
 
-    const libraryDownloads = classpathEntries.map((e) => ({ url: e.url, destPath: e.destPath, sha1: e.sha1, size: e.size }));
+    const libraryDownloads = classpathEntries.filter(e => e.url).map((e) => ({ url: e.url, destPath: e.destPath, sha1: e.sha1, size: e.size }));
     const nativeDownloads = nativeEntries.map((e) => ({ url: e.url, destPath: e.destPath, sha1: e.sha1, size: e.size }));
 
     // --- Assets ---
@@ -232,7 +241,8 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
     // caché oculta con nombres de hash es lo único que persiste.
     if (manifestFiles.length) {
       report('checking', 'Placing instance files...');
-      await placeFilesForLaunch(instance.id, manifestFiles, encryptionKeyHex);
+      filesPlaced = true;
+      await placeFilesForLaunch(instance.id, manifestFiles, encryptionKeyHex, {loader});
     }
 
     // Siempre corre, tenga o no la instancia archivos propios — así toda
@@ -243,9 +253,9 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
     // --- Anti-trampas: revisa jars que el jugador haya metido por su cuenta
     // (xray, freecam, clientes de hacks). Los oficiales de la instancia se
     // saltan por nombre. Si encuentra algo, NO abre el juego y avisa al staff.
-    if (instance.fabricVersion) {
+    if (loader !== 'vanilla') {
       const knownModFiles = new Set(
-        manifestFiles.filter((f) => f.category === 'mod').map((f) => path.basename(f.path))
+        manifestFiles.filter((f) => f.category === 'mod').flatMap((f) => [path.basename(f.path), f.sha1 + '.jar'])
       );
       const activeModsDir = await getActiveModsDir(instance.id);
       const visibleModsDir = path.join(paths.getInstanceDir(instance.id), 'mods');
@@ -283,7 +293,7 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
       assetsDir: paths.getAssetsDir(),
       assetIndexId,
       session,
-      modsFolder: instance.fabricVersion ? await getActiveModsDir(instance.id) : null,
+      modsFolder: loader === 'fabric' ? await getActiveModsDir(instance.id) : null,
       librariesDir: paths.getLibrariesDir(),
       resolution: { width: settings.gameWidth, height: settings.gameHeight },
       fullscreen: settings.fullscreen,
@@ -302,7 +312,7 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
     // invalida (cambia Java o los mods), Java la regenera solo.
     const javaMajor = (mergedJson.javaVersion && mergedJson.javaVersion.majorVersion)
       || (vanillaJson.javaVersion && vanillaJson.javaVersion.majorVersion) || 0;
-    if (settings.fasterStartup !== false && javaMajor >= 19) {
+    if (!forgeLike && settings.fasterStartup !== false && javaMajor >= 19) {
       const cdsPath = path.join(paths.getInstanceDir(instance.id), 'appcds.jsa');
       optimizationArgs.push('-XX:+AutoCreateSharedArchive', `-XX:SharedArchiveFile=${cdsPath}`);
       appendLog(`AppCDS: ${cdsPath}`);
@@ -346,6 +356,8 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
     report('playing', 'Playing');
     return child;
   } catch (err) {
+    // Remove decrypted managed mods on failed startup as well.
+    if (filesPlaced) await wipeCategoryFolders(instance.id).catch(() => {});
     const detail = describeError(err);
     appendLog(`ERROR: ${detail}`, 'error');
     appLog.error(`Launch failed for "${instance.displayName}": ${detail}`);
@@ -353,4 +365,4 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
   }
 }
 
-module.exports = { playInstance };
+module.exports = { playInstance, mergeVersionJson };

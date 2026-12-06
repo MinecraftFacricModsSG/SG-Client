@@ -241,8 +241,17 @@
             <datalist id="mc-version-list"></datalist>
           </div>
           <div class="form-field">
-            <label for="form-fabric-version">Fabric Loader version</label>
-            <input type="text" id="form-fabric-version" list="fabric-version-list" placeholder="E.g: 0.17.3" />
+            <label for="form-loader">Mod loader</label>
+            <select id="form-loader">
+              <option value="vanilla">Vanilla</option>
+              <option value="fabric">Fabric</option>
+              <option value="forge">Forge</option>
+              <option value="neoforge">NeoForge</option>
+            </select>
+          </div>
+          <div class="form-field" id="form-loader-version-field">
+            <label for="form-fabric-version">Loader version</label>
+            <input type="text" id="form-fabric-version" list="fabric-version-list" placeholder="Choose a version" />
             <datalist id="fabric-version-list"></datalist>
           </div>
         </div>

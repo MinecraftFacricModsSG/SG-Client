@@ -232,10 +232,11 @@ async function syncFileCache(instanceId, files, keyHex, onIntegrityFail, onFileD
 // Shaders / config sí necesitan su nombre real, porque Minecraft/Iris los
 // recuerdan por nombre (si no, se te desactivarían solos cada vez que
 // juegues).
-async function placeFilesForLaunch(instanceId, files, keyHex) {
+async function placeFilesForLaunch(instanceId, files, keyHex, {loader='fabric'} = {}) {
   const instanceDir = paths.getInstanceDir(instanceId);
   const activeModsDir = await getActiveModsDir(instanceId);
-  await ensureEmptyVisibleModsFolder(instanceId); // existe, pero nunca se le escribe nada
+  const visibleModsDir = await ensureEmptyVisibleModsFolder(instanceId);
+  const modsDir = loader === 'forge' || loader === 'neoforge' ? visibleModsDir : activeModsDir;
 
   for (const file of files) {
     if (!file.sha1 || !isValidSha1(file.sha1)) continue;
@@ -250,7 +251,7 @@ async function placeFilesForLaunch(instanceId, files, keyHex) {
     const isResourcePack = file.path.startsWith('resourcepacks/');
 
     if (isMod) {
-      await fsp.writeFile(path.join(activeModsDir, `${file.sha1}.jar`), buffer);
+      await fsp.writeFile(path.join(modsDir, `${file.sha1}.jar`), buffer);
       continue;
     }
 

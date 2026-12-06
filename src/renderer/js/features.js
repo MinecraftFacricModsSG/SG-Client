@@ -407,7 +407,7 @@
     S.modrinth.mcVersion = scopeVersion || versionSelect.value;
     const label = { mod: t('mods'), resourcepack: t('resource packs'), shaderpack: t('shaders') }[S.modrinth.category];
     q('#modrinth-title').textContent = t('Browse Modrinth: {what}', { what: label });
-    q('#modrinth-version').textContent = `${S.modrinth.category === 'mod' ? 'Fabric · ' : ''}${S.modrinth.mcVersion}`;
+    q('#modrinth-version').textContent = `${S.modrinth.category === 'mod' ? ((state.instances.find(i=>i.id===state.librariesScope)?.loader || (state.instances.find(i=>i.id===state.librariesScope)?.fabricVersion ? 'fabric' : state.librariesScope ? 'vanilla' : 'fabric')) + ' · ') : ''}${S.modrinth.mcVersion}`;
     q('#modrinth-query').value = '';
     q('#modrinth-error').textContent = '';
     openModal('#modrinth-modal');
@@ -852,7 +852,7 @@
     q('#modrinth-sort').addEventListener('change', () => searchModrinth(true));
     q('#modrinth-mcversion').addEventListener('change', () => {
       S.modrinth.mcVersion = q('#modrinth-mcversion').value;
-      q('#modrinth-version').textContent = `${S.modrinth.category === 'mod' ? 'Fabric · ' : ''}${S.modrinth.mcVersion}`;
+      q('#modrinth-version').textContent = `${S.modrinth.category === 'mod' ? ((state.instances.find(i=>i.id===state.librariesScope)?.loader || (state.instances.find(i=>i.id===state.librariesScope)?.fabricVersion ? 'fabric' : state.librariesScope ? 'vanilla' : 'fabric')) + ' · ') : ''}${S.modrinth.mcVersion}`;
       searchModrinth(true);
     });
     q('#btn-modrinth-more').addEventListener('click', () => searchModrinth(false));

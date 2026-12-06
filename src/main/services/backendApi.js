@@ -38,6 +38,7 @@ async function rawFetch(path, { method = 'GET', token, headers = {}, body, timeo
       method,
       headers: {
         'User-Agent': USER_AGENT,
+        'X-SG-Multi-Loader': '1',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...headers
       },
@@ -108,8 +109,17 @@ async function upload(path, { method = 'POST', token, form }) {
 }
 
 // --- Auth ---
-function createSession(mcAccessToken, hwid) {
-  return request('/api/auth/session', { method: 'POST', body: { mcAccessToken, hwid } });
+async function createSession(mcAccessToken, hwid) {
+  const data = await request('/api/auth/session', { method: 'POST', body: { mcAccessToken, hwid } });
+  if (data && data.code === 'BANNED') {
+    throw toError({ status: 403 }, data);
+  }
+  if (!data || typeof data.token !== 'string' || !data.token.trim()) {
+    const err = new Error('The SG-Client server did not return a valid session. Please try again.');
+    err.code = 'BACKEND_SESSION_INVALID';
+    throw err;
+  }
+  return { ...data, permissions: Array.isArray(data.permissions) ? data.permissions : [] };
 }
 
 function verifySession(token) {

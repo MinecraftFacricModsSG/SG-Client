@@ -137,7 +137,8 @@ contextBridge.exposeInMainWorld('sg', {
   },
   meta: {
     mcVersions: () => ipcRenderer.invoke('meta:mc-versions'),
-    fabricVersions: () => ipcRenderer.invoke('meta:fabric-versions')
+    fabricVersions: () => ipcRenderer.invoke('meta:fabric-versions'),
+    loaderVersions: (loader, mcVersion) => ipcRenderer.invoke('meta:loader-versions', loader, mcVersion)
   },
   permissions: {
     list: () => ipcRenderer.invoke('permissions:list'),

@@ -12,6 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const AdmZip = require('adm-zip');
+const {readModInfo} = require('../utils/modInfo');
 
 // Cada regla: patrón (regex) + etiqueta legible. Se prueba contra el nombre de
 // archivo Y contra el modId/nombre interno.
@@ -54,7 +55,7 @@ function readJarIdentity(jarPath) {
   try {
     const zip = new AdmZip(jarPath);
     const entry = zip.getEntry('fabric.mod.json') || zip.getEntry('quilt.mod.json');
-    if (!entry) return {};
+    if (!entry) { const info=readModInfo(jarPath); return info ? {id: String(info.modId).toLowerCase(),name: info.name} : {}; }
     const json = JSON.parse(entry.getData().toString('utf-8').replace(/^﻿/, ''));
     const root = json.quilt_loader || json;
     const meta = (json.quilt_loader && json.quilt_loader.metadata) || json;
