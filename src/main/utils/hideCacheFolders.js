@@ -1,39 +1,41 @@
-// Chromium (el motor debajo de Electron) crea solo, sin que lo pidamos,
-// varias carpetas de caché internas (Cache, GPUCache, blob_storage, etc.)
-// dentro de la carpeta de datos de la app. Le pasa a TODAS las apps de
-// Electron (Discord, VS Code, Slack...), no es algo que podamos evitar que
-// se creen, pero sí podemos ocultarlas en Windows para que no ensucien la
-// vista al abrir la carpeta.
-
+// Windows: hide only disposable Chromium cache directories, never lock files
+// or browser databases. Hidden files can cause CreateFile to fail with 0x5.
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
-const { execFile } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 
-// Todo lo que SÍ es nuestro se queda visible.
-const OWN_ENTRIES = new Set(['instances', 'game', 'session.dat', 'settings.json', 'logs', 'skins', 'playtime.json', 'instances.json', 'location.json']);
+const CACHE_DIRS = new Set([
+  'Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache',
+  'GrShaderCache', 'ShaderCache', 'GraphiteDawnCache'
+]);
 
-function hideElectronCacheFolders(userDataPath) {
-  if (os.platform() !== 'win32') return; // El atributo "oculto" es cosa de Windows.
-
-  let entries;
-  try {
-    entries = fs.readdirSync(userDataPath);
-  } catch (err) {
-    return;
-  }
-
-  entries.forEach((entry) => {
-    if (OWN_ENTRIES.has(entry)) return;
-
-    const fullPath = path.join(userDataPath, entry);
-    // execFile (sin shell) + windowsHide: evita que Windows abra una ventana
-    // de consola por cada carpeta.
-    execFile('attrib', ['+h', fullPath], { windowsHide: true }, () => {
-      // Si falla, no pasa nada grave, solo queda visible. No hace falta
-      // molestar al usuario por esto.
-    });
-  });
+function attribPath() {
+  return path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'attrib.exe');
 }
 
-module.exports = { hideElectronCacheFolders };
+// Repair the exact Windows singleton file hidden by earlier SG-Client builds.
+// Never delete it or bypass Electron's single-instance protection. A live
+// instance still owns its OS lock; the attribute change cannot release it.
+function repairWindowsSingleton(userDataPath, { platform = process.platform, run = execFileSync } = {}) {
+  if (platform !== 'win32') return false;
+  const lock = path.join(userDataPath, 'lockfile');
+  let stat;
+  try { stat = fs.lstatSync(lock); }
+  catch (err) { if (err.code === 'ENOENT') return false; throw err; }
+  if (!stat.isFile() || stat.isSymbolicLink()) return false;
+  run(attribPath(), ['-H', '-S', '-R', lock], { windowsHide: true, timeout: 3000, stdio: 'ignore' });
+  return true;
+}
+
+function hideElectronCacheFolders(userDataPath, { platform = process.platform, run = execFile } = {}) {
+  if (platform !== 'win32') return;
+  let entries;
+  try { entries = fs.readdirSync(userDataPath, { withFileTypes: true }); }
+  catch { return; }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !CACHE_DIRS.has(entry.name)) continue;
+    run(attribPath(), ['+H', path.join(userDataPath, entry.name)], { windowsHide: true, timeout: 3000 }, () => {});
+  }
+}
+
+module.exports = { hideElectronCacheFolders, repairWindowsSingleton };

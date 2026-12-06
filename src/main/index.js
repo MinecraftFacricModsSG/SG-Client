@@ -35,7 +35,7 @@ const registerAccountIpc = require('./ipc/accountIpc');
 const registerUpdaterIpc = require('./ipc/updaterIpc');
 const registerFeaturesIpc = require('./ipc/featuresIpc');
 const { runStartupUpdate } = require('./updater');
-const { hideElectronCacheFolders } = require('./utils/hideCacheFolders');
+const { hideElectronCacheFolders, repairWindowsSingleton } = require('./utils/hideCacheFolders');
 const { startSessionWatcher } = require('./services/sessionWatcher');
 
 const RENDERER_INDEX = path.join(__dirname, '../renderer/index.html');
@@ -252,9 +252,17 @@ secureIpc.handle('app:open-logs', () => shell.openPath(getLogsDir()));
 
 // Una sola instancia del launcher: la segunda le pasa el foco a la primera
 // (si no, las dos pelean por settings.json / session.dat).
+try {
+  if (repairWindowsSingleton(app.getPath('userData'))) log('Windows singleton file attributes repaired.');
+} catch (err) {
+  require('./appLogger').logError('repairWindowsSingleton', err);
+}
+log('Requesting single-instance lock...');
 const gotLock = app.requestSingleInstanceLock();
+log(`Single-instance lock acquired: ${gotLock}`);
 
 if (!gotLock) {
+  log('Startup stopped: another instance may be running or Windows denied access to the singleton lock.');
   app.quit();
 } else {
   app.on('second-instance', () => {
