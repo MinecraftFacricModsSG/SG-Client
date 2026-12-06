@@ -9,6 +9,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { app, shell } = require('electron');
 const { assertId } = require('../utils/safePath');
+const { getLoader } = require('../launcher/loaders');
 
 function getStorePath() {
   return path.join(app.getPath('userData'), 'instances.json');
@@ -52,7 +53,8 @@ function createInstance(data) {
     displayName: data.displayName,
     description: data.description || '',
     mcVersion: data.mcVersion,
-    fabricVersion: data.fabricVersion || '',
+    ...getLoader(data),
+    fabricVersion: getLoader(data).loader === 'fabric' ? getLoader(data).loaderVersion : '',
     icon: data.icon || null,
     thumbnail: data.thumbnail || null,
     isPublic: !!data.isPublic,
@@ -75,7 +77,9 @@ function updateInstance(id, data) {
   const idx = instances.findIndex((instance) => instance.id === id);
   if (idx === -1) throw new Error('The instance does not exist.');
 
-  instances[idx] = { ...instances[idx], ...data, id };
+  const updated = { ...instances[idx], ...data, id };
+  const metadata = getLoader(updated);
+  instances[idx] = { ...updated, ...metadata, fabricVersion: metadata.loader === 'fabric' ? metadata.loaderVersion : '' };
   writeAll(instances);
   return instances[idx];
 }

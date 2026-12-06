@@ -125,6 +125,7 @@ function buildMrpack(meta, files) {
   if (meta.mcVersion) dependencies.minecraft = String(meta.mcVersion);
   if (meta.loader === 'fabric' && meta.loaderVersion) dependencies['fabric-loader'] = String(meta.loaderVersion);
   if (meta.loader === 'quilt' && meta.loaderVersion) dependencies['quilt-loader'] = String(meta.loaderVersion);
+  if (['forge','neoforge'].includes(meta.loader) && meta.loaderVersion) dependencies[meta.loader] = String(meta.loaderVersion);
 
   const index = {
     formatVersion: 1,

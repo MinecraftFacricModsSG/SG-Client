@@ -67,7 +67,7 @@
       onLaunchProgress: (cb) => { listeners.progress = cb; }
     },
     shell: { openExternal() {} },
-    meta: { mcVersions: () => ok({ versions: ['1.21.1'] }), fabricVersions: () => ok({ versions: ['0.17.3'] }) },
+    meta: { mcVersions: () => ok({ versions: ['1.21.1'] }), fabricVersions: () => ok({ versions: ['0.17.3'] }), loaderVersions: (loader) => ok({versions: loader === 'forge' ? ['52.0.1'] : loader === 'neoforge' ? ['21.1.200'] : ['0.17.3']}) },
     permissions: { list: () => ok({ permissions: [] }), create: ok, remove: ok },
     bans: { list: () => ok({ bans: [] }), create: ok, remove: ok },
     instancePermissions: { list: () => ok({ permissions: [] }), create: ok, remove: ok },

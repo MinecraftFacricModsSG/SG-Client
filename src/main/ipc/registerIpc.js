@@ -51,7 +51,7 @@ module.exports = function registerIpc(deps) {
         }
         // El backend no respondió, pero Microsoft sí: se guarda el refresh
         // token nuevo (Microsoft lo rota) para no perder la sesión.
-        saveSession({ ...session, msRefreshToken: result.msRefreshToken, mcAccessToken: result.mcAccessToken, mcExpiresAt: result.mcExpiresAt, profile: result.profile });
+        saveSession({ msRefreshToken: result.msRefreshToken, mcAccessToken: result.mcAccessToken, mcExpiresAt: result.mcExpiresAt, profile: result.profile });
         return { ok: false, offline: err.code === 'NETWORK', error: err.message };
       }
 
@@ -85,8 +85,11 @@ module.exports = function registerIpc(deps) {
         backendSession = await backendApi.createSession(result.mcAccessToken, getHardwareId());
       } catch (err) {
         if (err.code === 'BANNED') {
+          clearSession();
           return { ok: false, banned: true, error: err.message, reason: err.reason };
         }
+        // Retain the rotated Microsoft refresh token, but never grant backend access.
+        saveSession({ msRefreshToken: result.msRefreshToken, mcAccessToken: result.mcAccessToken, mcExpiresAt: result.mcExpiresAt, profile: result.profile });
         return { ok: false, error: err.message };
       }
 
@@ -115,7 +118,7 @@ module.exports = function registerIpc(deps) {
     // disponible; si falla, no importa, igual se cierra sesión localmente.
     try {
       const session = loadSession();
-      if (session && session.token) await backendApi.logout(session.token).catch(() => {});
+      if (session && session.bvToken) await backendApi.logout(session.bvToken).catch(() => {});
     } catch (err) { /* nada */ }
     clearSession();
     return { ok: true };

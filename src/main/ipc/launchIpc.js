@@ -191,7 +191,7 @@ module.exports = function registerLaunchIpc(deps) {
 
       // En la app instalada SIEMPRE hace falta una cuenta real de Microsoft
       // (antes había un "Test_Player" offline). Solo en desarrollo se permite.
-      if ((!session || !session.mcAccessToken) && app.isPackaged) {
+      if ((!session || !session.mcAccessToken || !token) && app.isPackaged) {
         throw new Error('You need to sign in with your Microsoft account to play.');
       }
 
@@ -218,7 +218,7 @@ module.exports = function registerLaunchIpc(deps) {
 
       const running = { child, startedAt: Date.now(), stoppedByUser: false, heartbeat: null };
       runningInstances.set(instanceId, running);
-      appLog.info(`Minecraft started: "${instance.displayName}" (${instance.mcVersion}${instance.fabricVersion ? ` + Fabric ${instance.fabricVersion}` : ''}).`);
+      appLog.info(`Minecraft started: "${instance.displayName}" (${instance.mcVersion}${instance.loaderVersion || instance.fabricVersion ? ` + ${instance.loader || 'fabric'} ${instance.loaderVersion || instance.fabricVersion}` : ''}).`);
       applyOnLaunchBehavior();
 
       if (token) {

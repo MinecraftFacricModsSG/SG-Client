@@ -27,7 +27,17 @@
     'Applying…': 'Aplicando…', 'Installing…': 'Instalando…', 'Moving files…': 'Moviendo archivos…', 'Browse…': 'Examinar…',
     'Unauthorized': 'Sin acceso', 'Kick': 'Kick', 'Twitch': 'Twitch', 'Fabric': 'Fabric', 'Vanilla': 'Vanilla', 'SG-Client': 'SG-Client',
 
+    'Update SG-Client to play Forge or NeoForge instances.': 'Actualiza SG-Client para jugar instancias Forge o NeoForge.',
+    'Could not create an SG-Client session. Try again.': 'No se pudo crear la sesión de SG-Client. Inténtalo de nuevo.',
+    'Mod loader': 'Cargador de mods', 'Loader version': 'Versión del loader', 'Choose a version': 'Elige una versión', 'Choose a loader version.': 'Elige una versión del loader.',
+    'Installing Forge...': 'Instalando Forge...', 'Installing NeoForge...': 'Instalando NeoForge...',
     // --- Login / sesión ---
+    'The SG-Client server did not return a valid session. Please try again.': 'El servidor de SG-Client no devolvió una sesión válida. Inténtalo de nuevo.',
+    'Microsoft returned an invalid authentication response.': 'Microsoft devolvió una respuesta de autenticación inválida.',
+    'Xbox Live returned an invalid authentication response.': 'Xbox Live devolvió una respuesta de autenticación inválida.',
+    'XSTS returned an invalid authentication response.': 'XSTS devolvió una respuesta de autenticación inválida.',
+    'Minecraft Services returned an invalid authentication response.': 'Minecraft devolvió una respuesta de autenticación inválida.',
+    'Minecraft Services returned an invalid profile.': 'Minecraft devolvió un perfil inválido.',
     'Sign in with Microsoft': 'Iniciar sesión con Microsoft',
     'Finish signing in in your browser…': 'Termina de iniciar sesión en tu navegador…',
     'Cancel sign-in': 'Cancelar inicio de sesión',
