@@ -218,7 +218,7 @@ module.exports = function registerLaunchIpc(deps) {
 
       const running = { child, startedAt: Date.now(), stoppedByUser: false, heartbeat: null };
       runningInstances.set(instanceId, running);
-      appLog.info(`Minecraft started: "${instance.displayName}" (${instance.mcVersion}${instance.fabricVersion ? ` + Fabric ${instance.fabricVersion}` : ''}).`);
+      appLog.info(`Minecraft started: "${instance.displayName}" (${instance.mcVersion}${instance.loaderVersion || instance.fabricVersion ? ` + ${instance.loader || 'fabric'} ${instance.loaderVersion || instance.fabricVersion}` : ''}).`);
       applyOnLaunchBehavior();
 
       if (token) {

@@ -23,6 +23,7 @@ const os = require('os');
 const { findMissingFiles, decryptBuffer } = require('../launcher/fileCache');
 const { setVerifiedIndexPath, clearVerifiedIndex, downloadFile } = require('../launcher/downloader');
 const { readMrpack, buildMrpack } = require('../services/mrpack');
+const {getLoader} = require('../launcher/loaders');
 
 const SHOT_RE = /^[\w .()[\]-]{1,200}\.(png|jpe?g)$/i;
 const thumbCache = new Map(); // file|mtime -> dataURL
@@ -66,10 +67,11 @@ function toDataUrl(file, width, quality = 82) {
   return `data:image/jpeg;base64,${scaled.toJPEG(quality).toString('base64')}`;
 }
 
-async function scopeVersion(token, scope, fallback) {
-  if (!scope) return fallback || null;
-  const instance = await backendApi.getInstance(token, scope);
-  return instance && instance.mcVersion ? instance.mcVersion : fallback || null;
+async function scopeMetadata(token, scope, fallback) {
+  if (!scope) return {mcVersion:fallback || null,loader:'fabric'};
+  const instance = await backendApi.getInstance(token,scope);
+  if(!instance)throw new Error('Invalid instance.');
+  return {mcVersion:instance.mcVersion || fallback || null,loader:getLoader(instance).loader};
 }
 
 module.exports = function registerFeaturesIpc({ ipcMain, dialog, getWindow, getRunningIds }) {
@@ -95,14 +97,14 @@ module.exports = function registerFeaturesIpc({ ipcMain, dialog, getWindow, getR
   // --- Modrinth ----------------------------------------------------------------------
   ipcMain.handle('modrinth:search', safe(async (_e, params = {}) => {
     const token = needToken();
-    const mcVersion = await scopeVersion(token, params.scope, params.mcVersion);
-    return { mcVersion, ...(await modrinth.search({ ...params, mcVersion })) };
+    const {mcVersion,loader} = await scopeMetadata(token, params.scope, params.mcVersion);
+    return { mcVersion, ...(await modrinth.search({ ...params, mcVersion, loader })) };
   }));
 
   ipcMain.handle('modrinth:install', safe(async (_e, { scope = null, projectId, category = 'mod', mcVersion: requested, withDependencies = true }) => {
     const token = needToken();
     if (scope && !isValidId(scope)) throw new Error('Invalid instance.');
-    const mcVersion = await scopeVersion(token, scope, requested);
+    const {mcVersion,loader} = await scopeMetadata(token, scope, requested);
 
     // Qué proyectos ya están (para no duplicar dependencias como Fabric API).
     const existing = await backendApi.listLibraries(token, scope);
@@ -123,7 +125,7 @@ module.exports = function registerFeaturesIpc({ ipcMain, dialog, getWindow, getR
         continue;
       }
 
-      const version = await modrinth.bestVersion(item.projectId, { category: item.category, mcVersion });
+      const version = await modrinth.bestVersion(item.projectId, { category: item.category, mcVersion, loader });
       if (!version) {
         if (item.depth === 0) throw new Error(`No version for Minecraft ${mcVersion || '?'} with this loader.`);
         skipped.push(item.projectId);
@@ -159,9 +161,9 @@ module.exports = function registerFeaturesIpc({ ipcMain, dialog, getWindow, getR
 
   ipcMain.handle('modrinth:check-updates', safe(async (_e, { scope = null, mcVersion: requested } = {}) => {
     const token = needToken();
-    const mcVersion = await scopeVersion(token, scope, requested);
+    const {mcVersion,loader} = await scopeMetadata(token, scope, requested);
     const libraries = await backendApi.listLibraries(token, scope);
-    const { updates } = await modrinth.checkUpdates(libraries, { mcVersion });
+    const { updates } = await modrinth.checkUpdates(libraries, { mcVersion, loader });
     return { updates, mcVersion, checked: libraries.length };
   }));
 
@@ -190,12 +192,14 @@ module.exports = function registerFeaturesIpc({ ipcMain, dialog, getWindow, getR
 
     const pack = readMrpack(picked.filePaths[0]);
     if (!pack.mcVersion) throw new Error('The modpack does not say which Minecraft version it needs.');
-    if (pack.loader && pack.loader !== 'fabric') throw new Error(`This launcher only supports Fabric packs (this one uses ${pack.loader}).`);
+    if (pack.loader && !['fabric','forge','neoforge'].includes(pack.loader)) throw new Error(`Unsupported modpack loader: ${pack.loader}.`);
 
     const instance = await backendApi.createInstance(token, {
       displayName: pack.name,
       description: pack.summary || `Imported from ${path.basename(picked.filePaths[0])}`,
       mcVersion: pack.mcVersion,
+      loader: pack.loader || 'vanilla',
+      loaderVersion: pack.loaderVersion || '',
       fabricVersion: pack.loader === 'fabric' ? pack.loaderVersion : '',
       isPublic: false
     });
@@ -277,8 +281,8 @@ module.exports = function registerFeaturesIpc({ ipcMain, dialog, getWindow, getR
       summary: instance.description || '',
       versionId: '1.0.0',
       mcVersion: instance.mcVersion,
-      loader: instance.fabricVersion ? 'fabric' : null,
-      loaderVersion: instance.fabricVersion || null
+      loader: getLoader(instance).loader,
+      loaderVersion: getLoader(instance).loaderVersion
     }, files);
     await fsp.writeFile(saveTo.filePath, packBuf);
     return { path: saveTo.filePath, files: files.length };

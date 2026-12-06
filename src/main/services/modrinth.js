@@ -18,10 +18,10 @@ const USER_AGENT = `MinecraftFacricModsSG/SG-Client/${APP_VERSION} (carlitossg.c
 
 const PROJECT_TYPES = { mod: 'mod', resourcepack: 'resourcepack', shaderpack: 'shader' };
 
-function loadersFor(category, hasFabric = true) {
+function loadersFor(category, loader = 'fabric') {
   if (category === 'resourcepack') return ['minecraft'];
   if (category === 'shaderpack') return ['iris', 'optifine'];
-  return hasFabric ? ['fabric'] : ['fabric', 'quilt'];
+  return ['fabric','forge','neoforge'].includes(loader) ? [loader] : [];
 }
 
 async function api(pathname, { method = 'GET', body } = {}) {
@@ -45,10 +45,13 @@ async function api(pathname, { method = 'GET', body } = {}) {
   }
 }
 
-async function search({ query = '', category = 'mod', mcVersion, offset = 0, limit = 20, sort = 'relevance' }) {
+async function search({ query = '', category = 'mod', mcVersion, loader = 'fabric', offset = 0, limit = 20, sort = 'relevance' }) {
   const facets = [[`project_type:${PROJECT_TYPES[category] || 'mod'}`]];
   if (mcVersion) facets.push([`versions:${mcVersion}`]);
-  if (category === 'mod') facets.push(['categories:fabric']);
+  if (category === 'mod') {
+    if (!loadersFor(category, loader).length) return {total:0,hits:[]};
+    facets.push(loadersFor(category, loader).map(l=>'categories:'+l));
+  }
   if (category === 'shaderpack') facets.push(['categories:iris']);
   const index = ['relevance', 'downloads', 'follows', 'newest', 'updated'].includes(sort) ? sort : 'relevance';
   const params = new URLSearchParams({ query: String(query).slice(0, 100), facets: JSON.stringify(facets), limit: String(Math.min(limit, 50)), offset: String(Math.max(0, offset)), index });
@@ -71,8 +74,9 @@ async function search({ query = '', category = 'mod', mcVersion, offset = 0, lim
 }
 
 // Mejor versión compatible: la release más nueva (o la beta más nueva si no hay release).
-async function bestVersion(projectId, { category, mcVersion }) {
-  const params = new URLSearchParams({ loaders: JSON.stringify(loadersFor(category)) });
+async function bestVersion(projectId, { category, mcVersion, loader = 'fabric' }) {
+  if (!loadersFor(category,loader).length) return null;
+  const params = new URLSearchParams({ loaders: JSON.stringify(loadersFor(category,loader)) });
   if (mcVersion) params.set('game_versions', JSON.stringify([mcVersion]));
   const versions = await api(`/project/${encodeURIComponent(projectId)}/version?${params}`);
   if (!versions.length) return null;
@@ -117,7 +121,7 @@ async function currentVersionsByHash(sha1s) {
 
 // libraries: [{ id, sha1, category, name }] ya subidas a esa instancia/global.
 // Devuelve las que tienen una versión más nueva en Modrinth.
-async function checkUpdates(libraries, { mcVersion }) {
+async function checkUpdates(libraries, { mcVersion, loader = 'fabric' }) {
   const byCategory = new Map();
   libraries.forEach((lib) => {
     const c = lib.category || 'mod';
@@ -129,6 +133,7 @@ async function checkUpdates(libraries, { mcVersion }) {
   const updates = [];
   const known = {}; // sha1 -> { projectId, versionNumber }
   for (const [category, libs] of byCategory) {
+    if (!loadersFor(category,loader).length) continue;
     const hashes = libs.map((l) => l.sha1);
     for (let i = 0; i < hashes.length; i += 200) {
       const chunk = hashes.slice(i, i + 200);
@@ -136,7 +141,7 @@ async function checkUpdates(libraries, { mcVersion }) {
         currentVersionsByHash(chunk),
         api('/version_files/update', {
           method: 'POST',
-          body: { hashes: chunk, algorithm: 'sha1', loaders: loadersFor(category), ...(mcVersion ? { game_versions: [mcVersion] } : {}) }
+          body: { hashes: chunk, algorithm: 'sha1', loaders: loadersFor(category,loader), ...(mcVersion ? { game_versions: [mcVersion] } : {}) }
         })
       ]);
       chunk.forEach((sha1) => {

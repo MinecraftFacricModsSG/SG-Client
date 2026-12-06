@@ -335,7 +335,7 @@ async function openPlayView(id) {
   $('#play-description').textContent = instance.description || '';
   $('#play-hero').style.backgroundImage = cssUrl(instanceThumbUrl(instance));
   $('#play-icon').style.backgroundImage = cssUrl(instanceIconUrl(instance));
-  $('#play-version').textContent = [`Minecraft ${instance.mcVersion || '?'}`, instance.fabricVersion ? `Fabric ${instance.fabricVersion}` : null].filter(Boolean).join(' with ');
+  $('#play-version').textContent = [`Minecraft ${instance.mcVersion || '?'}`, instanceLoaderVersion(instance) ? `${instanceLoaderName(instance)} ${instanceLoaderVersion(instance)}` : null].filter(Boolean).join(' with ');
   refreshPlaytime(instance.id);
   renderSidebarInstances();
 
@@ -603,7 +603,7 @@ function buildInstanceCard(instance) {
     <div class="instance-card-thumb"></div>
     <div class="instance-card-body">
       <div class="instance-card-name">${escapeHtml(instance.displayName)}</div>
-      <div class="instance-card-meta">${escapeHtml([instance.mcVersion, instance.fabricVersion ? 'Fabric' : 'Vanilla'].filter(Boolean).join(' / '))}</div>
+      <div class="instance-card-meta">${escapeHtml([instance.mcVersion, instanceLoaderName(instance)].filter(Boolean).join(' / '))}</div>
     </div>
     ${instance.canPlay ? '' : '<span class="tag-pill instance-card-badge">Manage only</span>'}
   `;
@@ -750,11 +750,31 @@ function initContextMenu() {
 
 /* ---------------- Create/edit form ---------------- */
 
+function instanceLoaderName(instance) {
+  return ({vanilla:'Vanilla',fabric:'Fabric',forge:'Forge',neoforge:'NeoForge'})[instance.loader || (instance.fabricVersion ? 'fabric' : 'vanilla')] || 'Unknown';
+}
+function instanceLoaderVersion(instance) { return instance.loaderVersion || instance.fabricVersion || ''; }
+let loaderListRequest = 0;
+async function loadLoaderVersions() {
+  const request = ++loaderListRequest;
+  const loader = $('#form-loader').value;
+  const mc = $('#form-mc-version').value.trim();
+  $('#form-loader-version-field').classList.toggle('hidden', loader === 'vanilla');
+  const list = $('#fabric-version-list');
+  list.innerHTML = '';
+  if (loader === 'vanilla' || (!mc && loader !== 'fabric')) return;
+  const result = await window.sg.meta.loaderVersions(loader, mc);
+  if (request !== loaderListRequest) return;
+  if (result.ok) result.versions.forEach(v=>{const opt=document.createElement('option');opt.value=v;list.appendChild(opt);});
+  else $('#form-error').textContent = result.error;
+}
 function resetForm() {
   $('#form-name').value = '';
   $('#form-description').value = '';
   $('#form-mc-version').value = '';
+  $('#form-loader').value = 'vanilla';
   $('#form-fabric-version').value = '';
+  $('#form-loader-version-field').classList.add('hidden');
   $('#form-changelog').value = '';
   $('#form-discord-url').value = '';
   $('#form-server-address').value = '';
@@ -853,7 +873,8 @@ async function openEditForm(id) {
   $('#form-name').value = instance.displayName || '';
   $('#form-description').value = instance.description || '';
   $('#form-mc-version').value = instance.mcVersion || '';
-  $('#form-fabric-version').value = instance.fabricVersion || '';
+  $('#form-loader').value = instance.loader || (instance.fabricVersion ? 'fabric' : 'vanilla');
+  $('#form-fabric-version').value = instanceLoaderVersion(instance);
   $('#form-changelog').value = instance.changelog || '';
   $('#form-discord-url').value = instance.discordUrl || '';
   $('#form-server-address').value = instance.serverAddress || '';
@@ -886,16 +907,7 @@ async function loadVersionLists() {
     });
   }
 
-  const fabricResult = await window.sg.meta.fabricVersions();
-  const fabricList = $('#fabric-version-list');
-  fabricList.innerHTML = '';
-  if (fabricResult.ok) {
-    fabricResult.versions.forEach((v) => {
-      const opt = document.createElement('option');
-      opt.value = v;
-      fabricList.appendChild(opt);
-    });
-  }
+  await loadLoaderVersions();
 }
 
 function updateDiscordFieldsState() {
@@ -907,6 +919,9 @@ function initInstanceForm() {
   $('#nav-home').addEventListener('click', () => showView('home'));
 
   $('#form-discord-enabled').addEventListener('change', updateDiscordFieldsState);
+  const loaderChanged = () => { $('#form-fabric-version').value=''; $('#form-error').textContent=''; loadLoaderVersions().catch(err=>{$('#form-error').textContent=err.message;}); };
+  $('#form-loader').addEventListener('change', loaderChanged);
+  $('#form-mc-version').addEventListener('change', () => { if ($('#form-loader').value !== 'fabric') loaderChanged(); });
 
   $('#btn-pick-icon').addEventListener('click', () => pickAndUploadImage({
     maxW: 256, maxH: 256, previewSel: '#form-icon-preview', previewLabel: 'Icon', assign: (url) => { state.formIcon = url; }
@@ -920,7 +935,10 @@ function initInstanceForm() {
     const displayName = $('#form-name').value.trim();
     const description = $('#form-description').value.trim();
     const mcVersion = $('#form-mc-version').value.trim();
-    const fabricVersion = $('#form-fabric-version').value.trim();
+    const loader = $('#form-loader').value;
+    const loaderVersion = loader === 'vanilla' ? '' : $('#form-fabric-version').value.trim();
+    if (loader !== 'vanilla' && !loaderVersion) { $('#form-error').textContent='Choose a loader version.'; return; }
+    const fabricVersion = loader === 'fabric' ? loaderVersion : '';
 
     if (!displayName || !description || !mcVersion) {
       $('#form-error').textContent = 'Name, description and Minecraft version are required.';
@@ -931,6 +949,8 @@ function initInstanceForm() {
       displayName,
       description,
       mcVersion,
+      loader,
+      loaderVersion,
       fabricVersion,
       icon: state.formIcon,
       thumbnail: state.formThumb,

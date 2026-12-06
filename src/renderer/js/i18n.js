@@ -27,6 +27,8 @@
     'Applying…': 'Aplicando…', 'Installing…': 'Instalando…', 'Moving files…': 'Moviendo archivos…', 'Browse…': 'Examinar…',
     'Unauthorized': 'Sin acceso', 'Kick': 'Kick', 'Twitch': 'Twitch', 'Fabric': 'Fabric', 'Vanilla': 'Vanilla', 'SG-Client': 'SG-Client',
 
+    'Mod loader': 'Cargador de mods', 'Loader version': 'Versión del loader', 'Choose a version': 'Elige una versión', 'Choose a loader version.': 'Elige una versión del loader.',
+    'Installing Forge...': 'Instalando Forge...', 'Installing NeoForge...': 'Instalando NeoForge...',
     // --- Login / sesión ---
     'The SG-Client server did not return a valid session. Please try again.': 'El servidor de SG-Client no devolvió una sesión válida. Inténtalo de nuevo.',
     'Microsoft returned an invalid authentication response.': 'Microsoft devolvió una respuesta de autenticación inválida.',
