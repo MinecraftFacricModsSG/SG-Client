@@ -108,8 +108,17 @@ async function upload(path, { method = 'POST', token, form }) {
 }
 
 // --- Auth ---
-function createSession(mcAccessToken, hwid) {
-  return request('/api/auth/session', { method: 'POST', body: { mcAccessToken, hwid } });
+async function createSession(mcAccessToken, hwid) {
+  const data = await request('/api/auth/session', { method: 'POST', body: { mcAccessToken, hwid } });
+  if (data && data.code === 'BANNED') {
+    throw toError({ status: 403 }, data);
+  }
+  if (!data || typeof data.token !== 'string' || !data.token.trim()) {
+    const err = new Error('The SG-Client server did not return a valid session. Please try again.');
+    err.code = 'BACKEND_SESSION_INVALID';
+    throw err;
+  }
+  return data;
 }
 
 function verifySession(token) {

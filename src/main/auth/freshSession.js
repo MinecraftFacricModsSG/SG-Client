@@ -23,12 +23,19 @@ async function ensureFreshSession(session) {
 
   const expiresAt = session.mcExpiresAt || 0;
   const stillFresh = expiresAt - Date.now() > TOKEN_REFRESH_MARGIN_MS;
-  if (stillFresh) return session;
+  if (stillFresh && session.bvToken) return session;
 
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
       const result = await silentLogin(session.msRefreshToken);
-      const backendSession = await backendApi.createSession(result.mcAccessToken, getHardwareId());
+      let backendSession;
+      try {
+        backendSession = await backendApi.createSession(result.mcAccessToken, getHardwareId());
+      } catch (err) {
+        if (err.code === 'BANNED') require('./tokenStore').clearSession();
+        else saveSession({ msRefreshToken: result.msRefreshToken, mcAccessToken: result.mcAccessToken, mcExpiresAt: result.mcExpiresAt, profile: result.profile });
+        throw err;
+      }
       // (antes el refresh no mandaba el hwid: el backend no podía chequear el
       // ban por PC en sesiones largas)
 
