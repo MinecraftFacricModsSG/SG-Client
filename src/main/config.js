@@ -16,9 +16,9 @@ module.exports = {
   MS_SCOPE: 'XboxLive.signin offline_access',
 
   // URL base del backend (instancias, permisos, whitelist, librerías).
-  // Recomendado: ponerlo detrás de HTTPS (Cloudflare Tunnel / Caddy) y cambiar
-  // esto a https://... — así el token de sesión no viaja en texto plano.
-  API_BASE_URL: 'http://nia.boxmine.xyz:4206',
+  // Cloudflare Tunnel termina HTTPS y conecta al backend en Boxmine.
+  // No volver al endpoint HTTP: los tokens deben viajar cifrados.
+  API_BASE_URL: 'https://api-sgclient.carlitossg.com',
 
   // Client ID de la app en el Discord Developer Portal. El NOMBRE de esa app
   // es lo que sale en "Jugando a ..." en Discord, así que conviene crear una

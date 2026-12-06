@@ -5,4 +5,4 @@ Official installer JARs are downloaded from the loader Maven repositories and SH
 
 Before release: run npm ci, npm run check, npm test; test Microsoft login with the affected account; create Fabric, Forge and NeoForge 1.21.1 instances; launch each with a compatible mod; verify clean exit, second launch, and encrypted cache; verify Modrinth search/import/export. Test Windows/macOS/Linux before publishing.
 
-The backend endpoint currently uses HTTP, not HTTPS; configure an HTTPS reverse proxy and then update API_BASE_URL before relying on encrypted transport. Do not log or share account tokens.
+Starting with SG-Client 1.2.4, the backend endpoint uses HTTPS at api-sgclient.carlitossg.com through Cloudflare Tunnel. Do not log or share account tokens.

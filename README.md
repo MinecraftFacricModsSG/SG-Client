@@ -146,11 +146,11 @@ Application ID en `DISCORD_CLIENT_ID`.
 - Subidas grandes sin cargar el archivo entero en memoria.
 - Reintento automático con `Retry-After` ante 429/503 del backend.
 
-## Recomendado: HTTPS para el backend
+## HTTPS para el backend
 
-`API_BASE_URL` es `http://`: el token de sesión viaja sin cifrar. Poné el
-backend detrás de Cloudflare Tunnel o Caddy con un dominio, cambiá la URL a
-`https://...` y en el backend `TRUST_PROXY=1`.
+Desde SG-Client 1.2.4, `API_BASE_URL` apunta a `https://api-sgclient.carlitossg.com` mediante Cloudflare Tunnel. El conector corre junto al backend y reenvía al servicio local HTTP en el puerto 4206. Configurar `TRUST_PROXY=loopback` en el backend y mantener el token del túnel exclusivamente en el servidor.
+
+Comprobar `/api/health` antes de publicar y probar login, descarga y subida de archivos. No usar el endpoint HTTP como fallback para autenticación.
 
 ## macOS
 
