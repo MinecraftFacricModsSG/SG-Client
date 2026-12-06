@@ -94,6 +94,7 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
     if (onProgress) onProgress({ phase, message, ...extra });
   };
 
+  let filesPlaced = false;
   try {
     const settings = getSettings();
     const { loader, loaderVersion } = getLoader(instance);
@@ -240,6 +241,7 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
     // caché oculta con nombres de hash es lo único que persiste.
     if (manifestFiles.length) {
       report('checking', 'Placing instance files...');
+      filesPlaced = true;
       await placeFilesForLaunch(instance.id, manifestFiles, encryptionKeyHex, {loader});
     }
 
@@ -355,7 +357,7 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
     return child;
   } catch (err) {
     // Remove decrypted managed mods on failed startup as well.
-    await wipeCategoryFolders(instance.id).catch(() => {});
+    if (filesPlaced) await wipeCategoryFolders(instance.id).catch(() => {});
     const detail = describeError(err);
     appendLog(`ERROR: ${detail}`, 'error');
     appLog.error(`Launch failed for "${instance.displayName}": ${detail}`);

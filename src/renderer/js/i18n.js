@@ -27,6 +27,8 @@
     'Applying…': 'Aplicando…', 'Installing…': 'Instalando…', 'Moving files…': 'Moviendo archivos…', 'Browse…': 'Examinar…',
     'Unauthorized': 'Sin acceso', 'Kick': 'Kick', 'Twitch': 'Twitch', 'Fabric': 'Fabric', 'Vanilla': 'Vanilla', 'SG-Client': 'SG-Client',
 
+    'Update SG-Client to play Forge or NeoForge instances.': 'Actualiza SG-Client para jugar instancias Forge o NeoForge.',
+    'Could not create an SG-Client session. Try again.': 'No se pudo crear la sesión de SG-Client. Inténtalo de nuevo.',
     'Mod loader': 'Cargador de mods', 'Loader version': 'Versión del loader', 'Choose a version': 'Elige una versión', 'Choose a loader version.': 'Elige una versión del loader.',
     'Installing Forge...': 'Instalando Forge...', 'Installing NeoForge...': 'Instalando NeoForge...',
     // --- Login / sesión ---

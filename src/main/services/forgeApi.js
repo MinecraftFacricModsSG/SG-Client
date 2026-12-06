@@ -27,7 +27,7 @@ async function getForgeVersions(loader, mc) {
   return versionsFor(loader, mc, cached.versions);
 }
 function installerUrl(loader, mc, version) {
-  if (!roots[loader] || !VERSION.test(version) || version.includes('..')) throw new Error('Invalid loader version.');
+  if (!roots[loader] || typeof version !== 'string' || !VERSION.test(version) || version.includes('..')) throw new Error('Invalid loader version.');
   assertModernMc(loader, mc);
   const full = loader === 'forge' ? mc + '-' + version : version;
   if (loader === 'neoforge' && !versionsFor(loader, mc, [version]).length) throw new Error('NeoForge version does not match Minecraft.');

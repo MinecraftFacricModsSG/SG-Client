@@ -85,6 +85,7 @@ module.exports = function registerIpc(deps) {
         backendSession = await backendApi.createSession(result.mcAccessToken, getHardwareId());
       } catch (err) {
         if (err.code === 'BANNED') {
+          clearSession();
           return { ok: false, banned: true, error: err.message, reason: err.reason };
         }
         // Retain the rotated Microsoft refresh token, but never grant backend access.

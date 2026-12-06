@@ -4,7 +4,7 @@ function getLoader(instance = {}) {
   const loader = instance.loader || (instance.fabricVersion ? 'fabric' : 'vanilla');
   const version = instance.loaderVersion || (loader === 'fabric' ? instance.fabricVersion : '') || '';
   if (!LOADERS.includes(loader)) throw new Error('Unsupported mod loader.');
-  if (loader !== 'vanilla' && (!VERSION.test(version) || version.includes('..'))) throw new Error('Invalid or missing mod loader version.');
+  if (loader !== 'vanilla' && (typeof version !== 'string' || !VERSION.test(version) || version.includes('..'))) throw new Error('Invalid or missing mod loader version.');
   return { loader, loaderVersion: loader === 'vanilla' ? '' : version };
 }
 function label(loader) { return ({vanilla:'Vanilla',fabric:'Fabric',forge:'Forge',neoforge:'NeoForge'})[loader] || loader; }

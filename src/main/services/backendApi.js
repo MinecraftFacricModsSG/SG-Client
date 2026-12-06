@@ -38,6 +38,7 @@ async function rawFetch(path, { method = 'GET', token, headers = {}, body, timeo
       method,
       headers: {
         'User-Agent': USER_AGENT,
+        'X-SG-Multi-Loader': '1',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...headers
       },
@@ -118,7 +119,7 @@ async function createSession(mcAccessToken, hwid) {
     err.code = 'BACKEND_SESSION_INVALID';
     throw err;
   }
-  return data;
+  return { ...data, permissions: Array.isArray(data.permissions) ? data.permissions : [] };
 }
 
 function verifySession(token) {

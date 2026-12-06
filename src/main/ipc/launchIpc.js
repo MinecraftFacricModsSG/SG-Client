@@ -191,7 +191,7 @@ module.exports = function registerLaunchIpc(deps) {
 
       // En la app instalada SIEMPRE hace falta una cuenta real de Microsoft
       // (antes había un "Test_Player" offline). Solo en desarrollo se permite.
-      if ((!session || !session.mcAccessToken) && app.isPackaged) {
+      if ((!session || !session.mcAccessToken || !token) && app.isPackaged) {
         throw new Error('You need to sign in with your Microsoft account to play.');
       }
 

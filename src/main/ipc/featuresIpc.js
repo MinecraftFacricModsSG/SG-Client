@@ -23,7 +23,7 @@ const os = require('os');
 const { findMissingFiles, decryptBuffer } = require('../launcher/fileCache');
 const { setVerifiedIndexPath, clearVerifiedIndex, downloadFile } = require('../launcher/downloader');
 const { readMrpack, buildMrpack } = require('../services/mrpack');
-const {getLoader} = require('../launcher/loaders');
+const {getLoader,assertModernMc} = require('../launcher/loaders');
 
 const SHOT_RE = /^[\w .()[\]-]{1,200}\.(png|jpe?g)$/i;
 const thumbCache = new Map(); // file|mtime -> dataURL
@@ -171,6 +171,12 @@ module.exports = function registerFeaturesIpc({ ipcMain, dialog, getWindow, getR
     const token = needToken();
     if (!isValidId(libraryId)) throw new Error('Invalid file.');
     const version = await modrinth.getVersion(versionId);
+    if (scope) {
+      const {mcVersion,loader} = await scopeMetadata(token,scope);
+      const libraries = await backendApi.listLibraries(token,scope);
+      const target = libraries.find(l=>l.id===libraryId);
+      if (!target || (mcVersion && !version.game_versions?.includes(mcVersion)) || ((target.category || 'mod')==='mod' && !version.loaders?.includes(loader))) throw new Error('This update is not compatible with the instance.');
+    }
     const file = await modrinth.downloadVersionFile(version);
     try {
       await backendApi.updateLibrary(token, scope, libraryId, { filePath: file.filePath, fileName: file.fileName, version: version.version_number || '' });
@@ -194,6 +200,7 @@ module.exports = function registerFeaturesIpc({ ipcMain, dialog, getWindow, getR
     if (!pack.mcVersion) throw new Error('The modpack does not say which Minecraft version it needs.');
     if (pack.loader && !['fabric','forge','neoforge'].includes(pack.loader)) throw new Error(`Unsupported modpack loader: ${pack.loader}.`);
 
+    if (['forge','neoforge'].includes(pack.loader)) assertModernMc(pack.loader,pack.mcVersion);
     const instance = await backendApi.createInstance(token, {
       displayName: pack.name,
       description: pack.summary || `Imported from ${path.basename(picked.filePaths[0])}`,

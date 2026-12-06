@@ -57,6 +57,9 @@ function buildLaunchArgs({ mergedVersionJson, classpath, nativesDir, instanceDir
     user_type: 'msa',
     version_type: mergedVersionJson.type || 'release',
     quick_play_multiplayer: quickPlayServer || '',
+    quickPlayPath: '',
+    user_properties: '{}',
+    auth_session: session.accessToken,
     resolution_width: String(hasResolution ? resolution.width : 925),
     resolution_height: String(hasResolution ? resolution.height : 530)
   };
