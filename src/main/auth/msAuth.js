@@ -45,7 +45,7 @@ function generatePkcePair() {
   return { verifier, challenge };
 }
 
-function buildAuthorizeUrl(codeChallenge, redirectUri, state) {
+function buildAuthorizeUrl(codeChallenge, redirectUri, state, chooseAccount = false) {
   const params = new URLSearchParams({
     client_id: MS_CLIENT_ID,
     response_type: 'code',
@@ -62,6 +62,7 @@ function buildAuthorizeUrl(codeChallenge, redirectUri, state) {
     // an account picker every single time.
   });
 
+  if (chooseAccount) params.set('prompt', 'select_account');
   return `${AUTHORIZE_URL}?${params.toString()}`;
 }
 
@@ -287,13 +288,13 @@ async function fullChainFromMsAccessToken(msAccessToken) {
 
 // Initial login: opens the system browser, waits for the redirect, exchanges
 // the code for tokens, then runs the normal Xbox/XSTS/Minecraft chain.
-async function startExternalLogin() {
+async function startExternalLogin({chooseAccount=false} = {}) {
   const { verifier, challenge } = generatePkcePair();
   const state = base64url(crypto.randomBytes(16));
   const { port, codePromise } = await startLoopbackServer(state);
   const redirectUri = `http://127.0.0.1:${port}${LOOPBACK_PATH}`;
 
-  const authUrl = buildAuthorizeUrl(challenge, redirectUri, state);
+  const authUrl = buildAuthorizeUrl(challenge, redirectUri, state, chooseAccount);
   try { await shell.openExternal(authUrl); }
   catch (err) { cancelExternalLogin(); throw err; }
 

@@ -67,6 +67,7 @@ module.exports = function registerInstancesIpc(deps) {
     const token = currentToken();
 
     try {
+      if(require('./launchIpc').getRunningIds().includes(id))throw new Error('Close the instance before deleting it.');
       if (token) {
         await backendApi.deleteInstance(token, id);
       } else {

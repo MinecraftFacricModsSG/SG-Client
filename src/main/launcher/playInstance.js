@@ -343,7 +343,8 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
 
     // Siempre se limpia al cerrar — mods/, resourcepacks/, shaderpacks/ y
     // config/ deben quedar vacías otra vez.
-    child.on('exit', async (code) => {
+    child.once('exit', (code) => {
+      child.sgCleanup = (async()=>{
       appLog.info(`Minecraft exited (${instance.displayName}) with code ${code}.`);
       try {
         await wipeCategoryFolders(instance.id);
@@ -351,6 +352,7 @@ async function playInstance({ instance, session, backendToken, onProgress, joinS
       } catch (err) {
         appendLog(`Could not wipe instance files: ${err.message}`, 'warn');
       }
+      })();
     });
 
     report('playing', 'Playing');

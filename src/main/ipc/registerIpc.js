@@ -33,94 +33,55 @@ module.exports = function registerIpc(deps) {
     if (win) win.close();
   });
 
-  // --- Autenticacion ---
-  ipcMain.handle('auth:silent-login', async () => {
-    const session = loadSession();
-    if (!session || !session.msRefreshToken) return { ok: false };
-
-    try {
-      const result = await silentLogin(session.msRefreshToken);
-
-      let backendSession;
-      try {
-        backendSession = await backendApi.createSession(result.mcAccessToken, getHardwareId());
-      } catch (err) {
-        if (err.code === 'BANNED') {
-          clearSession();
-          return { ok: false, banned: true, error: err.message, reason: err.reason };
-        }
-        // El backend no respondió, pero Microsoft sí: se guarda el refresh
-        // token nuevo (Microsoft lo rota) para no perder la sesión.
-        saveSession({ msRefreshToken: result.msRefreshToken, mcAccessToken: result.mcAccessToken, mcExpiresAt: result.mcExpiresAt, profile: result.profile });
-        return { ok: false, offline: err.code === 'NETWORK', error: err.message };
-      }
-
-      saveSession({
-        msRefreshToken: result.msRefreshToken,
-        mcAccessToken: result.mcAccessToken,
-        mcExpiresAt: result.mcExpiresAt,
-        profile: result.profile,
-        bvToken: backendSession.token,
-        permissions: backendSession.permissions
-      });
-
-      return { ok: true, profile: result.profile, permissions: backendSession.permissions };
-    } catch (err) {
-      // Solo se borra la sesión si Microsoft la rechazó de verdad. Un corte de
-      // internet al abrir el launcher ya no te desloguea.
-      if (err.code === 'AUTH_EXPIRED') {
-        clearSession();
-        return { ok: false, error: err.message };
-      }
-      return { ok: false, offline: true, error: 'Could not reach Microsoft / Minecraft servers. Check your connection and retry.' };
+  // Account operations are serialized; tokens never leave the main process.
+  const store=require('../auth/tokenStore');
+  const {ensureFreshSession}=require('../auth/freshSession');
+  let busy=false;
+  function operation(fn){return async (...args)=>{
+    if(busy)return {ok:false,error:'An account operation is already in progress.'};
+    busy=true;try{return await fn(...args);}catch(err){return {ok:false,banned:err.code==='BANNED',reason:err.reason,error:err.message};}finally{busy=false;}
+  };}
+  function publicSession(s){return {ok:true,profile:s.profile,permissions:s.permissions||[]};}
+  ipcMain.handle('auth:list-accounts',()=>({ok:true,activeId:store.activeAccountId(),accounts:store.listSessions().map(s=>({id:store.idOf(s),name:s.profile.name}))}));
+  ipcMain.handle('auth:silent-login',operation(async()=>{
+    const s=store.loadSession();if(!s?.msRefreshToken)return {ok:false};
+    try{return publicSession(await ensureFreshSession(s,{force:true}));}
+    catch(err){return {ok:false,banned:err.code==='BANNED',reason:err.reason,offline:!['AUTH_EXPIRED','BANNED'].includes(err.code),error:err.message};}
+  }));
+  async function signIn(add){
+    const result=await startExternalLogin({chooseAccount:add});
+    const s={msRefreshToken:result.msRefreshToken,mcAccessToken:result.mcAccessToken,mcExpiresAt:result.mcExpiresAt,profile:result.profile};
+    const id=store.idOf(s);if(!id)throw new Error('Invalid Minecraft account ID.');
+    let remote;
+    try{remote=await backendApi.createSession(s.mcAccessToken,getHardwareId());}
+    catch(err){
+      if(err.code==='BANNED')store.clearSession(id);
+      else if(!add && !store.activeAccountId())store.saveSession(s);
+      throw err;
     }
-  });
-
-  ipcMain.handle('auth:start-login', async () => {
-    try {
-      const result = await startExternalLogin();
-
-      let backendSession;
-      try {
-        backendSession = await backendApi.createSession(result.mcAccessToken, getHardwareId());
-      } catch (err) {
-        if (err.code === 'BANNED') {
-          clearSession();
-          return { ok: false, banned: true, error: err.message, reason: err.reason };
-        }
-        // Retain the rotated Microsoft refresh token, but never grant backend access.
-        saveSession({ msRefreshToken: result.msRefreshToken, mcAccessToken: result.mcAccessToken, mcExpiresAt: result.mcExpiresAt, profile: result.profile });
-        return { ok: false, error: err.message };
-      }
-
-      saveSession({
-        msRefreshToken: result.msRefreshToken,
-        mcAccessToken: result.mcAccessToken,
-        mcExpiresAt: result.mcExpiresAt,
-        profile: result.profile,
-        bvToken: backendSession.token,
-        permissions: backendSession.permissions
-      });
-
-      return { ok: true, profile: result.profile, permissions: backendSession.permissions };
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('auth:cancel-login', () => {
-    require('../auth/msAuth').cancelExternalLogin();
-    return { ok: true };
-  });
-
-  ipcMain.handle('auth:logout', async () => {
-    // Avisa al backend (para el log de actividad) mientras el token sigue
-    // disponible; si falla, no importa, igual se cierra sesión localmente.
-    try {
-      const session = loadSession();
-      if (session && session.bvToken) await backendApi.logout(session.bvToken).catch(() => {});
-    } catch (err) { /* nada */ }
-    clearSession();
-    return { ok: true };
-  });
+    const next={...s,bvToken:remote.token,permissions:remote.permissions};
+    store.saveSession(next);return publicSession(next);
+  }
+  ipcMain.handle('auth:start-login',operation(()=>signIn(false)));
+  ipcMain.handle('auth:add-account',operation(()=>signIn(true)));
+  ipcMain.handle('auth:switch-account',operation(async(_e,id)=>{
+    if(typeof id!=='string')throw new Error('Account not found.');
+    const s=store.loadSession(id);if(!s || store.idOf(s)!==id)throw new Error('Account not found.');
+    const next=await ensureFreshSession(s,{force:true});
+    store.activateSession(id);return publicSession(next);
+  }));
+  ipcMain.handle('auth:cancel-login',()=>{require('../auth/msAuth').cancelExternalLogin();return {ok:true};});
+  async function remove(id){
+    const s=store.loadSession(id);if(!s)return {ok:true};
+    const accountId=store.idOf(s);
+    if(require('./launchIpc').isAccountInUse(accountId))throw new Error('Close games using this account before removing it.');
+    if(s.bvToken)await backendApi.logout(s.bvToken).catch(()=>{});
+    store.clearSession(accountId,s);return {ok:true};
+  }
+  ipcMain.handle('auth:remove-account',operation(async(_e,id)=>{
+    if(typeof id!=='string'||!id)throw new Error('Account not found.');
+    if(!store.loadSession(id))throw new Error('Account not found.');
+    return remove(id);
+  }));
+  ipcMain.handle('auth:logout',operation(async()=>remove(store.activeAccountId())));
 };

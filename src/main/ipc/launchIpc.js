@@ -19,6 +19,8 @@ const { buildReport } = require('../utils/reportBuilder');
 const HEARTBEAT_MS = 5 * 60 * 1000;
 
 const launchingInstances = new Set();
+const launchAccounts = new Map();
+let preparation = Promise.resolve();
 const runningInstances = new Map(); // instanceId -> { child, startedAt }
 const crashLogPaths = new Map(); // instanceId -> path to its last known crash report
 
@@ -93,7 +95,7 @@ module.exports = function registerLaunchIpc(deps) {
 
   ipcMain.handle('instances:running', () => ({
     ok: true,
-    running: [...runningInstances.entries()].map(([id, r]) => ({ id, startedAt: r.startedAt })),
+    running: [...runningInstances.entries()].map(([id, r]) => ({ id, startedAt: r.startedAt, name:r.name, username:r.username, accountId:r.accountId, icon:r.icon })),
     launching: [...launchingInstances]
   }));
 
@@ -178,6 +180,11 @@ module.exports = function registerLaunchIpc(deps) {
     }
 
     launchingInstances.add(instanceId);
+    const store=require('../auth/tokenStore');
+    const selected=opts?.accountId ? store.loadSession(opts.accountId) : loadSession();
+    if(opts?.accountId && (!selected || store.idOf(selected)!==opts.accountId)){launchingInstances.delete(instanceId);return {ok:false,error:'Account not found.'};}
+    const accountId=store.idOf(selected);
+    launchAccounts.set(instanceId,accountId);
 
     const sendProgress = (data) => {
       const win = getWindow();
@@ -185,7 +192,7 @@ module.exports = function registerLaunchIpc(deps) {
     };
 
     try {
-      let session = loadSession();
+      let session = selected;
       session = await ensureFreshSession(session);
       const token = session ? session.bvToken : null;
 
@@ -208,15 +215,18 @@ module.exports = function registerLaunchIpc(deps) {
 
       const launchedAt = Date.now();
 
-      const child = await playInstance({
+      // Shared Java/libraries/assets are prepared one launch at a time; games run independently.
+      const work = preparation.then(()=>playInstance({
         instance,
         session: gameSession,
         backendToken: token,
         onProgress: sendProgress,
         joinServer
-      });
+      }));
+      preparation=work.catch(()=>{});
+      const child=await work;
 
-      const running = { child, startedAt: Date.now(), stoppedByUser: false, heartbeat: null };
+      const running = { child, startedAt: Date.now(), stoppedByUser: false, heartbeat: null, accountId, username:gameSession.username, name:instance.displayName, icon:instance.icon||instance.thumbnail, token };
       runningInstances.set(instanceId, running);
       appLog.info(`Minecraft started: "${instance.displayName}" (${instance.mcVersion}${instance.loaderVersion || instance.fabricVersion ? ` + ${instance.loader || 'fabric'} ${instance.loaderVersion || instance.fabricVersion}` : ''}).`);
       applyOnLaunchBehavior();
@@ -227,8 +237,8 @@ module.exports = function registerLaunchIpc(deps) {
         // Heartbeat: el backend sabe que seguimos jugando (analíticas y
         // "jugando ahora" correctos aunque el launcher se cierre de golpe).
         running.heartbeat = setInterval(() => {
-          const t = currentBackendToken();
-          if (t) backendApi.reportPresence(t, instanceId, 'heartbeat').catch(() => {});
+          const own=store.loadSession(accountId);
+          if(own?.bvToken) backendApi.reportPresence(own.bvToken, instanceId, 'heartbeat').catch(()=>{});
         }, HEARTBEAT_MS);
         running.heartbeat.unref();
       }
@@ -239,8 +249,9 @@ module.exports = function registerLaunchIpc(deps) {
         discordPresence.setActivity({ details, state: state || undefined, startedAt: Date.now() });
       }
 
-      child.on('exit', (code) => {
+      child.once('exit', async (code) => {
         clearInterval(running.heartbeat);
+        await child.sgCleanup?.catch(()=>{});
         runningInstances.delete(instanceId);
         playtime.recordSession(instanceId, running.startedAt);
 
@@ -253,7 +264,7 @@ module.exports = function registerLaunchIpc(deps) {
           sendProgress({ phase: 'crashed', message: reason });
 
           // Reporte automático al staff (se puede apagar en Ajustes).
-          const reportToken = currentBackendToken();
+          const reportToken = store.loadSession(accountId)?.bvToken || token;
           if (reportToken && getSettings().autoReportCrashes) {
             buildReport({ type: 'crash', instance, crashReportPath, reason })
               .then((report) => backendApi.sendReport(reportToken, report))
@@ -264,7 +275,7 @@ module.exports = function registerLaunchIpc(deps) {
           sendProgress({ phase: 'exited', message: running.stoppedByUser ? 'Minecraft was stopped.' : 'Minecraft closed.' });
         }
 
-        if (token) backendApi.reportPresence(token, instanceId, 'stop').catch(() => {});
+        if (token) backendApi.reportPresence(store.loadSession(accountId)?.bvToken || token, instanceId, 'stop').catch(() => {});
         if (runningInstances.size === 0) discordPresence.clearActivity();
         restoreAfterGame();
       });
@@ -276,16 +287,18 @@ module.exports = function registerLaunchIpc(deps) {
       return { ok: false, error: err.message };
     } finally {
       launchingInstances.delete(instanceId);
+      launchAccounts.delete(instanceId);
     }
   });
 
   // Si se cierra el launcher con el juego abierto, avisamos al backend.
   app.on('before-quit', () => {
-    const token = currentBackendToken();
-    if (!token) return;
-    runningInstances.forEach((_r, id) => backendApi.reportPresence(token, id, 'stop').catch(() => {}));
+    runningInstances.forEach((r,id)=>{const token=require('../auth/tokenStore').loadSession(r.accountId)?.bvToken||r.token;if(token)backendApi.reportPresence(token,id,'stop').catch(()=>{});});
   });
 };
 
 // Para otras partes (almacenamiento, mover datos): qué instancias están abiertas.
 module.exports.getRunningIds = () => [...runningInstances.keys(), ...launchingInstances];
+
+module.exports.isAccountInUse=id=>[...launchAccounts.values()].includes(id)||[...runningInstances.values()].some(r=>r.accountId===id);
+module.exports.stopAccount=id=>{for(const r of runningInstances.values())if(r.accountId===id){r.stoppedByUser=true;try{r.child.kill();}catch{}}};

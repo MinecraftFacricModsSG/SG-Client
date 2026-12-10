@@ -1,66 +1,28 @@
-// Mantiene la sesión de Microsoft/Minecraft siempre vigente. Antes vivía
-// dentro de launchIpc.js; se sacó acá para que lo usen también las
-// funciones de cuenta (skins, capas), que hablan con la API de Minecraft y
-// fallaban con 401 si el token ya había vencido.
-
-const { loadSession, saveSession } = require('./tokenStore');
-const { silentLogin } = require('./msAuth');
-const backendApi = require('../services/backendApi');
-const { getHardwareId } = require('../utils/hardwareId');
-
-// Se refresca solo si falta menos de esto para que expire — así nunca se
-// usa un token vencido (o a punto de vencer a mitad de operación), sin
-// andar refrescando de más en cada clic si el token sigue fresco.
-const TOKEN_REFRESH_MARGIN_MS = 10 * 60 * 1000; // 10 minutos
-
-// Si dos operaciones caen casi al mismo tiempo con el token vencido, las dos
-// esperan el MISMO refresh en vez de dispararle dos veces a Microsoft (eso sí
-// puede gatillar rate limiting de su lado).
-let refreshInFlight = null;
-
-async function ensureFreshSession(session) {
-  if (!session || !session.msRefreshToken) return session;
-
-  const expiresAt = session.mcExpiresAt || 0;
-  const stillFresh = expiresAt - Date.now() > TOKEN_REFRESH_MARGIN_MS;
-  if (stillFresh && session.bvToken) return session;
-
-  if (!refreshInFlight) {
-    refreshInFlight = (async () => {
-      const result = await silentLogin(session.msRefreshToken);
-      let backendSession;
-      try {
-        backendSession = await backendApi.createSession(result.mcAccessToken, getHardwareId());
-      } catch (err) {
-        if (err.code === 'BANNED') require('./tokenStore').clearSession();
-        else saveSession({ msRefreshToken: result.msRefreshToken, mcAccessToken: result.mcAccessToken, mcExpiresAt: result.mcExpiresAt, profile: result.profile });
-        throw err;
-      }
-      // (antes el refresh no mandaba el hwid: el backend no podía chequear el
-      // ban por PC en sesiones largas)
-
-      const updatedSession = {
-        msRefreshToken: result.msRefreshToken,
-        mcAccessToken: result.mcAccessToken,
-        mcExpiresAt: result.mcExpiresAt,
-        profile: result.profile,
-        bvToken: backendSession.token,
-        permissions: backendSession.permissions
-      };
-
-      saveSession(updatedSession);
-      return updatedSession;
-    })().finally(() => {
-      refreshInFlight = null;
-    });
-  }
-
-  return refreshInFlight;
+const store=require('./tokenStore');
+const {silentLogin}=require('./msAuth');
+const backend=require('../services/backendApi');
+const {getHardwareId}=require('../utils/hardwareId');
+const inflight=new Map();
+async function ensureFreshSession(session,{force=false}={}){
+ if(!session||!session.msRefreshToken)return session;
+ const id=store.idOf(session);
+ if(!id)throw new Error('Invalid Minecraft account ID.');
+ const latest=store.loadSession(id);if(!latest)throw new Error('Account not found.');
+ if(!force && latest.bvToken && latest.mcExpiresAt-Date.now()>600000)return latest;
+ if(inflight.has(id))return inflight.get(id);
+ const work=(async()=>{
+   let result;
+   try{result=await silentLogin(latest.msRefreshToken);}
+   catch(err){if(err.code==='AUTH_EXPIRED')store.clearSession(id,latest);throw err;}
+   if(store.idOf(result)!==id)throw new Error('Microsoft returned a different account.');
+   const updated={msRefreshToken:result.msRefreshToken,mcAccessToken:result.mcAccessToken,mcExpiresAt:result.mcExpiresAt,profile:result.profile};
+   let remote;
+   try{remote=await backend.createSession(updated.mcAccessToken,getHardwareId());}
+   catch(err){if(err.code==='BANNED')store.clearSession(id,latest);else store.saveSession(updated,{activate:false,expected:latest});throw err;}
+   const next={...updated,bvToken:remote.token,permissions:remote.permissions};
+   store.saveSession(next,{activate:false,expected:latest});return next;
+ })().finally(()=>inflight.delete(id));
+ inflight.set(id,work);return work;
 }
-
-// Atajo: carga la sesión guardada y la devuelve ya refrescada.
-async function getFreshSession() {
-  return ensureFreshSession(loadSession());
-}
-
-module.exports = { ensureFreshSession, getFreshSession };
+async function getFreshSession(){return ensureFreshSession(store.loadSession());}
+module.exports={ensureFreshSession,getFreshSession};
