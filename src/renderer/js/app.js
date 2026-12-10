@@ -125,6 +125,7 @@ function renderUserChrome(profile) {
   $('#sidebar-avatar').dataset.faceFb = '';
   $('#ws-profile-name').textContent = profile.name;
   $('#ws-play-account').textContent = profile.name;
+  const sel=$('#ws-launch-account');if(sel){sel.replaceChildren(new Option(profile.name,profile.id.toLowerCase()));}
 }
 
 function showBannedView(result) {
@@ -451,7 +452,7 @@ function initPlayView() {
     showPreparingState();
     showProgressCard(instance);
 
-    const result = await window.sg.instances.play(instance.id, { join: window.SGF ? window.SGF.joinServerFor(instance) : true, accountId: state.profile?.id?.toLowerCase() });
+    const result = await window.sg.instances.play(instance.id, { join: window.SGF ? window.SGF.joinServerFor(instance) : true, accountId: $('#ws-launch-account').value || state.profile?.id?.toLowerCase() });
 
     if (!result.ok) {
       if(state.playingInstance?.id===instance.id){updateProgressCard({ phase: 'error', message: result.error });showIdlePlayState();}

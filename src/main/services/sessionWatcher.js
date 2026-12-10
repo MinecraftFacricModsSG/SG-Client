@@ -18,7 +18,7 @@ function startSessionWatcher(getWindow){
      const win=getWindow();if(active&&win&&!win.isDestroyed())win.webContents.send('auth:banned',{reason:err.reason||null});
     }
    }
-  }finally{checking=false;}
+  }catch(err){require('../appLogger').warn('Session verification: '+err.message);}finally{checking=false;}
  },60000);
 }
 function stopSessionWatcher(){if(timer)clearInterval(timer);timer=null;}

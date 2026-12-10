@@ -34,3 +34,5 @@
 .instance-card.running{outline:1px solid #55d7a4;outline-offset:-1px}.instance-card:hover{border-color:var(--amethyst)}
 .ws-modal button:focus-visible,.ws-running button:focus-visible{outline:2px solid var(--amethyst-hi);outline-offset:2px}
 @media(max-height:650px){.ws-profile .ws-avatar-frame{width:48px;height:48px}.ws-side-link{display:none}}
+
+#confirm-modal{z-index:120}.ws-play-account select{color:var(--text);background:#20162d;border:1px solid #49316b;border-radius:6px;padding:5px 8px;font:inherit;max-width:210px}.ws-running-row .btn{padding:5px 8px}.ws-modal .ws-link{font-weight:600}

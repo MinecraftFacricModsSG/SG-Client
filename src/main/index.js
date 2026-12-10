@@ -216,6 +216,9 @@ function createWindow() {
   mainWindow.on('maximize', () => mainWindow.webContents.send('window:state', 'maximized'));
   mainWindow.on('unmaximize', () => mainWindow.webContents.send('window:state', 'normal'));
 
+  mainWindow.on('close', (event) => {
+    if(registerLaunchIpc.getRunningIds().length){event.preventDefault();mainWindow.hide();log('Launcher hidden while Minecraft is running. Open SG-Client again to manage games.');}
+  });
   mainWindow.on('closed', () => {
     log('Main window closed.');
     mainWindow = null;

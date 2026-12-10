@@ -5,7 +5,7 @@ const log=require('../appLogger');
 let cache;
 function file(){return path.join(app.getPath('userData'),'session.dat');}
 function encrypted(){try{return safeStorage.isEncryptionAvailable() && !(process.platform==='linux' && safeStorage.getSelectedStorageBackend?.()==='basic_text');}catch{return false;}}
-function idOf(s){const id=s?.profile?.id;return typeof id==='string' && /^[a-f0-9-]{32,36}$/i.test(id)?id.toLowerCase():null;}
+function idOf(s){const id=s?.profile?.id;return typeof id==='string' && /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(id)?id.toLowerCase():null;}
 function read(){
  if(cache)return cache;
  let raw=null;

@@ -194,7 +194,7 @@ module.exports = function registerLaunchIpc(deps) {
     try {
       let session = selected;
       session = await ensureFreshSession(session);
-      const token = session ? session.bvToken : null;
+      let token = session ? session.bvToken : null;
 
       // En la app instalada SIEMPRE hace falta una cuenta real de Microsoft
       // (antes había un "Test_Player" offline). Solo en desarrollo se permite.
@@ -207,9 +207,10 @@ module.exports = function registerLaunchIpc(deps) {
         : localStore.getInstance(instanceId);
 
       if (!instance) throw new Error('Instance not found.');
+      if (token && instance.canPlay === false) throw new Error('This account does not have permission to play this instance.');
       if (!instance.mcVersion) throw new Error('This instance does not have a Minecraft version configured.');
 
-      const gameSession = session && session.mcAccessToken
+      let gameSession = session && session.mcAccessToken
         ? { username: session.profile.name, uuid: session.profile.id, accessToken: session.mcAccessToken }
         : { username: 'Dev_Player', uuid: '00000000-0000-0000-0000-000000000000', accessToken: '' };
 
@@ -217,8 +218,17 @@ module.exports = function registerLaunchIpc(deps) {
 
       // Shared Java/libraries/assets are prepared one launch at a time; games run independently.
       sendProgress({phase:'checking',message:'Preparing shared game files…'});
-      const work = preparation.then(()=>{
-        if(accountId && !store.loadSession(accountId)?.bvToken)throw new Error('Account session ended before launch.');
+      const work = preparation.then(async()=>{
+        if(accountId){
+          const own=store.loadSession(accountId);
+          if(!own)throw new Error('Account session ended before launch.');
+          const current=await ensureFreshSession(own);
+          if(!current?.bvToken)throw new Error('Account session ended before launch.');
+          token=current.bvToken;
+          gameSession={username:current.profile.name,uuid:current.profile.id,accessToken:current.mcAccessToken};
+          const permitted=await backendApi.getInstance(token,instanceId);
+          if(!permitted||permitted.canPlay===false)throw new Error('This account does not have permission to play this instance.');
+        }
         return playInstance({
         instance,
         session: gameSession,
@@ -246,10 +256,12 @@ module.exports = function registerLaunchIpc(deps) {
         running.heartbeat.unref();
       }
 
-      if (instance.discordEnabled !== false) {
+      running.discordEnabled=instance.discordEnabled!==false;
+      if (running.discordEnabled) {
         const details = (instance.discordDetails || 'Playing {instance}').replace(/\{instance\}/g, instance.displayName);
         const state = (instance.discordState || '').replace(/\{instance\}/g, instance.displayName);
-        discordPresence.setActivity({ details, state: state || undefined, startedAt: Date.now() });
+        running.activity={details,state:state||undefined,startedAt:running.startedAt};
+        discordPresence.setActivity(running.activity);
       }
 
       child.once('exit', async (code) => {
@@ -280,10 +292,11 @@ module.exports = function registerLaunchIpc(deps) {
 
         if (token) backendApi.reportPresence((accountId ? store.loadSession(accountId)?.bvToken : null) || token, instanceId, 'stop').catch(() => {});
         if (runningInstances.size === 0) discordPresence.clearActivity();
-        else {const last=[...runningInstances.values()].at(-1);discordPresence.setActivity({details:'Playing '+last.name,startedAt:last.startedAt});}
+        else {const last=[...runningInstances.values()].reverse().find(r=>r.discordEnabled);if(last)discordPresence.setActivity(last.activity);else discordPresence.clearActivity();}
         restoreAfterGame();
       });
 
+      if(accountId&&!store.loadSession(accountId)){running.stoppedByUser=true;child.kill();}
       return { ok: true };
     } catch (err) {
       appLog.error(`Play failed for instance ${instanceId}: ${err.message}`);

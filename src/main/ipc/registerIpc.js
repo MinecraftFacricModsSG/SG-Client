@@ -76,8 +76,9 @@ module.exports = function registerIpc(deps) {
     const s=store.loadSession(id);if(!s)return {ok:true};
     const accountId=store.idOf(s);
     if(require('./launchIpc').isAccountInUse(accountId))throw new Error('Close games using this account before removing it.');
-    if(s.bvToken)await backendApi.logout(s.bvToken).catch(()=>{});
-    store.clearSession(accountId,s);return {ok:true};
+    // Revoke the local reference first so an in-flight refresh cannot resurrect it.
+    store.clearSession(accountId,s);
+    if(s.bvToken)await backendApi.logout(s.bvToken).catch(()=>{});return {ok:true};
   }
   ipcMain.handle('auth:remove-account',operation(async(_e,id)=>{
     if(typeof id!=='string'||!id)throw new Error('Account not found.');
