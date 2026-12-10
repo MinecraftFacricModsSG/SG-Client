@@ -20,6 +20,7 @@ Status: development preview, not a production launcher. The existing Electron re
 ## Preview
 Install Rust stable MSVC and Visual Studio C++ build tools on Windows, plus WebView2 if absent. From repository root:
 ```powershell
+npx --yes --package @tauri-apps/cli@2 tauri icon assets/icon.png
 cargo test --manifest-path src-tauri/Cargo.toml
 npx --yes --package @tauri-apps/cli@2 tauri dev
 npx --yes --package @tauri-apps/cli@2 tauri build --no-bundle

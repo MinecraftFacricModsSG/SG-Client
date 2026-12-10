@@ -6,3 +6,7 @@ dist/
 .env
 *.tmp
 Thumbs.db
+
+/src-tauri/target/
+/src-tauri/gen/
+/src-tauri/icons/

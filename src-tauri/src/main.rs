@@ -15,7 +15,7 @@ struct Health { ok: bool, service: String }
 #[tauri::command]
 async fn api_health() -> Probe {
     let start = Instant::now();
-    let result = async {
+    let result: Result<(bool, u16, &'static str), &'static str> = async {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(12))
             .redirect(reqwest::redirect::Policy::none())
