@@ -1,0 +1,100 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::{Deserialize, Serialize};
+use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
+
+const API: &str = "https://api-sgclient.carlitossg.com";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Probe { ok: bool, status: Option<u16>, ms: u64, detail: String }
+
+#[derive(Deserialize)]
+struct Health { ok: bool, service: String }
+
+#[tauri::command]
+async fn api_health() -> Probe {
+    let start = Instant::now();
+    let result = async {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(12))
+            .redirect(reqwest::redirect::Policy::none())
+            .https_only(true)
+            .user_agent("SG-Client-Native-Preview/2.0.0-alpha.1")
+            .build().map_err(|_| "No se pudo inicializar HTTPS")?;
+        let response = client.get(format!("{API}/api/health")).send().await
+            .map_err(|_| "No se pudo conectar a la API")?;
+        let status = response.status().as_u16();
+        if status != 200 { return Ok((false, status, "Respuesta HTTP inesperada")); }
+        // The expected health payload is tiny; bound the bytes even for chunked bodies.
+        let mut response = response;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| "Respuesta incompleta")? {
+            if bytes.len() + chunk.len() > 4096 { return Ok((false,status,"Respuesta demasiado grande")); }
+            bytes.extend_from_slice(&chunk);
+        }
+        let valid = serde_json::from_slice::<Health>(&bytes).map(|h|h.ok && h.service=="sg-client-backend").unwrap_or(false);
+        Ok((valid,status,if valid {"API verificada"} else {"Respuesta no válida de SG-Client"}))
+    }.await;
+    let ms = start.elapsed().as_millis() as u64;
+    match result {
+        Ok((ok,status,detail)) => Probe {ok,status:Some(status),ms,detail:detail.into()},
+        Err(detail) => Probe {ok:false,status:None,ms,detail:detail.into()},
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Legacy { found: bool, settings_present: bool, accounts_present: bool, instances: usize, custom_location: bool }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Location { data_dir: PathBuf }
+
+fn inspect_legacy(root: &Path) -> Legacy {
+    // Read-only discovery: do not decrypt sessions or modify Electron data.
+    let custom = std::fs::read(root.join("location.json")).ok()
+        .filter(|bytes| bytes.len() < 16_384)
+        .and_then(|bytes|serde_json::from_slice::<Location>(&bytes).ok())
+        .map(|v|v.data_dir).filter(|p|p.is_absolute() && p.is_dir());
+    let data = custom.as_deref().unwrap_or(root);
+    let instances = std::fs::read_dir(data.join("instances")).ok().map(|entries|
+        entries.filter_map(Result::ok).filter(|e|e.file_type().map(|t|t.is_dir()).unwrap_or(false)).count()
+    ).unwrap_or(0);
+    Legacy {found:root.is_dir(),settings_present:root.join("settings.json").is_file(),
+        accounts_present:root.join("session.dat").is_file(),instances,custom_location:custom.is_some()}
+}
+
+#[tauri::command]
+fn legacy_status() -> Legacy {
+    match dirs::config_dir() {
+        Some(p) => inspect_legacy(&p.join("SG-Client")),
+        None => Legacy {found:false,settings_present:false,accounts_present:false,instances:0,custom_location:false}
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![api_health, legacy_status])
+        .run(tauri::generate_context!())
+        .expect("SG-Client Native Preview failed to start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn health_requires_expected_service() {
+        let valid = serde_json::from_str::<Health>(r#"{"ok":true,"service":"sg-client-backend"}"#).unwrap();
+        assert!(valid.ok && valid.service == "sg-client-backend");
+        assert!(serde_json::from_str::<Health>("null").is_err());
+    }
+    #[test]
+    fn discovery_missing_is_non_destructive() {
+        let p = std::env::temp_dir().join(format!("sg-preview-missing-{}",std::process::id()));
+        assert!(!p.exists());
+        let result = inspect_legacy(&p);
+        assert!(!result.found);
+        assert!(!p.exists());
+    }
+}

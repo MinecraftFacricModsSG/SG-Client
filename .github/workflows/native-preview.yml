@@ -1,0 +1,23 @@
+name: Rust native preview (no release)
+on:
+  push:
+    branches: [dev/rust-tauri]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: npx --yes --package @tauri-apps/cli@2 tauri build --no-bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sg-client-native-preview-windows
+          path: src-tauri/target/release/sg-client-native-preview.exe
+          if-no-files-found: error
