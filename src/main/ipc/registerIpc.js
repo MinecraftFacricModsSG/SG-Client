@@ -72,6 +72,7 @@ module.exports = function registerIpc(deps) {
   }));
   ipcMain.handle('auth:cancel-login',()=>{require('../auth/msAuth').cancelExternalLogin();return {ok:true};});
   async function remove(id){
+    if(!id)return {ok:true};
     const s=store.loadSession(id);if(!s)return {ok:true};
     const accountId=store.idOf(s);
     if(require('./launchIpc').isAccountInUse(accountId))throw new Error('Close games using this account before removing it.');

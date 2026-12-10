@@ -121,7 +121,10 @@ function initTitlebar() {
 function renderUserChrome(profile) {
   $('#user-name').textContent = profile.name;
   $('#sidebar-avatar').src = `https://mc-heads.net/body/${encodeURIComponent(profile.name)}/64`;
-  $('#sidebar-avatar').onerror = () => { $('#sidebar-avatar').style.visibility = 'hidden'; };
+  $('#sidebar-avatar').style.visibility = 'visible';
+  $('#sidebar-avatar').dataset.faceFb = '';
+  $('#ws-profile-name').textContent = profile.name;
+  $('#ws-play-account').textContent = profile.name;
 }
 
 function showBannedView(result) {
@@ -166,7 +169,9 @@ function initLogin() {
 }
 
 async function performLogout() {
-  await window.sg.auth.logout();
+  const result=await window.sg.auth.logout();
+  if(!result.ok){showToast(result.error||'Could not sign out.','error');return;}
+  state.permissions=[];state.instances=[];state.librariesCache.clear();
   state.profile = null;
   state.playingInstance = null;
   showView('login');
@@ -446,11 +451,10 @@ function initPlayView() {
     showPreparingState();
     showProgressCard(instance);
 
-    const result = await window.sg.instances.play(instance.id, { join: window.SGF ? window.SGF.joinServerFor(instance) : true });
+    const result = await window.sg.instances.play(instance.id, { join: window.SGF ? window.SGF.joinServerFor(instance) : true, accountId: state.profile?.id?.toLowerCase() });
 
     if (!result.ok) {
-      updateProgressCard({ phase: 'error', message: result.error });
-      showIdlePlayState();
+      if(state.playingInstance?.id===instance.id){updateProgressCard({ phase: 'error', message: result.error });showIdlePlayState();}
     }
   });
 
@@ -470,6 +474,7 @@ function initPlayView() {
     }
     if (data.phase === 'playing' || data.phase === 'exited' || data.phase === 'crashed' || data.phase === 'error') {
       renderSidebarInstances();
+      if ($('#view-home').classList.contains('active')) renderInstanceGrids();
     }
 
     // El toast de crash es global -- aparece sin importar qué vista tengas
@@ -2008,7 +2013,7 @@ function initSettingsView() {
     showToast(result.ok ? 'Download cache cleared' : (result.error || 'Could not clear the cache'), result.ok ? 'success' : 'error');
   });
 
-  $('#sidebar-avatar').addEventListener('click', openSettings);
+  // Profile now opens the account manager; settings keeps its own button.
   if ($('#nav-settings')) $('#nav-settings').addEventListener('click', openSettings);
 
   $('#settings-max-memory-range').addEventListener('input', () => syncMemoryUi(true));
@@ -2130,7 +2135,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initUpdater();
   window.sg.settings.get().then((r) => r && r.ok && applyReduceMotion(r.settings.reduceMotion)).catch(() => {});
   window.sg.instances.running().then((r) => {
-    if (r && r.ok) r.running.forEach((x) => state.runningIds.add(x.id));
+    if (r && r.ok) r.running.forEach((x) => {state.runningIds.add(x.id);state.instanceProgress.set(x.id,{phase:'playing',startedAt:x.startedAt});});
   }).catch(() => {});
   checkSession();
 });

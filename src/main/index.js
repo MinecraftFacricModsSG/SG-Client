@@ -248,6 +248,7 @@ registerSettingsIpc({ ipcMain: secureIpc, dialog, shell, getWindow });
 registerAccountIpc({ ipcMain: secureIpc, dialog, getWindow });
 registerUpdaterIpc({ ipcMain: secureIpc });
 registerFeaturesIpc({ ipcMain: secureIpc, dialog, getWindow, getRunningIds: registerLaunchIpc.getRunningIds });
+require('./ipc/supportIpc')({ipcMain:secureIpc,dialog,getWindow});
 secureIpc.handle('app:open-logs', () => shell.openPath(getLogsDir()));
 
 // Una sola instancia del launcher: la segunda le pasa el foco a la primera

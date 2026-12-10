@@ -5,6 +5,7 @@
   <title>SG-Client</title>
   <link rel="stylesheet" href="css/theme.css" />
   <link rel="stylesheet" href="css/sg.css" />
+  <link rel="stylesheet" href="css/workspace.css" />
 </head>
 <body>
 
@@ -13,6 +14,7 @@
       <span class="titlebar-logo"><span class="sg-mark" aria-hidden="true">SG</span><span class="titlebar-logo-word">SG-Client</span></span>
       <span class="titlebar-version" id="titlebar-version"></span>
     </div>
+    <div class="workspace-title-actions"><button id="ws-running-toggle" class="ws-title-btn hidden" type="button" aria-expanded="false">Running <span id="ws-running-count">0</span></button></div>
     <div class="titlebar-controls">
       <button id="btn-minimize" class="titlebar-btn" title="Minimize">&#8211;</button>
       <button id="btn-maximize" class="titlebar-btn" title="Maximize">&#9723;</button>
@@ -45,6 +47,8 @@
           <button id="btn-login-cancel" class="btn btn-ghost btn-small hidden" type="button">Cancel sign-in</button>
           <button id="btn-login-retry" class="btn btn-ghost btn-small hidden" type="button">Retry saved session</button>
           <p id="login-error" class="error-text" role="alert"></p>
+          <div class="ws-login-links"><button class="ws-link" data-ws-open="accounts">Accounts</button><button class="ws-link" data-ws-open="support">Help &amp; feedback</button></div>
+          <div class="ws-login-links"><button class="ws-link" data-ws-open="terms">Terms of service</button><button class="ws-link" data-ws-open="privacy">Privacy policy</button></div>
           <p class="login-footnote muted small">The sign-in page opens in your browser. SG-Client never sees your password.</p>
         </div>
       </div>
@@ -56,6 +60,7 @@
         <h1 class="unauthorized-title">Unauthorized</h1>
         <p class="muted unauthorized-text">Membership to instances is restricted at this moment. If you are anticipating participation in an event, kindly provide your Minecraft username to the event organizer via the appropriate Discord channel.</p>
         <p class="muted">You are currently logged in as <strong id="unauthorized-username"></strong></p>
+        <button class="btn btn-ghost" data-ws-open="accounts">Switch account</button>
         <button id="btn-unauthorized-logout" class="btn btn-danger-solid">Log Out</button>
       </div>
     </section>
@@ -66,6 +71,7 @@
         <h1 class="banned-title">Account Banned</h1>
         <p class="muted banned-text">This account has been banned from SG-Client and cannot sign in.</p>
         <p class="muted banned-reason hidden" id="banned-reason"></p>
+        <button class="btn btn-ghost" data-ws-open="accounts">Switch account</button>
         <button id="btn-banned-logout" class="btn btn-danger-solid">Log Out</button>
       </div>
     </section>
@@ -83,7 +89,9 @@
       <div class="sidebar-icon" id="nav-settings" title="Settings">
         <svg viewBox="0 0 24 24" width="21" height="21"><path fill="currentColor" d="M19.4 13a7.7 7.7 0 000-2l2.1-1.6-2-3.4-2.5 1a7.4 7.4 0 00-1.7-1L15 3.3h-4l-.4 2.7a7.4 7.4 0 00-1.7 1l-2.5-1-2 3.4L6.6 11a7.7 7.7 0 000 2l-2.1 1.6 2 3.4 2.5-1c.5.4 1.1.8 1.7 1l.4 2.7h4l.4-2.7c.6-.2 1.2-.6 1.7-1l2.5 1 2-3.4L19.4 13zM13 15.5a3.5 3.5 0 110-7 3.5 3.5 0 010 7z" transform="translate(-1 0)"/></svg>
       </div>
-      <img id="sidebar-avatar" class="sidebar-avatar" alt="Your skin" title="Settings" />
+      <button class="ws-profile" id="ws-profile" data-ws-open="accounts" title="Switch account" type="button"><span class="ws-avatar-frame"><img id="sidebar-avatar" class="sidebar-avatar" alt="Your skin" /><i class="ws-status-dot"></i></span><span id="ws-profile-name">—</span></button>
+      <button class="ws-link ws-side-link" data-ws-open="support">Help</button>
+      <button class="ws-link ws-side-link" data-ws-open="about">About</button>
     </aside>
 
     <!-- Main view: instances -->
@@ -93,6 +101,7 @@
           <div>
             <h1>Welcome, <span id="user-name">--</span></h1>
             <p class="muted">Your Minecraft instances</p>
+            <div id="ws-home-status" class="ws-home-status"></div>
           </div>
           <div class="user-chip">
             <button id="btn-report-bug-home" class="btn btn-ghost btn-small" type="button">Report a problem</button>
@@ -128,6 +137,7 @@
           <span class="live-cta" id="live-cta">Watch</span>
         </a>
 
+        <div class="ws-home-links"><button class="ws-link" data-ws-open="terms">Terms of service</button><span>·</span><button class="ws-link" data-ws-open="privacy">Privacy policy</button></div>
         <div class="home-search-row">
           <svg viewBox="0 0 24 24" width="16" height="16" class="home-search-icon"><path fill="currentColor" d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 10-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1114 9.5 4.5 4.5 0 019.5 14z"/></svg>
           <input type="text" id="home-search" placeholder="Search instances…" autocomplete="off" />
@@ -160,6 +170,7 @@
           <h1 id="play-name" class="play-hero-title"></h1>
           <p id="play-description" class="play-hero-desc muted"></p>
 
+          <div class="ws-play-account"><span>Play as</span> <button id="ws-play-account" class="ws-link" data-ws-open="accounts">—</button></div>
           <div class="play-actions">
             <button id="btn-play" class="btn btn-primary btn-play-big" type="button">Play</button>
             <div id="playing-indicator" class="playing-indicator hidden">
@@ -1219,11 +1230,14 @@
     </div>
   </div>
 
+  <section id="ws-running" class="ws-running hidden" aria-label="Running instances"><header><strong>Running instances</strong><button id="ws-running-close" class="ws-link" type="button">Close</button></header><div id="ws-running-list"></div></section>
+  <div id="ws-modal" class="modal-overlay"><section class="modal-box ws-modal" role="dialog" aria-modal="true" aria-labelledby="ws-modal-title"><header><div><span class="ws-kicker">SG-CLIENT</span><h2 id="ws-modal-title"></h2></div><button id="ws-modal-close" class="ws-close" type="button" aria-label="Close">×</button></header><div id="ws-modal-body"></div><p id="ws-modal-error" class="error-text" role="alert"></p></section></div>
   <script src="js/i18n.js"></script>
   <script src="js/app.js"></script>
   <script src="js/mods.js"></script>
   <script src="js/skinViewer.js"></script>
   <script src="js/skins.js"></script>
   <script src="js/features.js"></script>
+  <script src="js/workspace.js"></script>
 </body>
 </html>

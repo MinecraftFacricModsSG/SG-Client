@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld('sg', {
     export: (instanceId) => ipcRenderer.invoke('mrpack:export', instanceId),
     onProgress: (cb) => subscribe('mrpack:progress', cb)
   },
+  support: { test:()=>ipcRenderer.invoke('support:test'), system:()=>ipcRenderer.invoke('support:system'), saveLogs:id=>ipcRenderer.invoke('support:save-logs',id) },
   reports: {
     sendBug: (params) => ipcRenderer.invoke('reports:send-bug', params)
   },
@@ -105,6 +106,10 @@ contextBridge.exposeInMainWorld('sg', {
   auth: {
     silentLogin: () => ipcRenderer.invoke('auth:silent-login'),
     startLogin: () => ipcRenderer.invoke('auth:start-login'),
+    listAccounts: () => ipcRenderer.invoke('auth:list-accounts'),
+    addAccount: () => ipcRenderer.invoke('auth:add-account'),
+    switchAccount: id => ipcRenderer.invoke('auth:switch-account',id),
+    removeAccount: id => ipcRenderer.invoke('auth:remove-account',id),
     cancelLogin: () => ipcRenderer.invoke('auth:cancel-login'),
     logout: () => ipcRenderer.invoke('auth:logout'),
     onBanned: (callback) => subscribe('auth:banned', callback)

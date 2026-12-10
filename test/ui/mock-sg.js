@@ -34,6 +34,7 @@
       checkUpdates: () => ok({ updates: [] }),
       applyUpdate: ok
     },
+    support: {test:()=>ok({results:[{name:'SG-Client API',ok:true,ms:72,status:200}]}),system:()=>ok({text:'SG-Client mock system'}),saveLogs:ok},
     reports: { sendBug: ok },
     screenshots: {
       list: () => ok({ items: Array.from({ length: 6 }, (_, i) => ({ name: `2026-11-0${i + 1}_20.15.0${i}.png`, takenAt: Date.now() - i * 86400000, size: 2400000, thumb: shotSvg(i) })) }),
@@ -55,7 +56,7 @@
     window: { minimize() {}, maximize() {}, close() {}, onStateChange() {} },
     auth: {
       silentLogin: () => Promise.resolve(scenario === 'login' ? { ok: false } : { ok: true, profile: { name: 'Carlitos_sg', id: 'x' }, permissions: ['Admin'] }),
-      startLogin: () => new Promise(() => {}), cancelLogin: ok, logout: ok, onBanned() {}
+      startLogin: () => new Promise(() => {}), cancelLogin: ok, logout: ok, onBanned() {}, listAccounts:()=>ok({activeId:'x',accounts:[{id:'x',name:'Carlitos_sg'}]}), addAccount:()=>ok({profile:{id:'y',name:'OtherPlayer'}}), switchAccount:()=>ok(), removeAccount:ok
     },
     instances: {
       list: () => Promise.resolve(instances), get: (id) => Promise.resolve(instances.find((i) => i.id === id)),

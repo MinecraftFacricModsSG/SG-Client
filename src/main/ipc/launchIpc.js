@@ -162,7 +162,7 @@ module.exports = function registerLaunchIpc(deps) {
       running.child.kill();
       // Si en 5 s no cerró, a la fuerza.
       setTimeout(() => {
-        if (runningInstances.has(instanceId)) {
+        if (runningInstances.get(instanceId)===running) {
           try { running.child.kill('SIGKILL'); } catch (_) { /* ya cerró */ }
         }
       }, 5000).unref();
@@ -216,13 +216,16 @@ module.exports = function registerLaunchIpc(deps) {
       const launchedAt = Date.now();
 
       // Shared Java/libraries/assets are prepared one launch at a time; games run independently.
-      const work = preparation.then(()=>playInstance({
+      sendProgress({phase:'checking',message:'Preparing shared game files…'});
+      const work = preparation.then(()=>{
+        if(accountId && !store.loadSession(accountId)?.bvToken)throw new Error('Account session ended before launch.');
+        return playInstance({
         instance,
         session: gameSession,
         backendToken: token,
         onProgress: sendProgress,
         joinServer
-      }));
+      });});
       preparation=work.catch(()=>{});
       const child=await work;
 
@@ -237,7 +240,7 @@ module.exports = function registerLaunchIpc(deps) {
         // Heartbeat: el backend sabe que seguimos jugando (analíticas y
         // "jugando ahora" correctos aunque el launcher se cierre de golpe).
         running.heartbeat = setInterval(() => {
-          const own=store.loadSession(accountId);
+          const own=accountId ? store.loadSession(accountId) : null;
           if(own?.bvToken) backendApi.reportPresence(own.bvToken, instanceId, 'heartbeat').catch(()=>{});
         }, HEARTBEAT_MS);
         running.heartbeat.unref();
@@ -264,7 +267,7 @@ module.exports = function registerLaunchIpc(deps) {
           sendProgress({ phase: 'crashed', message: reason });
 
           // Reporte automático al staff (se puede apagar en Ajustes).
-          const reportToken = store.loadSession(accountId)?.bvToken || token;
+          const reportToken = (accountId ? store.loadSession(accountId)?.bvToken : null) || token;
           if (reportToken && getSettings().autoReportCrashes) {
             buildReport({ type: 'crash', instance, crashReportPath, reason })
               .then((report) => backendApi.sendReport(reportToken, report))
@@ -275,8 +278,9 @@ module.exports = function registerLaunchIpc(deps) {
           sendProgress({ phase: 'exited', message: running.stoppedByUser ? 'Minecraft was stopped.' : 'Minecraft closed.' });
         }
 
-        if (token) backendApi.reportPresence(store.loadSession(accountId)?.bvToken || token, instanceId, 'stop').catch(() => {});
+        if (token) backendApi.reportPresence((accountId ? store.loadSession(accountId)?.bvToken : null) || token, instanceId, 'stop').catch(() => {});
         if (runningInstances.size === 0) discordPresence.clearActivity();
+        else {const last=[...runningInstances.values()].at(-1);discordPresence.setActivity({details:'Playing '+last.name,startedAt:last.startedAt});}
         restoreAfterGame();
       });
 
@@ -293,7 +297,7 @@ module.exports = function registerLaunchIpc(deps) {
 
   // Si se cierra el launcher con el juego abierto, avisamos al backend.
   app.on('before-quit', () => {
-    runningInstances.forEach((r,id)=>{const token=require('../auth/tokenStore').loadSession(r.accountId)?.bvToken||r.token;if(token)backendApi.reportPresence(token,id,'stop').catch(()=>{});});
+    runningInstances.forEach((r,id)=>{const token=(r.accountId ? require('../auth/tokenStore').loadSession(r.accountId)?.bvToken : null)||r.token;if(token)backendApi.reportPresence(token,id,'stop').catch(()=>{});});
   });
 };
 

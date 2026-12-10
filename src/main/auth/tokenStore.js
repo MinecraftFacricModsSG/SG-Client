@@ -22,7 +22,7 @@ function persist(next){
  try{fs.writeFileSync(tmp,data,{mode:0o600});fs.renameSync(tmp,dest);}finally{try{fs.rmSync(tmp,{force:true});}catch{}}
  cache=next;
 }
-function loadSession(id){const v=read();return v.accounts.find(s=>idOf(s)===(id||v.activeId))||null;}
+function loadSession(id=read().activeId){const v=read();return v.accounts.find(s=>idOf(s)===id)||null;}
 function saveSession(s,{activate=true,expected}={}){
  const id=idOf(s);if(!id)throw new Error('Invalid Minecraft account ID.');
  const v=read(), previous=loadSession(id);
