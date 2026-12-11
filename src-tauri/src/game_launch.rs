@@ -198,6 +198,24 @@ pub fn game_playtime(games:tauri::State<'_,GameState>,id:String)->Result<Value,S
  let since=j.get(&id).filter(|x|x.running).map(|x|x.info.started_at);
  Ok(json!({"totalMs":total_time(&id),"runningSince":since}))
 }
+// Older backends may omit canPlay from the instance detail while including it in
+// the authenticated list. Never interpret a missing permission as authorization.
+fn detail_access(detail:&Value)->Option<bool>{
+ if detail["archived"]==true{return Some(false);}
+ match detail.get("canPlay"){
+  Some(Value::Bool(v))=>Some(*v),
+  None|Some(Value::Null)=>None,
+  _=>Some(false),
+ }
+}
+fn listed_access(rows:&Value,id:&str)->bool{
+ rows.as_array().and_then(|a|a.iter().find(|r|r["id"].as_str()==Some(id))).is_some_and(|r|r["canPlay"]==true&&r["archived"]!=true)
+}
+async fn access_allowed(c:&reqwest::Client,token:&str,id:&str,detail:&Value)->Result<bool,String>{
+ if let Some(v)=detail_access(detail){return Ok(v);}
+ let rows=auth::json_response(auth::backend(c,"/api/instances",Some(token)).timeout(Duration::from_secs(10)),"Permisos de instancia").await?;
+ Ok(listed_access(&rows,id))
+}
 async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,session:Session,stage:Stage,reservation:Reservation){
  let c=auth::http().ok();let started=Instant::now();let mut verify=Instant::now();let mut heartbeat=Instant::now();
  if let Some(c)=&c{server_event(c,&session.backend_token,&id,"start").await;server_event(c,&session.backend_token,&id,"launch-event").await;}
@@ -211,7 +229,7 @@ async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,se
      let status=r.status().as_u16();
      if [401,403].contains(&status){let _=child.kill().await;break "La sesión del juego dejó de ser válida.";}
      if status==200{if let Ok(v)=r.json::<Value>().await{if v["code"]=="BANNED"||v["ok"]==false{let _=child.kill().await;break "La sesión del juego dejó de ser válida.";}}}
-     if let Ok(v)=auth::json_response(auth::backend(c,&format!("/api/instances/{id}"),Some(&session.backend_token)).timeout(Duration::from_secs(5)),"Instancia").await{if v["canPlay"].as_bool()!=Some(true)||v["archived"].as_bool()==Some(true){let _=child.kill().await;break "El acceso a la instancia fue revocado.";}}
+     if let Ok(v)=auth::json_response(auth::backend(c,&format!("/api/instances/{id}"),Some(&session.backend_token)).timeout(Duration::from_secs(5)),"Instancia").await{if matches!(access_allowed(c,&session.backend_token,&id,&v).await,Ok(false)){let _=child.kill().await;break "El acceso a la instancia fue revocado.";}}
     }
    }
    if heartbeat.elapsed()>=Duration::from_secs(300){heartbeat=Instant::now();server_event(c,&session.backend_token,&id,"heartbeat").await;}
@@ -232,7 +250,7 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  let c=auth::http()?;let mut s=auth::fresh_for(state,account,false).await?;
  let get=|token:&str,path:String|auth::backend(&c,&path,Some(token));
  let i=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}")),"Instancia").await?;
- if i["canPlay"].as_bool()!=Some(true)||i["archived"].as_bool()==Some(true){return Err("Esta cuenta no tiene permiso para jugar.".into());}
+ if !access_allowed(&c,&s.backend_token,id,&i).await?{return Err("Esta cuenta no tiene permiso para jugar. Revisa la whitelist de la instancia.".into());}
  let loader=i["loader"].as_str().unwrap_or(if i["fabricVersion"].as_str().is_some_and(|s|!s.is_empty()){"fabric"}else{"vanilla"});
  if !["vanilla","fabric","forge","neoforge"].contains(&loader){return Err("Loader no compatible.".into());}
  let mc=i["mcVersion"].as_str().unwrap_or("");let parts:Vec<_>=mc.split('.').collect();
@@ -243,7 +261,7 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  // Refresh after potentially long downloads. Verify permissions and instance version again.
  s=auth::fresh_for(state,account,false).await?;
  let latest=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}")),"Instancia").await?;
- if latest["canPlay"].as_bool()!=Some(true)||latest["archived"].as_bool()==Some(true)||["mcVersion","loader","loaderVersion","fabricVersion"].iter().any(|k|latest[*k]!=i[*k]){return Err("La instancia cambió durante la preparación.".into());}
+ if !access_allowed(&c,&s.backend_token,id,&latest).await?||["mcVersion","loader","loaderVersion","fabricVersion"].iter().any(|k|latest[*k]!=i[*k]){return Err("La instancia cambió durante la preparación.".into());}
  let manifest=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}/manifest")),"Manifiesto").await?;
  let rows=manifest["files"].as_array().ok_or("Manifiesto inválido.")?;
  let mut key=vec![];
@@ -301,3 +319,6 @@ pub fn game_open_folder(id:String,logs:bool)->Result<(),String>{
 }
 #[cfg(test)]
 mod tests{use super::*;#[test]fn placeholders_fail_closed(){let v=HashMap::from([("name","Alice".into())]);assert_eq!(expand("hello ${name}",&v).unwrap(),"hello Alice");assert!(expand("${unknown}",&v).is_err());}}
+
+#[cfg(test)]
+mod access_tests{use super::*;#[test]fn detail_and_list_access_are_fail_closed(){assert_eq!(detail_access(&json!({})),None);assert_eq!(detail_access(&json!({"canPlay":false})),Some(false));assert_eq!(detail_access(&json!({"canPlay":true,"archived":true})),Some(false));assert_eq!(detail_access(&json!({"canPlay":"true"})),Some(false));assert!(listed_access(&json!([{"id":"test","canPlay":true}]),"test"));assert!(!listed_access(&json!([{"id":"other","canPlay":true}]),"test"));assert!(!listed_access(&json!([{"id":"test","canPlay":false}]),"test"));assert!(!listed_access(&json!([{"id":"test"}]),"test"));assert!(!listed_access(&json!([{"id":"test","canPlay":true,"archived":true}]),"test"));}}

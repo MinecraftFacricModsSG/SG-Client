@@ -1,5 +1,5 @@
 //! Downloads managed files to a separate, encrypted native preview cache.
-use crate::{auth::{self,AuthState},cache_crypto,instances,vault,API};
+use crate::{auth::{self,AuthState},cache_crypto,instances,API};
 use serde::Serialize;
 use serde_json::Value;
 use reqwest::{Client,Url};

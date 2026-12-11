@@ -1,5 +1,5 @@
 //! Isolated, hash-verified game preparation. Never starts a game or installer.
-use crate::{auth::{self,AuthState},instances,vault};
+use crate::{auth::{self,AuthState},instances};
 use reqwest::{Client,Url};
 use serde::Serialize;
 use serde_json::{Value,json};

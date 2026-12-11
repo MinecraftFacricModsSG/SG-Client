@@ -1,4 +1,4 @@
-use crate::{settings,vault};
+use crate::settings;
 use serde_json::{Value,json};
 use std::{path::{Path,PathBuf},time::Duration};
 use tauri::AppHandle;
