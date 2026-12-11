@@ -35,7 +35,16 @@ pub async fn cleanup_electron(app:AppHandle)->Result<bool,String>{
         let current=dunce::canonicalize(current).map_err(|_|{note(&root,"Deferred: current executable unavailable");"Ruta nativa inválida."})?;
         if !current.to_string_lossy().eq_ignore_ascii_case(&expected.to_string_lossy()){defer!("Deferred: executable path mismatch");}
         let auth=app.state::<AuthState>();
-        let Ok(_guard)=auth.operation.try_lock() else{defer!("Deferred: authentication busy");};
+        
+        note(&root,"Waiting for authentication");
+        let _guard = match tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            auth.operation.lock()
+        ).await {
+            Ok(guard) => guard,
+            Err(_) => { defer!("Deferred: authentication timeout"); }
+        };
+        note(&root,"Authentication lock acquired");
         if app.state::<GameState>().has_jobs(){defer!("Deferred: Minecraft active");}
         let v=vault::load().map_err(|e|{note(&root,"Deferred: vault unavailable");e})?;
         let Some(id)=v.active_id.as_ref() else{defer!("Deferred: no active account");};
