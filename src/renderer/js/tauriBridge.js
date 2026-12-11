@@ -9,9 +9,17 @@ const fail=e=>({ok:false,error:String(e?.message||e)});
 const wrap=async(fn,key)=>{try{const v=await fn();return key?{ok:true,[key]:v}:{ok:true,...v};}catch(e){return fail(e);}};
 const read=(op,id,secondary)=>invoke('renderer_read',{op,id:id??null,secondary:secondary??null});
 const status=()=>invoke('account_status');
+const launchedHere=new Set();
 async function account(command,args){try{const s=await invoke(command,args);const profile=s.accounts.find(a=>a.id===s.activeId);return s.signedIn&&profile?{ok:true,profile,permissions:s.permissions}:{ok:false,error:s.prepared?'No hay una sesión activa.':'Importa las cuentas desde Electron antes de usar esta alpha.'};}catch(e){const msg=String(e);return {ok:false,error:msg,banned:msg.includes('bloqueados por SG-Client'),offline:!msg.includes('bloqueados por SG-Client')};}}
 // No Minecraft process events are emitted by this alpha. Cache progress is separate.
-function subscribe(channel,cb){if(channel!=='launch:progress')return()=>{};let off,done=false;window.__TAURI__.event.listen('native-launch-progress',e=>cb(e.payload)).then(fn=>{if(done)fn();else off=fn;}).catch(()=>{});return()=>{done=true;off?.();};}
+function subscribe(channel,cb){
+ if(channel!=='launch:progress')return()=>{};
+ let offs=[],done=false;
+ const listen=(name,fn)=>window.__TAURI__.event.listen(name,e=>fn(e.payload)).then(off=>{if(done)off();else offs.push(off);}).catch(()=>{});
+ listen('native-launch-progress',p=>{cb(p);if(['playing','exited','error'].includes(p.phase))launchedHere.delete(p.instanceId);});
+ for(const [name,stage] of [['native-game-progress','Minecraft'],['native-cache-progress','Archivos cifrados']])listen(name,p=>{if(launchedHere.has(p.id))cb({instanceId:p.id,phase:'downloading',done:p.done,total:p.total,message:(p.stage||stage)+' · '+p.done+'/'+p.total});});
+ return()=>{done=true;offs.forEach(off=>off());offs=[];};
+}
 
 const reads={'permissions:list':['permissions','permissions'],'bans:list':['bans','bans'],'audit:list':['audit','entries'],'launcher:stats':['stats','stats'],'instance-permissions:list':['instance-permissions','permissions'],'whitelist:list':['whitelist','entries'],'libraries:list':['libraries','libraries'],'config-files:list':['config-files','files'],'instances:stats':['instance-stats','stats'],'live:status':['live','live']};
 async function mutate(op,first,second,body,key){const v=await invoke('renderer_mutate',{op,first:first??null,second:second??null,body:body??null});return key?{ok:true,[key]:v}:{ok:true,...v};}
@@ -62,7 +70,8 @@ async function dispatch(channel,...args){
  case 'support:test':return wrap(()=>invoke('renderer_diagnostics'),'results');
  case 'shell:open-external':try{await invoke('renderer_external',{url:args[0]});return {ok:true};}catch(e){if(typeof showToast==='function')showToast(String(e),'error');return fail(e);}
  case 'window:minimize':case 'window:maximize':case 'window:close':return wrap(()=>invoke('renderer_window',{action:channel.split(':')[1]}));
- case 'instances:play':return wrap(()=>invoke('game_play',{id:args[0],accountId:args[1]?.accountId||null}));
+ case 'instances:play':{if(launchedHere.has(args[0]))return fail('Esta instancia ya se está preparando.');launchedHere.add(args[0]);try{return await wrap(()=>invoke('game_play',{id:args[0],accountId:args[1]?.accountId||null}));}finally{launchedHere.delete(args[0]);}}
+ case 'instances:playtime':return wrap(()=>invoke('game_playtime',{id:args[0]}));
  }
  // Unported writes throw rather than allowing legacy handlers to display false success.
  if(/:(delete|bulk-delete|remove|create|update|upload|save|clean|move|repair|clone|apply-update|set-cape|reset-skin|change-skin|wardrobe-delete|wardrobe-save|wardrobe-rename|wardrobe-set-variant)$/.test(channel))throw Error(pending);

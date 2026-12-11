@@ -148,6 +148,23 @@ async fn server_event(c:&reqwest::Client,token:&str,id:&str,action:&str){
  let path=if action=="launch-event"{format!("/api/instances/{id}/launch-event")}else{format!("/api/instances/{id}/presence")};
  let mut r=c.post(format!("{API}{path}")).bearer_auth(token).header("X-SG-Multi-Loader","1").timeout(Duration::from_secs(5));if action!="launch-event"{r=r.json(&json!({"status":action}));}let _=r.send().await;
 }
+static PLAYTIME_LOCK:Mutex<()>=Mutex::new(());
+fn playtime_file(id:&str)->Result<PathBuf,String>{Ok(local_root(id)?.join("sg-playtime.json"))}
+fn total_time(id:&str)->u64{playtime_file(id).ok().and_then(|p|std::fs::read(p).ok()).filter(|v|v.len()<1024).and_then(|v|serde_json::from_slice::<Value>(&v).ok()).and_then(|v|v["totalMs"].as_u64()).unwrap_or(0)}
+fn record_time(id:&str,ms:u64){
+ let Ok(_guard)=PLAYTIME_LOCK.lock()else{return;};
+ let Ok(p)=playtime_file(id)else{return;};let tmp=p.with_extension("part");
+ let next=total_time(id).saturating_add(ms);
+ if std::fs::write(&tmp,json!({"totalMs":next}).to_string()).is_ok(){let _=std::fs::rename(&tmp,p);}
+}
+#[tauri::command]
+pub fn game_playtime(games:tauri::State<'_,GameState>,id:String)->Result<Value,String>{
+ if !instances::valid_id(&id){return Err("Instancia inválida.".into());}
+ let _guard=PLAYTIME_LOCK.lock().map_err(|_|"Tiempo de juego no disponible.")?;
+ let j=games.jobs.lock().map_err(|_|"Gestor no disponible.")?;
+ let since=j.get(&id).filter(|x|x.running).map(|x|x.info.started_at);
+ Ok(json!({"totalMs":total_time(&id),"runningSince":since}))
+}
 async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,session:Session,stage:Stage,reservation:Reservation){
  let c=auth::http().ok();let started=Instant::now();let mut verify=Instant::now();let mut heartbeat=Instant::now();
  if let Some(c)=&c{server_event(c,&session.backend_token,&id,"start").await;server_event(c,&session.backend_token,&id,"launch-event").await;}
@@ -158,7 +175,10 @@ async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,se
    if verify.elapsed()>=Duration::from_secs(60){
     verify=Instant::now();
     if let Ok(r)=auth::backend(c,"/api/auth/verify",Some(&session.backend_token)).timeout(Duration::from_secs(5)).send().await{
-     if [401,403].contains(&r.status().as_u16()){let _=child.kill().await;break "La sesión del juego dejó de ser válida.";}
+     let status=r.status().as_u16();
+     if [401,403].contains(&status){let _=child.kill().await;break "La sesión del juego dejó de ser válida.";}
+     if status==200{if let Ok(v)=r.json::<Value>().await{if v["code"]=="BANNED"||v["ok"]==false{let _=child.kill().await;break "La sesión del juego dejó de ser válida.";}}}
+     if let Ok(v)=auth::json_response(auth::backend(c,&format!("/api/instances/{id}"),Some(&session.backend_token)).timeout(Duration::from_secs(5)),"Instancia").await{if v["canPlay"].as_bool()!=Some(true)||v["archived"].as_bool()==Some(true){let _=child.kill().await;break "El acceso a la instancia fue revocado.";}}
     }
    }
    if heartbeat.elapsed()>=Duration::from_secs(300){heartbeat=Instant::now();server_event(c,&session.backend_token,&id,"heartbeat").await;}
@@ -168,6 +188,7 @@ async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,se
  // Ensure process is closed before cleaning only the directories owned by this alpha.
  let _=child.wait().await;
  if let Some(c)=&c{server_event(c,&session.backend_token,&id,"stop").await;}
+ record_time(&id,started.elapsed().as_millis() as u64);
  let _=fs::write(stage.root.join("sg-preview-last.txt"),format!("{message}\nDuración: {} s\n",started.elapsed().as_secs())).await;
  drop(stage);drop(reservation);event(&app,&id,"exited",message);
  if !app.state::<GameState>().has_jobs(){if let Some(w)=app.get_webview_window("main"){let _=w.show();}}
@@ -228,6 +249,7 @@ pub async fn game_play(app:AppHandle,state:tauri::State<'_,AuthState>,games:taur
   Ok((child,s,stage,instance))=>{
    {let mut j=g.jobs.lock().map_err(|_|"Gestor no disponible.")?;let job=j.get_mut(&id).ok_or("Juego no registrado.")?;job.running=true;job.info.started_at=now();job.info.username=s.profile.name.clone();job.info.name=instance["displayName"].as_str().unwrap_or(&id).into();job.info.icon=instance["icon"].as_str().or_else(||instance["thumbnail"].as_str()).map(str::to_owned);}
    event(&app,&id,"playing","Minecraft en ejecución.");
+   if let Ok(prefs)=settings::native_settings_get(){if let Some(w)=app.get_webview_window("main"){match prefs["onLaunch"].as_str(){Some("minimize")=>{let _=w.minimize();},Some("hide")=>{let _=w.hide();},_=>{}}}}
    tauri::async_runtime::spawn(monitor(app.clone(),id,child,stop,s,stage,reservation));
    Ok(())
   }
