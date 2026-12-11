@@ -212,3 +212,30 @@
 @keyframes sg-play-spin{to{transform:rotate(360deg)}}
 body.sg-light #view-instance-play #btn-play.is-preparing::before,body.reduce-motion #view-instance-play #btn-play.is-preparing::before{animation:none;border-color:#be9bff}
 @media(prefers-reduced-motion:reduce){#view-instance-play #btn-play.is-preparing::before{animation:none;border-color:#be9bff}}
+
+/* Settings: one scrolling surface, footer in normal flow so no row is obscured. */
+#view-settings .settings-page{min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden;padding-bottom:24px;scrollbar-gutter:stable}
+#view-settings .settings-grid{display:grid;width:100%;max-width:none;min-width:0}
+#view-settings .settings-card-wide{grid-column:1/-1}
+#view-settings .settings-footer{position:static;bottom:auto;z-index:auto;margin-top:18px;padding:16px 0 4px;min-height:52px;background:transparent;border-top:1px solid var(--border);align-items:center}
+#view-settings .settings-footer #settings-version{line-height:1.4}
+#view-settings .settings-card:has(#settings-storage){gap:16px}
+#view-settings .settings-card:has(#settings-storage) .settings-card-header{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}
+#view-settings .settings-card:has(#settings-storage) .settings-card-header>div{min-width:0;flex:1}
+#view-settings #settings-storage-location{overflow-wrap:anywhere;line-height:1.5;font-size:11px}
+#view-settings #settings-storage-total{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+#view-settings .storage-list{margin-top:0;gap:16px}
+#view-settings .storage-group{border:1px solid var(--border);border-radius:9px;overflow:hidden;background:var(--bg-elevated)}
+#view-settings .storage-group-title{font-size:12px;font-weight:600;line-height:1.4;color:var(--text-muted);padding:11px 14px;border-bottom:1px solid var(--border)}
+#view-settings .storage-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(85px,auto) auto;gap:8px 12px;padding:12px 14px;align-items:center;min-width:0}
+#view-settings .storage-row-shared{grid-template-columns:minmax(0,1fr) auto}
+#view-settings .storage-name{min-width:0;overflow-wrap:anywhere;line-height:1.5;display:flex;flex-direction:column;gap:3px}
+#view-settings .storage-name .muted{font-size:11px}
+#view-settings .storage-size{white-space:nowrap;text-align:right}
+#view-settings .storage-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}
+#view-settings .storage-empty{padding:12px 14px;margin:0}
+#view-settings .maintenance-actions{gap:8px;align-items:center}
+#view-settings .maintenance-actions .bulk-spacer{display:none}
+#view-settings .maintenance-actions button{white-space:normal;text-align:center;min-height:34px}
+@media(max-width:900px){#view-settings .storage-row:not(.storage-row-shared){grid-template-columns:minmax(0,1fr) auto}#view-settings .storage-actions{grid-column:1/-1;justify-content:flex-end}}
+@media(max-width:650px){#view-settings .settings-footer{gap:10px}#view-settings .settings-footer .btn-primary{min-width:0}}

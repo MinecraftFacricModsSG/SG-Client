@@ -511,8 +511,8 @@
     ];
     const instRows = u.instances.map((i) => `
       <div class="storage-row">
-        <span>${escapeHtml(i.name || t('Removed instance'))}${i.orphan ? ` <span class="pill pill-warn">${escapeHtml(t('removed'))}</span>` : ''}</span>
-        <span class="muted">${escapeHtml(t('worlds {size}', { size: fmtBytes(i.saves) }))}</span>
+        <div class="storage-name"><span>${escapeHtml(i.name || t('Removed instance'))}${i.orphan ? ` <span class="pill pill-warn">${escapeHtml(t('removed'))}</span>` : ''}</span>
+        <span class="muted">${escapeHtml(t('worlds {size}', { size: fmtBytes(i.saves) }))}</span></div>
         <span class="storage-size">${fmtBytes(i.total)}</span>
         <span class="storage-actions">
           <button class="btn btn-ghost btn-small" type="button" data-clean="instance-cache" data-id="${escapeHtml(i.id)}" title="${escapeHtml(t('Mods are downloaded again next time'))}">${escapeHtml(t('Free cache'))}</button>
@@ -520,8 +520,8 @@
         </span>
       </div>`).join('');
     el.innerHTML = `
-      <div class="storage-group">${sharedRows.map(([n, b]) => `<div class="storage-row storage-row-shared"><span>${escapeHtml(n)}</span><span></span><span class="storage-size">${fmtBytes(b)}</span><span></span></div>`).join('')}</div>
-      <div class="storage-group">${instRows || `<p>${escapeHtml(t('No instances downloaded yet.'))}</p>`}</div>`;
+      <div class="storage-group"><div class="storage-group-title">${escapeHtml(t('Shared game files'))}</div>${sharedRows.map(([n, b]) => `<div class="storage-row storage-row-shared"><span class="storage-name">${escapeHtml(n)}</span><span class="storage-size">${fmtBytes(b)}</span></div>`).join('')}</div>
+      <div class="storage-group"><div class="storage-group-title">${escapeHtml(t('Local instances'))}</div>${instRows || `<p class="storage-empty">${escapeHtml(t('No instances downloaded yet.'))}</p>`}</div>`;
     q('#btn-storage-orphans').disabled = !u.reclaimable.orphans;
     if(window.sg.nativePreview)q('#btn-storage-orphans').classList.add('hidden');
     q('#btn-storage-orphans').textContent = u.reclaimable.orphans ? t('Delete removed instances ({size})', { size: fmtBytes(u.reclaimable.orphans) }) : t('Delete removed instances');
