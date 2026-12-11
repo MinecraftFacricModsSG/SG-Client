@@ -4,10 +4,15 @@ use serde_json::{Value,json};
 use tauri::{AppHandle,Emitter,Manager};
 use tauri_plugin_updater::UpdaterExt;
 const ENDPOINT:&str="https://github.com/MinecraftFacricModsSG/SG-Client-Releases/releases/download/native-stable/native-latest.json";
+// Both registration and update commands must use the same build gate.
+pub fn signing_key()->Option<&'static str>{
+ let key=option_env!("SG_NATIVE_UPDATER_PUBLIC_KEY").unwrap_or("").trim();
+ if cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-')||key.is_empty(){None}else{Some(key)}
+}
 #[tauri::command]
 pub async fn native_update(app:AppHandle)->Result<Value,String>{
- let key=option_env!("SG_NATIVE_UPDATER_PUBLIC_KEY").unwrap_or("").trim();
- if std::env::args().any(|s|s.starts_with("--bridge-ready="))||key.is_empty()||cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-'){return Ok(json!({"enabled":false,"updated":false}));}
+ let Some(key)=signing_key() else{return Ok(json!({"enabled":false,"updated":false}));};
+ if std::env::args().any(|s|s.starts_with("--bridge-ready=")){return Ok(json!({"enabled":false,"updated":false}));}
  let games=app.state::<GameState>();let auth=app.state::<AuthState>();
  let _guard=auth.operation.try_lock().map_err(|_|"Hay otra operación en curso.")?;
  if games.has_jobs(){return Err("Cierra Minecraft antes de actualizar.".into());}
@@ -33,3 +38,6 @@ pub fn bridge_ready()->Result<(),String>{
  let body=json!({"nonce":nonce,"version":env!("CARGO_PKG_VERSION")});
  std::fs::write(p,body.to_string()).map_err(|_|"No se pudo confirmar el inicio nativo.".into())
 }
+
+#[cfg(test)]
+mod tests { #[test] fn unsigned_alpha_does_not_enable_updater() { if cfg!(debug_assertions) || env!("CARGO_PKG_VERSION").contains('-') { assert!(super::signing_key().is_none()); } } }
