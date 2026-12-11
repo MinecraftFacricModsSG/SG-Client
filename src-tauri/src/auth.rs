@@ -13,7 +13,8 @@ const SCOPE:&str="XboxLive.signin offline_access";
 const AUTH:&str="https://login.microsoftonline.com/consumers/oauth2/v2.0";
 pub struct AuthState { pub session:Mutex<Option<Session>>, pub(crate) operation:Mutex<()>, cancel:AtomicBool }
 impl Default for AuthState {fn default()->Self{Self{session:Mutex::new(None),operation:Mutex::new(()),cancel:AtomicBool::new(false)}}}
-pub struct Session {pub profile:Profile,pub backend_token:String,pub permissions:Vec<String>}
+#[derive(Clone)]
+pub struct Session {pub profile:Profile,pub backend_token:String,pub permissions:Vec<String>,pub mc_token:String,pub xuid:String}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct AccountStatus {prepared:bool,active_id:Option<String>,accounts:Vec<Profile>,signed_in:bool,permissions:Vec<String>}
@@ -93,7 +94,7 @@ async fn complete(client:&Client,ms:Value,old_refresh:Option<&str>,hwid:&str)->R
     let remote=json_response(client.post(format!("{API}/api/auth/session")).header("X-SG-Multi-Loader","1").json(&json!({"mcAccessToken":mt,"hwid":hwid})),"SG-Client").await?;
     let backend_token=field(&remote,"token","SG-Client")?.to_string();
     let permissions=remote["permissions"].as_array().map(|a|a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
-    Ok((Account{profile:profile.clone(),refresh_token:refresh.to_string()},Session{profile,backend_token,permissions}))
+    Ok((Account{profile:profile.clone(),refresh_token:refresh.to_string()},Session{profile,backend_token,permissions,mc_token:mt.to_string(),xuid:xsts.pointer("/DisplayClaims/xui/0/xid").and_then(Value::as_str).unwrap_or("").to_owned()}))
 }
 async fn snapshot(state:&AuthState,v:Option<Vault>)->AccountStatus{
     let s=state.session.lock().await;let active=s.as_ref().map(|s|s.profile.id.clone());
@@ -113,26 +114,32 @@ pub async fn account_login(state:tauri::State<'_,AuthState>)->Result<AccountStat
 }
 #[tauri::command]
 pub fn account_cancel(state:tauri::State<'_,AuthState>){state.cancel.store(true,Ordering::Release);}
-#[tauri::command]
-pub async fn account_switch(state:tauri::State<'_,AuthState>,id:Option<String>)->Result<AccountStatus,String>{
-    let _op=state.operation.try_lock().map_err(|_|"Operación de cuenta en curso.")?;
-    let mut v=vault::load()?;let id=id.or(v.active_id.clone()).ok_or("No hay cuenta guardada.")?;
+// Call with the operation lock held; refresh of a launch account does not change active selection.
+pub async fn fresh_for(state:&AuthState,id:&str,activate:bool)->Result<Session,String>{
+    let mut v=vault::load()?;
     let old=v.accounts.iter().find(|a|a.profile.id==id).cloned().ok_or("Cuenta no encontrada.")?;
     let client=http()?;
     let ms=exchange(&client,&[("client_id",CLIENT_ID),("grant_type","refresh_token"),("refresh_token",&old.refresh_token),("scope",SCOPE)]).await?;
-    // Save rotated refresh token before the downstream calls; preserve the old ID until verified.
     if let Some(r)=ms["refresh_token"].as_str().filter(|s|!s.is_empty()){
         if let Some(a)=v.accounts.iter_mut().find(|a|a.profile.id==id){a.refresh_token=r.to_string();}
         vault::save(&v)?;
     }
     let (a,s)=complete(&client,ms,Some(&old.refresh_token),&v.hwid).await?;
     if a.profile.id!=id{return Err("Microsoft devolvió una cuenta diferente.".into());}
-    v.accounts.retain(|old|old.profile.id!=id);v.active_id=Some(id);v.accounts.push(a);vault::save(&v)?;
-    *state.session.lock().await=Some(s);Ok(snapshot(&state,Some(v)).await)
+    v.accounts.retain(|old|old.profile.id!=id);if activate{v.active_id=Some(id.to_owned());}v.accounts.push(a);vault::save(&v)?;
+    if v.active_id.as_deref()==Some(id){*state.session.lock().await=Some(s.clone());}
+    Ok(s)
 }
 #[tauri::command]
-pub async fn account_remove(state:tauri::State<'_,AuthState>,id:String)->Result<AccountStatus,String>{
+pub async fn account_switch(state:tauri::State<'_,AuthState>,id:Option<String>)->Result<AccountStatus,String>{
     let _op=state.operation.try_lock().map_err(|_|"Operación de cuenta en curso.")?;
+    let id=id.or(vault::load()?.active_id).ok_or("No hay cuenta guardada.")?;
+    fresh_for(&state,&id,true).await?;Ok(snapshot(&state,Some(vault::load()?)).await)
+}
+#[tauri::command]
+pub async fn account_remove(state:tauri::State<'_,AuthState>,games:tauri::State<'_,crate::game_launch::GameState>,id:String)->Result<AccountStatus,String>{
+    let _op=state.operation.try_lock().map_err(|_|"Operación de cuenta en curso.")?;
+    if games.account_in_use(&id){return Err("Cierra los juegos que usan esta cuenta antes de eliminarla.".into());}
     let mut v=vault::load()?;if !v.accounts.iter().any(|a|a.profile.id==id){return Err("Cuenta no encontrada.".into());}
     v.accounts.retain(|a|a.profile.id!=id);if v.active_id.as_deref()==Some(id.as_str()){v.active_id=None;}vault::save(&v)?;
     let mut s=state.session.lock().await;if s.as_ref().is_some_and(|s|s.profile.id==id){*s=None;}drop(s);

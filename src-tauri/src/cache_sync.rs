@@ -98,14 +98,17 @@ pub async fn prepare_cache(app:AppHandle,state:tauri::State<'_,AuthState>,id:Str
  let instance=auth::json_response(auth::backend(&client,&format!("/api/instances/{id}"),Some(&token)),"Instancia").await?;
  if instance["canPlay"].as_bool()!=Some(true){return Err("Esta cuenta no tiene permiso para jugar.".into());}
  let m=auth::json_response(auth::backend(&client,&format!("/api/instances/{id}/manifest"),Some(&token)),"Manifiesto").await?;
- let entries=files(&m)?;
  let k=auth::json_response(auth::backend(&client,&format!("/api/instances/{id}/encryption-key"),Some(&token)),"Clave de instancia").await?;
  let key=hex::decode(k["key"].as_str().ok_or("Clave inválida.")?).map_err(|_|"Clave inválida.")?;
  if key.len()!=32{return Err("Clave inválida.".into());}
- let key=Arc::new(key);let dir=vault::root()?.join("native-cache").join(&id);
+ sync_manifest(&app,&client,&id,&m,key).await
+}
+pub async fn sync_manifest(app:&AppHandle,client:&Client,id:&str,m:&Value,key:Vec<u8>)->Result<Value,String>{
+ let entries=files(m)?;
+ let key=Arc::new(key);let dir=vault::root()?.join("native-cache").join(id);
  tokio::fs::create_dir_all(&dir).await.map_err(|_|"No se pudo crear caché nativa.")?;
- let old=legacy_cache(&id);let total=entries.len();let mut iter=entries.into_iter();
- let mut tasks=tokio::task::JoinSet::new();let mut p=Progress{id:id.clone(),done:0,total,reused:0,downloaded:0};
+ let old=legacy_cache(id);let total=entries.len();let mut iter=entries.into_iter();
+ let mut tasks=tokio::task::JoinSet::new();let mut p=Progress{id:id.to_owned(),done:0,total,reused:0,downloaded:0};
  let _=app.emit("native-cache-progress",p.clone());
  for _ in 0..WORKERS{if let Some(f)=iter.next(){tasks.spawn(one(client.clone(),f,dir.clone(),old.clone(),key.clone()));}}
  while let Some(result)=tasks.join_next().await{

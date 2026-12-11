@@ -13,6 +13,7 @@ mod renderer_api;
 mod game_prepare;
 mod admin;
 mod settings;
+mod game_launch;
 const API: &str = "https://api-sgclient.carlitossg.com";
 
 #[derive(Serialize)]
@@ -87,7 +88,9 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| { if let Some(w)=app.get_webview_window("main"){let _=w.show();let _=w.set_focus();} }))
         .manage(auth::AuthState::default())
-        .invoke_handler(tauri::generate_handler![api_health, legacy_status, auth::account_status, auth::account_login, auth::account_cancel, auth::account_switch, auth::account_remove, instances::list_instances, instances::manifest_summary, cache_sync::prepare_cache, renderer_api::renderer_read, renderer_api::renderer_settings, renderer_api::renderer_window, renderer_api::renderer_external, renderer_api::renderer_diagnostics, game_prepare::game_prepare, game_prepare::game_versions, admin::renderer_mutate, settings::native_settings_get, settings::native_settings_save, settings::native_system_info])
+        .manage(game_launch::GameState::default())
+        .on_window_event(|window,event|{if let tauri::WindowEvent::CloseRequested{api,..}=event{if window.state::<game_launch::GameState>().has_jobs(){api.prevent_close();let _=window.hide();}}})
+        .invoke_handler(tauri::generate_handler![api_health, legacy_status, auth::account_status, auth::account_login, auth::account_cancel, auth::account_switch, auth::account_remove, instances::list_instances, instances::manifest_summary, cache_sync::prepare_cache, renderer_api::renderer_read, renderer_api::renderer_settings, renderer_api::renderer_window, renderer_api::renderer_external, renderer_api::renderer_diagnostics, game_prepare::game_prepare, game_prepare::game_versions, admin::renderer_mutate, settings::native_settings_get, settings::native_settings_save, settings::native_system_info, game_launch::game_play, game_launch::game_running, game_launch::game_stop, game_launch::game_open_folder])
         .run(tauri::generate_context!())
         .expect("SG-Client Native Preview failed to start");
 }

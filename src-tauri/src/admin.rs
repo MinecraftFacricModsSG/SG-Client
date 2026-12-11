@@ -41,8 +41,9 @@ fn bounded_body(op:&str,body:&Value)->Result<(),String>{
  Ok(())
 }
 #[tauri::command]
-pub async fn renderer_mutate(state:tauri::State<'_,AuthState>,op:String,first:Option<String>,second:Option<String>,body:Option<Value>)->Result<Value,String>{
+pub async fn renderer_mutate(state:tauri::State<'_,AuthState>,games:tauri::State<'_,crate::game_launch::GameState>,op:String,first:Option<String>,second:Option<String>,body:Option<Value>)->Result<Value,String>{
  let (method,path,needs_body)=route(&op,first.as_deref(),second.as_deref())?;
+ if op=="instance-delete"&&first.as_deref().is_some_and(|id|games.instance_in_use(id)){return Err("Cierra la instancia antes de eliminarla.".into());}
  let body=body.unwrap_or_else(||json!({}));if needs_body{bounded_body(&op,&body)?;}
  let _guard=state.operation.try_lock().map_err(|_|"Otra operación está en curso.")?;
  let token=auth::token(&state).await?;let c=auth::http()?;

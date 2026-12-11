@@ -31,7 +31,7 @@ fn normalize(base:&Value,input:&Value)->(Value,Vec<String>){
   // Conservative allowlist; preview never executes user JVM arguments.
   for token in args.split_whitespace().take(100){
    let safe=matches!(token,"-XX:+UseG1GC"|"-XX:+UseZGC"|"-XX:+UseParallelGC"|"-XX:+DisableExplicitGC")
-    ||["-XX:MaxGCPauseMillis=","-XX:G1HeapRegionSize=","-XX:InitiatingHeapOccupancyPercent="].iter().any(|p|token.strip_prefix(p).is_some_and(|v|!v.is_empty()&&v.len()<=8&&v.bytes().all(|c|c.is_ascii_digit())));
+    ||["-XX:MaxGCPauseMillis=","-XX:G1HeapRegionSize=","-XX:InitiatingHeapOccupancyPercent="].iter().any(|p|token.strip_prefix(*p).is_some_and(|v|!v.is_empty()&&v.len()<=8&&v.bytes().all(|c|c.is_ascii_digit())));
    if safe{kept.push(token);}else{rejected.push(token.chars().take(100).collect());}
   }s["jvmArgs"]=json!(kept.join(" "));
  }

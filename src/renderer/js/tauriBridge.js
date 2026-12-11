@@ -11,7 +11,7 @@ const read=(op,id,secondary)=>invoke('renderer_read',{op,id:id??null,secondary:s
 const status=()=>invoke('account_status');
 async function account(command,args){try{const s=await invoke(command,args);const profile=s.accounts.find(a=>a.id===s.activeId);return s.signedIn&&profile?{ok:true,profile,permissions:s.permissions}:{ok:false,error:s.prepared?'No hay una sesión activa.':'Importa las cuentas desde Electron antes de usar esta alpha.'};}catch(e){const msg=String(e);return {ok:false,error:msg,banned:msg.includes('bloqueados por SG-Client'),offline:!msg.includes('bloqueados por SG-Client')};}}
 // No Minecraft process events are emitted by this alpha. Cache progress is separate.
-function subscribe(channel,cb){return()=>{};}
+function subscribe(channel,cb){if(channel!=='launch:progress')return()=>{};let off,done=false;window.__TAURI__.event.listen('native-launch-progress',e=>cb(e.payload)).then(fn=>{if(done)fn();else off=fn;}).catch(()=>{});return()=>{done=true;off?.();};}
 
 const reads={'permissions:list':['permissions','permissions'],'bans:list':['bans','bans'],'audit:list':['audit','entries'],'launcher:stats':['stats','stats'],'instance-permissions:list':['instance-permissions','permissions'],'whitelist:list':['whitelist','entries'],'libraries:list':['libraries','libraries'],'config-files:list':['config-files','files'],'instances:stats':['instance-stats','stats'],'live:status':['live','live']};
 async function mutate(op,first,second,body,key){const v=await invoke('renderer_mutate',{op,first:first??null,second:second??null,body:body??null});return key?{ok:true,[key]:v}:{ok:true,...v};}
@@ -27,7 +27,10 @@ async function dispatch(channel,...args){
  case 'auth:logout':return wrap(async()=>{const s=await status();return s.activeId?invoke('account_remove',{id:s.activeId}):{};});
  case 'instances:list':try{return await read('instances');}catch(e){throw Error(String(e));}
  case 'instances:get':try{return await read('instance',args[0]);}catch(e){throw Error(String(e));}
- case 'instances:running':return {ok:true,running:[],launching:[]}; // This alpha cannot spawn any games.
+ case 'instances:running':return wrap(()=>invoke('game_running'));
+ case 'instances:stop':return wrap(()=>invoke('game_stop',{id:args[0]}));
+ case 'instances:open-folder':return wrap(()=>invoke('game_open_folder',{id:args[0],logs:false}));
+ case 'instances:open-log':return wrap(()=>invoke('game_open_folder',{id:args[0],logs:true}));
  case 'instances:estimate-size':return wrap(async()=>{const r=await invoke('manifest_summary',{id:args[0]});return {totalBytes:r.bytes,fileCount:r.files};});
  case 'config-files:get-content':return wrap(()=>read('config-content',args[0],args[1]));
  case 'meta:mc-versions':return wrap(()=>invoke('game_versions',{loader:null,mc:null}),'versions');
@@ -59,7 +62,7 @@ async function dispatch(channel,...args){
  case 'support:test':return wrap(()=>invoke('renderer_diagnostics'),'results');
  case 'shell:open-external':try{await invoke('renderer_external',{url:args[0]});return {ok:true};}catch(e){if(typeof showToast==='function')showToast(String(e),'error');return fail(e);}
  case 'window:minimize':case 'window:maximize':case 'window:close':return wrap(()=>invoke('renderer_window',{action:channel.split(':')[1]}));
- case 'instances:play':return fail(pending); // Never report a fake launch.
+ case 'instances:play':return wrap(()=>invoke('game_play',{id:args[0],accountId:args[1]?.accountId||null}));
  }
  // Unported writes throw rather than allowing legacy handlers to display false success.
  if(/:(delete|bulk-delete|remove|create|update|upload|save|clean|move|repair|clone|apply-update|set-cape|reset-skin|change-skin|wardrobe-delete|wardrobe-save|wardrobe-rename|wardrobe-set-variant)$/.test(channel))throw Error(pending);
@@ -268,10 +271,10 @@ document.addEventListener('DOMContentLoaded',()=>{
  const tag=document.createElement('span');tag.className='native-alpha-label';tag.textContent='RUST · ALPHA';document.querySelector('.titlebar-drag')?.append(tag);
  document.querySelector('.titlebar-drag')?.addEventListener('mousedown',e=>{if(e.button===0)invoke('renderer_window',{action:'drag'}).catch(()=>{});});
  const play=document.querySelector('#btn-play');
- if(play){const b=document.createElement('button');b.type='button';b.className='btn btn-ghost btn-small';b.textContent='Preparar archivos (prueba)';play.after(b);const hint=document.createElement('p');hint.className='native-cache-hint';hint.textContent='Alpha: para jugar, utiliza el launcher actual con Electron.';b.after(hint);b.addEventListener('click',async()=>{if(b.disabled||!state.playingInstance)return;b.disabled=true;let off;const id=state.playingInstance.id;try{off=await window.__TAURI__.event.listen('native-cache-progress',event=>{const p=event.payload;if(p.id===id)b.textContent='Preparando '+p.done+'/'+p.total;});const r=await invoke('prepare_cache',{id});showToast(r.files+' archivos preparados · '+r.reused+' reutilizados','success');}catch(e){showToast(String(e),'error');}finally{off?.();b.textContent='Preparar archivos (prueba)';b.disabled=false;}});}
+ if(play){const b=document.createElement('button');b.type='button';b.className='btn btn-ghost btn-small';b.textContent='Preparar archivos (prueba)';play.after(b);const hint=document.createElement('p');hint.className='native-cache-hint';hint.textContent='Alpha: Play inicia una copia de prueba aislada (Vanilla/Fabric 1.20+). Forge/NeoForge y algunos manifiestos aún no están disponibles. No usa tus mundos anteriores.';b.after(hint);b.addEventListener('click',async()=>{if(b.disabled||!state.playingInstance)return;b.disabled=true;let off;const id=state.playingInstance.id;try{off=await window.__TAURI__.event.listen('native-cache-progress',event=>{const p=event.payload;if(p.id===id)b.textContent='Preparando '+p.done+'/'+p.total;});const r=await invoke('prepare_cache',{id});showToast(r.files+' archivos preparados · '+r.reused+' reutilizados','success');}catch(e){showToast(String(e),'error');}finally{off?.();b.textContent='Preparar archivos (prueba)';b.disabled=false;}});}
  const prepare=document.createElement('button');prepare.type='button';prepare.className='btn btn-ghost btn-small';prepare.textContent='Preparar Java y Minecraft (prueba)';if(play){play.after(prepare);prepare.addEventListener('click',async()=>{if(prepare.disabled||!state.playingInstance)return;const id=state.playingInstance.id;prepare.disabled=true;let off;try{off=await window.__TAURI__.event.listen('native-game-progress',e=>{const p=e.payload;if(p.id===id)prepare.textContent=p.stage+' · '+p.done+'/'+p.total;});const r=await invoke('game_prepare',{id});showToast(r.files+' archivos verificados · '+r.reused+' reutilizados'+(r.installerDownloaded?' · Instalador descargado (sin ejecutar)':''),'success');}catch(e){showToast(String(e),'error');}finally{off?.();prepare.textContent='Preparar Java y Minecraft (prueba)';prepare.disabled=false;}});}
  // Keep familiar controls, explicitly prevent actions that are not native yet.
- const disabled=['btn-play','btn-config-file-upload','btn-lib-edit-submit','btn-lib-submit','btn-config-upload-confirm','btn-home-import'];
+ const disabled=['btn-config-file-upload','btn-lib-edit-submit','btn-lib-submit','btn-config-upload-confirm','btn-home-import'];
  document.addEventListener('click',e=>{const target=e.target.closest('button,[data-action]');if(!target)return;if(disabled.includes(target.id)||['repair'].includes(target.dataset.action)){e.preventDefault();e.stopImmediatePropagation();if(typeof showToast==='function')showToast(pending,'error');}},true);
 });
 })();

@@ -26,7 +26,7 @@ fn trusted(raw:&str)->Result<Url,String>{
  if u.scheme()!="https"||u.port_or_known_default()!=Some(443)||!u.username().is_empty()||u.password().is_some()||!u.host_str().is_some_and(|h|hosts.contains(&h)){return Err("Origen de descarga no autorizado.".into());}
  Ok(u)
 }
-fn safe_relative(s:&str)->Result<PathBuf,String>{
+pub(crate) fn safe_relative(s:&str)->Result<PathBuf,String>{
  if s.is_empty()||s.len()>1024||s.contains('\\')||s.contains(':')||s.contains('\0'){return Err("Ruta de archivo inválida.".into());}
  let mut p=PathBuf::new();
  for part in s.split('/'){
@@ -36,7 +36,7 @@ fn safe_relative(s:&str)->Result<PathBuf,String>{
  }
  Ok(p)
 }
-async fn parent(root:&Path,rel:&Path)->Result<PathBuf,String>{
+pub(crate) async fn parent(root:&Path,rel:&Path)->Result<PathBuf,String>{
  let mut current=root.to_owned();
  for c in rel.parent().unwrap_or(Path::new("")).components(){
   current.push(c.as_os_str());
@@ -179,7 +179,30 @@ pub async fn game_prepare(app:AppHandle,state:tauri::State<'_,AuthState>,id:Stri
  let token=auth::token(&state).await?;let c=auth::http()?;
  let i=auth::json_response(auth::backend(&c,&format!("/api/instances/{id}"),Some(&token)),"Instancia").await?;
  if i["canPlay"].as_bool()!=Some(true)||i["archived"].as_bool()==Some(true){return Err("La cuenta no tiene permiso para jugar esta instancia.".into());}
- let mc=version(field(&i,"mcVersion")?)?;
+ Ok(prepare_for(&app,&c,&id,&i).await?.summary)
+}
+pub struct Prepared {pub root:PathBuf,pub java:PathBuf,pub profile:Value,pub classpath:Vec<PathBuf>,pub native_jars:Vec<PathBuf>,pub asset_id:String,pub summary:Value}
+fn key(v:&Value)->String{
+ let n=v["name"].as_str().unwrap_or("");let parts:Vec<_>=n.split(':').collect();
+ if parts.len()>=3{format!("{}:{}:{}:{}:{}",parts[0],parts[1],parts.get(3).unwrap_or(&""),v["rules"],v["natives"])}else{v.pointer("/downloads/artifact/path").and_then(Value::as_str).unwrap_or(n).to_owned()}
+}
+fn merge(v:&Value,child:&Value)->Result<Value,String>{
+ let mut out=v.clone();let child_libs=child["libraries"].as_array().ok_or("Librerías Fabric inválidas.")?;
+ let mut libs=child_libs.clone();let keys:std::collections::HashSet<_>=child_libs.iter().map(key).collect();
+ libs.extend(v["libraries"].as_array().ok_or("Librerías inválidas.")?.iter().filter(|x|!keys.contains(&key(x))).cloned());
+ out["libraries"]=json!(libs);out["mainClass"]=child["mainClass"].clone();out["id"]=child["id"].clone();
+ for k in ["jvm","game"]{let mut args=v["arguments"][k].as_array().cloned().unwrap_or_default();args.extend(child["arguments"][k].as_array().cloned().unwrap_or_default());out["arguments"][k]=json!(args);}
+ Ok(out)
+}
+fn native_archives(profile:&Value)->Result<Vec<PathBuf>,String>{
+ let mut out=Vec::new();for lib in profile["libraries"].as_array().ok_or("Librerías inválidas.")?{
+  if !allowed(&lib["rules"]){continue;}
+  if let Some(classifier)=lib.pointer("/natives/windows").and_then(Value::as_str){let k=classifier.replace("${arch}","64");let a=lib["downloads"]["classifiers"].get(&k).ok_or("Librería nativa no encontrada.")?;out.push(PathBuf::from("libraries").join(safe_relative(field(a,"path")?)?));}
+ }Ok(out)
+}
+pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prepared,String>{
+ if !cfg!(all(target_os="windows",target_arch="x86_64")){return Err("Windows x64 requerido.".into());}
+ let mc=version(field(i,"mcVersion")?)?;
  let loader=i["loader"].as_str().unwrap_or(if i["fabricVersion"].as_str().is_some_and(|s|!s.is_empty()){"fabric"}else{"vanilla"});
  let lv=i["loaderVersion"].as_str().or_else(||i["fabricVersion"].as_str()).unwrap_or("");
  if !["vanilla","fabric","forge","neoforge"].contains(&loader){return Err("Loader no admitido.".into());}
@@ -188,17 +211,22 @@ pub async fn game_prepare(app:AppHandle,state:tauri::State<'_,AuthState>,id:Stri
  if !fs::symlink_metadata(&root).await.map_err(|_|"Directorio no disponible.")?.file_type().is_dir(){return Err("Directorio de juego no seguro.".into());}
  let v=vanilla(&c,mc).await?;
  let mut sums=runtime(&app,&c,&root,&id,&v).await?;
- let mut libs=libraries(&v)?;
+ let mut profile=v.clone();
  let mut installer=false;
  if loader=="fabric"{
-  let profile=metadata(&c,&format!("https://meta.fabricmc.net/v2/versions/loader/{mc}/{lv}/profile/json"),None).await?;
-  if profile["inheritsFrom"]!=mc{return Err("Perfil Fabric incompatible.".into());}
-  libs.extend(libraries(&profile)?);
- }else if loader=="forge"||loader=="neoforge"{
+  let child=metadata(c,&format!("https://meta.fabricmc.net/v2/versions/loader/{mc}/{lv}/profile/json"),None).await?;
+  if child["inheritsFrom"]!=mc{return Err("Perfil Fabric incompatible.".into());}
+  profile=merge(&v,&child)?;
+ }
+ let mut libs=libraries(&profile)?;let natives=native_archives(&profile)?;
+ let mut classpath:Vec<PathBuf>=libs.iter().filter(|d|!natives.contains(&d.relative)).map(|d|root.join(&d.relative)).collect();
+ if loader=="forge"||loader=="neoforge"{
   let url=forge_url(loader,mc,lv)?;
   libs.push(Download{url,relative:PathBuf::from("installers").join(loader).join(mc).join(lv).join("installer.jar"),sha:None,size:None});installer=true;
  }
- libs.push(download(v.pointer("/downloads/client").ok_or("Cliente de Minecraft no disponible.")?,PathBuf::from("versions").join(mc).join(format!("{mc}.jar")))?);
+ let client_path=PathBuf::from("versions").join(mc).join(format!("{mc}.jar"));
+ classpath.push(root.join(&client_path));
+ libs.push(download(v.pointer("/downloads/client").ok_or("Cliente de Minecraft no disponible.")?,client_path)?);
  let a=batch(&app,&c,&root,&id,"Librerías y cliente",libs).await?;sums.0+=a.0;sums.1+=a.1;
  let idx=v.get("assetIndex").ok_or("Índice de assets no disponible.")?;
  let asset_id=version(field(idx,"id")?)?;
@@ -208,7 +236,10 @@ pub async fn game_prepare(app:AppHandle,state:tauri::State<'_,AuthState>,id:Stri
  if objs.len()>100000{return Err("Demasiados assets.".into());}
  for o in objs.values(){let h=hash(field(o,"hash")?)?;let rel=format!("assets/objects/{}/{}",&h[..2],h);assets.push(Download{url:format!("https://resources.download.minecraft.net/{}/{}",&h[..2],h),relative:PathBuf::from(rel),sha:Some(h),size:o["size"].as_u64()});}
  let a=batch(&app,&c,&root,&id,"Assets",assets).await?;sums.0+=a.0;sums.1+=a.1;
- Ok(json!({"files":sums.0,"reused":sums.1,"loader":loader,"installerDownloaded":installer,"launchReady":false}))
+ let component=version(v.pointer("/javaVersion/component").and_then(Value::as_str).unwrap_or("jre-legacy"))?;
+ let java=root.join("runtimes").join(component).join("bin/javaw.exe");
+ let native_jars=natives.iter().map(|p|root.join(p)).collect();
+ Ok(Prepared{root,java,profile,classpath,native_jars,asset_id:asset_id.to_owned(),summary:json!({"files":sums.0,"reused":sums.1,"loader":loader,"installerDownloaded":installer,"launchReady":false})})
 }
 #[tauri::command]
 pub async fn game_versions(loader:Option<String>,mc:Option<String>)->Result<Vec<String>,String>{
