@@ -43,7 +43,7 @@ async fn api_health() -> Probe {
             .timeout(Duration::from_secs(12))
             .redirect(reqwest::redirect::Policy::none())
             .https_only(true)
-            .user_agent("SG-Client-Native-Preview/2.0.0-alpha.6")
+            .user_agent("SG-Client-Native-Preview/2.0.0-alpha.7")
             .build().map_err(|_| "No se pudo inicializar HTTPS")?;
         let response = client.get(format!("{API}/api/health")).send().await
             .map_err(|_| "No se pudo conectar a la API")?;

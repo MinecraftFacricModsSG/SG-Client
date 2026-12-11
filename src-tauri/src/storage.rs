@@ -61,10 +61,10 @@ pub async fn storage_move(app:tauri::AppHandle,state:State<'_,AuthState>,games:S
  if reset&&default_location(&from){return Ok(json!({"canceled":true}));}
  tokio::task::spawn_blocking(move||{
   fs::create_dir_all(&home).map_err(|_|"Settings folder unavailable.")?;
-  let source=fs::canonicalize(&from).map_err(|_|"Source folder unavailable.")?;let parent=fs::canonicalize(parent).map_err(|_|"Destination folder unavailable.")?;
+  let source=dunce::canonicalize(&from).map_err(|_|"Source folder unavailable.")?;let parent=dunce::canonicalize(parent).map_err(|_|"Destination folder unavailable.")?;
   let m=fs::symlink_metadata(&parent).map_err(|_|"Destination unavailable.")?;
   if !plain(&m)||!m.is_dir(){return Err("Invalid destination folder.".into());}
-  let old_default=fs::canonicalize(&home).map_err(|_|"Settings folder unavailable.")?;
+  let old_default=dunce::canonicalize(&home).map_err(|_|"Settings folder unavailable.")?;
   // Selecting an inner game folder would create a recursive copy.
   if parent.starts_with(&source)&&parent!=old_default{return Err("Choose a folder outside the current game directory.".into());}
   let target=parent.join(format!("native-data-{:016x}",rand::random::<u64>()));
@@ -94,9 +94,9 @@ pub async fn storage_usage(state:State<'_,AuthState>)->Result<Value,String>{
  let g=root.join("native-game");let ir=root.join("native-instances");let cr=root.join("native-cache");
  let assets=size(&g.join("assets"));let libraries=size(&g.join("libraries"));let versions=size(&g.join("versions"));let java=size(&g.join("runtimes"));let installers=size(&g.join("installers"));
  let mut ids=children(&ir);ids.extend(children(&cr));ids.sort();ids.dedup();
- let mut rows=Vec::new();let mut sum=0u64;let mut logs=size(&root.join("logs"));let mut cache=0u64;
+ let mut rows=Vec::new();let mut sum=0u64;let launcher_logs=vault::root().ok().map(|p|size(&p.join("logs"))).unwrap_or(0);let mut logs=launcher_logs;let mut cache=0u64;
  for id in ids{let p=ir.join(&id);let c=size(&cr.join(&id));let worlds=size(&p.join("saves"));let l=size(&p.join("logs"))+size(&p.join("crash-reports"));logs=logs.saturating_add(l);let n=size(&p);sum=sum.saturating_add(n);cache=cache.saturating_add(c);rows.push(json!({"id":id,"name":names.get(&id).cloned().unwrap_or(id.clone()),"total":n+c,"saves":worlds,"cache":c,"orphan":false}));}
- Ok(json!({"usage":{"dataRoot":root.to_string_lossy(),"total":assets+libraries+versions+java+installers+cache+sum+size(&root.join("logs")),"shared":{"assets":assets,"libraries":libraries,"versions":versions,"java":java,"cache":installers},"instances":rows,"reclaimable":{"orphans":0,"logs":logs,"cache":cache}},"isDefaultLocation":default_location(&root)}))
+ Ok(json!({"usage":{"dataRoot":root.to_string_lossy(),"total":assets+libraries+versions+java+installers+cache+sum+launcher_logs,"shared":{"assets":assets,"libraries":libraries,"versions":versions,"java":java,"cache":installers},"instances":rows,"reclaimable":{"orphans":0,"logs":logs,"cache":cache}},"isDefaultLocation":default_location(&root)}))
  }).await.map_err(|_|"Storage calculation interrupted.")?
 }
 #[tauri::command]
@@ -114,11 +114,11 @@ pub async fn storage_clean(state:State<'_,AuthState>,games:State<'_,GameState>,a
    "instance-cache"=>{let id=id.as_deref().filter(|s|instances::valid_id(s)).ok_or("Invalid instance.")?;paths.push(root.join("native-cache").join(id));},
    "cache"|"meta"=>{paths.push(root.join("native-cache"));paths.push(root.join("native-game/installers"));},
    "java"=>paths.push(root.join("native-game/runtimes")),
-   "logs"=>{paths.push(root.join("logs"));for id in children(&root.join("native-instances")){let p=root.join("native-instances").join(id);paths.push(p.join("logs"));paths.push(p.join("crash-reports"));}},
+   "logs"=>{paths.push(vault::root()?.join("logs"));for id in children(&root.join("native-instances")){let p=root.join("native-instances").join(id);paths.push(p.join("logs"));paths.push(p.join("crash-reports"));}},
    _=>return Err("This maintenance action is not supported; worlds are preserved.".into())
   }
   // Refuse reparse points in ancestor paths too.
-  let mut n=0u64;for p in paths{let mut ancestor=p.parent();while let Some(a)=ancestor{if a.starts_with(&root){if let Ok(m)=fs::symlink_metadata(a){if !plain(&m)||!m.is_dir(){return Err("Unsafe storage directory.".into());}}}else{break;}ancestor=a.parent();}n=n.saturating_add(safe_remove(&p)?);}
+  let mut n=0u64;for p in paths{let mut ancestor=p.parent();while let Some(a)=ancestor{if a.starts_with(&root)||vault::root().is_ok_and(|home|a.starts_with(home)){if let Ok(m)=fs::symlink_metadata(a){if !plain(&m)||!m.is_dir(){return Err("Unsafe storage directory.".into());}}}else{break;}ancestor=a.parent();}n=n.saturating_add(safe_remove(&p)?);}
   Ok(json!({"freedBytes":n}))
  }).await.map_err(|_|"Maintenance interrupted.")?
 }

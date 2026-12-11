@@ -18,7 +18,7 @@ pub struct Session {pub profile:Profile,pub backend_token:String,pub permissions
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct AccountStatus {prepared:bool,active_id:Option<String>,accounts:Vec<Profile>,signed_in:bool,permissions:Vec<String>}
-pub fn http()->Result<Client,String>{Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(25)).user_agent("SG-Client/2.0.0-alpha.2").build().map_err(|_|"No se pudo inicializar HTTPS.".into())}
+pub fn http()->Result<Client,String>{Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(25)).user_agent(concat!("SG-Client/",env!("CARGO_PKG_VERSION"))).build().map_err(|_|"No se pudo inicializar HTTPS.".into())}
 pub async fn json_response(request:RequestBuilder,stage:&str)->Result<Value,String>{
     let mut r=request.send().await.map_err(|_|format!("{stage}: no se pudo conectar."))?;
     let status=r.status();
