@@ -20,6 +20,8 @@ mod uploads;
 mod modrinth;
 mod native_update;
 mod mrpack;
+mod discord;
+mod legacy_data;
 const API: &str = "https://api-sgclient.carlitossg.com";
 
 #[derive(Serialize)]

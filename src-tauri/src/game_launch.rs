@@ -10,10 +10,11 @@ use zip::ZipArchive;
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
 struct Info{id:String,name:String,username:String,account_id:String,started_at:u64,icon:Option<String>}
-struct Job{info:Info,running:bool,stop:Arc<AtomicBool>}
+struct Job{info:Info,running:bool,stop:Arc<AtomicBool>,rpc:Option<crate::discord::Activity>}
 #[derive(Clone,Default)]
 pub struct GameState{jobs:Arc<Mutex<HashMap<String,Job>>>}
 impl GameState{
+ pub fn discord_activity(&self)->Option<crate::discord::Activity>{self.jobs.lock().ok()?.values().filter(|j|j.running).filter_map(|j|j.rpc.clone()).max_by_key(|a|a.started)}
  pub fn has_jobs(&self)->bool{self.jobs.lock().map(|j|!j.is_empty()).unwrap_or(true)}
  pub fn account_in_use(&self,id:&str)->bool{self.jobs.lock().map(|j|j.values().any(|x|x.info.account_id==id)).unwrap_or(true)}
  pub fn instance_in_use(&self,id:&str)->bool{self.jobs.lock().map(|j|j.contains_key(id)).unwrap_or(true)}
@@ -38,7 +39,7 @@ impl Drop for Stage{
 }
 fn local_root(id:&str)->Result<PathBuf,String>{if !instances::valid_id(id){return Err("Instancia inválida.".into());}Ok(vault::root()?.join("native-instances").join(id))}
 async fn stage_dirs(id:&str)->Result<Stage,String>{
- let root=local_root(id)?;fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear instancia de prueba.")?;
+ let root=local_root(id)?;let copy_root=root.clone();let copy_id=id.to_owned();tokio::task::spawn_blocking(move||crate::legacy_data::migrate_instance(&copy_id,&copy_root)).await.map_err(|_|"Migración interrumpida.")??;fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear instancia de prueba.")?;
  if !fs::symlink_metadata(&root).await.map_err(|_|"Instancia no disponible.")?.file_type().is_dir(){return Err("Carpeta de instancia insegura.".into());}
  let mut stage=Stage{root:root.clone(),owned:vec![]};
  for name in ["mods",".active-mods","resourcepacks","shaderpacks","natives"]{
@@ -166,6 +167,7 @@ fn launch_args(p:&Prepared,stage:&Stage,s:&Session,loader:&str,settings:&Value,s
  let features=HashMap::from([("has_custom_resolution",width>0&&height>0),("is_quick_play_multiplayer",server.is_some())]);
  let mut argv=vec![format!("-Xms{}M",settings["minMemoryMb"].as_u64().unwrap_or(1024)),format!("-Xmx{}M",settings["maxMemoryMb"].as_u64().unwrap_or(4096))];
  argv.extend(args(&profile["arguments"]["jvm"],&vars,&features)?);
+ if settings["fasterStartup"].as_bool()!=Some(false)&&["fabric","vanilla"].contains(&loader)&&profile["javaVersion"]["majorVersion"].as_u64().unwrap_or(0)>=19{argv.push("-XX:+AutoCreateSharedArchive".into());argv.push(format!("-XX:SharedArchiveFile={}",path(&stage.root.join("appcds.jsa"))));}
  if loader=="fabric"{argv.push(format!("-Dfabric.modsFolder={}",path(&stage.root.join(".active-mods"))));}
  let main=profile["mainClass"].as_str().filter(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._$".contains(&b))).ok_or("Clase principal inválida.")?;
  argv.push(main.into());argv.extend(args(&profile["arguments"]["game"],&vars,&features)?);
@@ -221,6 +223,7 @@ async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,se
  record_time(&id,started.elapsed().as_millis() as u64);
  let _=fs::write(stage.root.join("sg-preview-last.txt"),format!("{message}\nDuración: {} s\n",started.elapsed().as_secs())).await;
  drop(stage);drop(reservation);event(&app,&id,"exited",message);
+ let rpc_games=app.state::<GameState>().inner().clone();tauri::async_runtime::spawn(async move{crate::discord::refresh(&rpc_games).await;});
  if !app.state::<GameState>().has_jobs(){if let Some(w)=app.get_webview_window("main"){let _=w.show();}}
 }
 async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,stop:&Arc<AtomicBool>,join:bool)->Result<(Child,Session,Stage,Value),String>{
@@ -274,14 +277,15 @@ pub async fn game_play(app:AppHandle,state:tauri::State<'_,AuthState>,games:taur
  let account=account_id.or(vault::load()?.active_id).ok_or("Selecciona una cuenta.")?;
  let v=vault::load()?;let profile=v.accounts.iter().find(|a|a.profile.id==account).ok_or("Cuenta no encontrada.")?.profile.clone();
  let stop=Arc::new(AtomicBool::new(false));let g=games.inner().clone();
- {let mut j=g.jobs.lock().map_err(|_|"Gestor no disponible.")?;if j.contains_key(&id){return Err("Esta instancia ya está abierta o iniciándose.".into());}j.insert(id.clone(),Job{info:Info{id:id.clone(),name:id.clone(),username:profile.name,account_id:account.clone(),started_at:now(),icon:None},running:false,stop:stop.clone()});}
+ {let mut j=g.jobs.lock().map_err(|_|"Gestor no disponible.")?;if j.contains_key(&id){return Err("Esta instancia ya está abierta o iniciándose.".into());}j.insert(id.clone(),Job{info:Info{id:id.clone(),name:id.clone(),username:profile.name,account_id:account.clone(),started_at:now(),icon:None},running:false,stop:stop.clone(),rpc:None});}
  let reservation=Reservation{games:g.clone(),id:id.clone()};
  let result=prepare_and_start(&app,&state,&id,&account,&stop,join.unwrap_or(true)).await;
  match result{
   Err(e)=>{event(&app,&id,"error",&e);Err(e)},
   Ok((child,s,stage,instance))=>{
-   {let mut j=g.jobs.lock().map_err(|_|"Gestor no disponible.")?;let job=j.get_mut(&id).ok_or("Juego no registrado.")?;job.running=true;job.info.started_at=now();job.info.username=s.profile.name.clone();job.info.name=instance["displayName"].as_str().unwrap_or(&id).into();job.info.icon=instance["icon"].as_str().or_else(||instance["thumbnail"].as_str()).map(str::to_owned);}
-   event(&app,&id,"playing","Minecraft en ejecución.");
+   {let mut j=g.jobs.lock().map_err(|_|"Gestor no disponible.")?;let job=j.get_mut(&id).ok_or("Juego no registrado.")?;job.running=true;job.info.started_at=now();job.info.username=s.profile.name.clone();job.info.name=instance["displayName"].as_str().unwrap_or(&id).into();if instance["discordEnabled"].as_bool()==Some(true){job.rpc=Some(crate::discord::Activity{name:job.info.name.clone(),started:job.info.started_at});}job.info.icon=instance["icon"].as_str().or_else(||instance["thumbnail"].as_str()).map(str::to_owned);}
+   let started=g.jobs.lock().ok().and_then(|j|j.get(&id).map(|x|x.info.started_at)).unwrap_or_else(now);let _=app.emit("native-launch-progress",json!({"instanceId":id,"phase":"playing","message":"Minecraft en ejecución.","startedAt":started}));
+   let rpc_games=g.clone();tauri::async_runtime::spawn(async move{crate::discord::refresh(&rpc_games).await;});
    if let Ok(prefs)=settings::native_settings_get(){if let Some(w)=app.get_webview_window("main"){match prefs["onLaunch"].as_str(){Some("minimize")=>{let _=w.minimize();},Some("hide")=>{let _=w.hide();},_=>{}}}}
    tauri::async_runtime::spawn(monitor(app.clone(),id,child,stop,s,stage,reservation));
    Ok(())

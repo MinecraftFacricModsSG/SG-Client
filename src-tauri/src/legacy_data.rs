@@ -1,0 +1,52 @@
+//! Stable-only copy of user data from Electron. Never move/delete old worlds.
+use std::{fs,io,path::{Path,PathBuf}};
+fn safe(m:&fs::Metadata)->bool{
+ #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return false;}}
+ !m.file_type().is_symlink()&&(m.is_file()||m.is_dir())
+}
+fn exists(p:&Path)->io::Result<bool>{match fs::symlink_metadata(p){Ok(m)if safe(&m)=>Ok(true),Ok(_)=>Err(io::Error::new(io::ErrorKind::InvalidData,"unsafe path")),Err(e)if e.kind()==io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e)}}
+fn copy(src:&Path,dst:&Path)->io::Result<()>{
+ let m=fs::symlink_metadata(src)?;
+ if !safe(&m){return Err(io::Error::new(io::ErrorKind::InvalidData,"unsafe source"));}
+ if m.is_dir(){fs::create_dir(dst)?;for entry in fs::read_dir(src)?{let entry=entry?;if entry.file_name()=="session.lock"{continue;}copy(&entry.path(),&dst.join(entry.file_name()))?;}}
+ else{let n=fs::copy(src,dst)?;let after=fs::symlink_metadata(src)?;if n!=m.len()||after.len()!=m.len()||after.modified()?!=m.modified()?{return Err(io::Error::new(io::ErrorKind::InvalidData,"source changed"));}}
+ Ok(())
+}
+fn migrate(src:&Path,dst:&Path)->io::Result<()>{
+ if !exists(src)?{return Ok(());}
+ if exists(dst)?{
+  if dst.join(".legacy-copy-complete").is_file(){return Ok(());}
+  if fs::read_dir(dst)?.next().is_some(){return Err(io::Error::new(io::ErrorKind::AlreadyExists,"native instance already contains data"));}
+ }
+ let parent=dst.parent().ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"destination"))?;
+ fs::create_dir_all(parent)?;
+ let stage=parent.join(format!(".migration-{:016x}",rand::random::<u64>()));fs::create_dir(&stage)?;
+ let result=(||{
+  // Keep open exclusive locks while copying; if a legacy world is running, abort.
+  #[cfg(windows)]
+  let mut locks=Vec::new();
+  let saves=src.join("saves");
+  if exists(&saves)?{
+   for world in fs::read_dir(&saves)?{let world=world?;if !safe(&fs::symlink_metadata(world.path())?){return Err(io::Error::new(io::ErrorKind::InvalidData,"unsafe world"));}let lock=world.path().join("session.lock");
+    #[cfg(windows)] if exists(&lock)?{use std::os::windows::fs::OpenOptionsExt;locks.push(fs::OpenOptions::new().read(true).share_mode(0).open(lock)?);}
+   }
+  }
+  for name in ["saves","config","screenshots","options.txt","optionsof.txt","servers.dat","servers.dat_old","journeymap","XaeroWorldMap","XaeroWaypoints"]{let p=src.join(name);if exists(&p)?{copy(&p,&stage.join(name))?;}}
+  fs::write(stage.join(".legacy-copy-complete"),b"1")?;
+  if dst.exists(){fs::remove_dir(dst)?;}
+  fs::rename(&stage,dst)?;
+  Ok(())
+ })();
+ if result.is_err(){let _=fs::remove_dir_all(&stage);}
+ result
+}
+pub fn migrate_instance(id:&str,dst:&Path)->Result<(),String>{
+ if env!("CARGO_PKG_VERSION").contains('-'){return Ok(());}
+ let old=dirs::config_dir().ok_or("No se encontró AppData.")?.join("SG-Client");
+ let file=old.join("location.json");
+ let data:PathBuf=match fs::read(&file){Ok(b)if b.len()<=16384=>{let l:serde_json::Value=serde_json::from_slice(&b).map_err(|_|"Ubicación anterior inválida.")?;match l["dataDir"].as_str(){Some(p)if Path::new(p).is_absolute()=>PathBuf::from(p),_=>return Err("Ubicación anterior inválida.".into())}},Err(e)if e.kind()==io::ErrorKind::NotFound=>old,_=>return Err("No se pudo leer la ubicación anterior.".into())};
+ if !crate::instances::valid_id(id){return Err("Instancia inválida.".into());}
+ migrate(&data.join("instances").join(id),dst).map_err(|_|"No se pudieron copiar los mundos y ajustes anteriores de forma segura. Cierra Minecraft y conserva la instalación antigua.".into())
+}
+#[cfg(test)]
+mod tests{use super::*;#[test]fn preserves_source_and_refuses_overwrite(){let root=std::env::temp_dir().join(format!("sg-copy-{:016x}",rand::random::<u64>()));let src=root.join("old");let dst=root.join("native");fs::create_dir_all(src.join("saves/world")).unwrap();fs::write(src.join("saves/world/level.dat"),b"old").unwrap();migrate(&src,&dst).unwrap();assert_eq!(fs::read(dst.join("saves/world/level.dat")).unwrap(),b"old");fs::write(dst.join("saves/world/level.dat"),b"new").unwrap();migrate(&src,&dst).unwrap();assert_eq!(fs::read(src.join("saves/world/level.dat")).unwrap(),b"old");assert_eq!(fs::read(dst.join("saves/world/level.dat")).unwrap(),b"new");fs::remove_dir_all(root).unwrap();}}

@@ -11,3 +11,5 @@ The production migration bridge is gated by a build-time Ed25519 public PEM pack
 The native preview still requires Windows x64. No backend changes and no production tags.
 
 The .mrpack workflow is now implemented for supported client files (mods, resource packs, shaders, config). It pre-downloads verified CDN files, creates a private archived instance, uploads, then activates it; failures leave the private archived record for review. Unsupported root/extra paths, non-Modrinth CDN sources, and folder-ZIP export fail explicitly. Native import/export still requires live validation; import is only in the create-instance form.
+
+Added optional native Discord IPC presence (when enabled on the instance), experimental AppCDS for Java 19+ Vanilla/Fabric, and stable-only copy of selected legacy user data on first launch. Old data is preserved; preview stays isolated. The copy refuses conflicting native data, symlinks/reparse points, locked worlds, and changed files; no automatic merge. GPU preference, other legacy mod-specific data, and end-to-end migration tests remain pending. The original bridge startup no longer attempts a native update during handoff.
