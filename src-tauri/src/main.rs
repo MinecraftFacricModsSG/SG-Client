@@ -25,6 +25,7 @@ mod legacy_data;
 mod java_settings;
 mod storage;
 mod download_limit;
+mod transfer;
 mod gpu;
 const API: &str = "https://api-sgclient.carlitossg.com";
 

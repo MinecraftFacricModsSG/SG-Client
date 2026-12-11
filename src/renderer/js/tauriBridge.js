@@ -19,8 +19,8 @@ function subscribe(channel,cb){
  if(channel!=='launch:progress')return()=>{};
  let offs=[],done=false;
  const listen=(name,fn)=>window.__TAURI__.event.listen(name,e=>fn(e.payload)).then(off=>{if(done)off();else offs.push(off);}).catch(()=>{});
- listen('native-launch-progress',p=>{cb(p);if(['playing','exited','error'].includes(p.phase))launchedHere.delete(p.instanceId);});
- for(const [name,stage] of [['native-game-progress','Minecraft'],['native-cache-progress','Archivos cifrados']])listen(name,p=>{if(launchedHere.has(p.id))cb({instanceId:p.id,phase:'downloading',done:p.done,total:p.total,message:(p.stage||stage)+' · '+p.done+'/'+p.total});});
+ listen('native-launch-progress',p=>{cb(p);if(['playing','exited','error','crashed'].includes(p.phase))launchedHere.delete(p.instanceId);});
+ for(const [name,stage] of [['native-game-progress','Minecraft'],['native-cache-progress','Archivos cifrados']])listen(name,p=>{if(launchedHere.has(p.id))cb({...p,instanceId:p.id,phase:'downloading',stage:p.stage||stage,message:p.stage||stage});});
  return()=>{done=true;offs.forEach(off=>off());offs=[];};
 }
 

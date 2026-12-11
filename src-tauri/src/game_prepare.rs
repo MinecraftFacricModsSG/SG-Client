@@ -76,7 +76,7 @@ async fn valid_file(path:&Path,h:&str,size:Option<u64>)->bool{
  loop{match file.read(&mut b).await{Ok(0)=>break,Ok(n)=>digest.update(&b[..n]),Err(_)=>return false}}
  hex::encode(digest.finalize())==h
 }
-async fn one(c:Client,root:PathBuf,d:Download)->Result<bool,String>{
+async fn one(c:Client,root:PathBuf,d:Download,counter:crate::transfer::Counter)->Result<bool,String>{
  let h=match d.sha{Some(h)=>h,None=>{let b=bytes(&c,&format!("{}.sha1",d.url),4096).await?;let s=std::str::from_utf8(&b).map_err(|_|"Checksum inválido.")?;hash(s.split_whitespace().next().unwrap_or(""))?}};
  let dest=parent(&root,&d.relative).await?;
  if valid_file(&dest,&h,d.size).await{return Ok(true);}
@@ -88,7 +88,7 @@ async fn one(c:Client,root:PathBuf,d:Download)->Result<bool,String>{
   if !r.status().is_success(){return Err(format!("Descarga: HTTP {}.",r.status().as_u16()));}
   let mut out=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).await.map_err(|_|"No se pudo crear archivo temporal.")?;
   let mut digest=Sha1::new();let mut n=0u64;
-  while let Some(chunk)=r.chunk().await.map_err(|_|"Descarga incompleta.")?{n+=chunk.len() as u64;if n>MAX_FILE||d.size.is_some_and(|s|n>s){return Err("Tamaño de descarga inválido.".into());}crate::download_limit::pace(rate,chunk.len()).await;digest.update(&chunk);out.write_all(&chunk).await.map_err(|_|"Error escribiendo archivo.")?;}
+  while let Some(chunk)=r.chunk().await.map_err(|_|"Descarga incompleta.")?{counter.add(chunk.len());n+=chunk.len() as u64;if n>MAX_FILE||d.size.is_some_and(|s|n>s){return Err("Tamaño de descarga inválido.".into());}crate::download_limit::pace(rate,chunk.len()).await;digest.update(&chunk);out.write_all(&chunk).await.map_err(|_|"Error escribiendo archivo.")?;}
   if hex::encode(digest.finalize())!=h||d.size.is_some_and(|s|s!=n){return Err("Archivo descargado no coincide con SHA-1 o tamaño.".into());}
   out.sync_all().await.map_err(|_|"No se pudo guardar archivo.")?;drop(out);
   fs::rename(&tmp,&dest).await.map_err(|_|"No se pudo instalar archivo verificado.")?;
@@ -99,18 +99,29 @@ async fn one(c:Client,root:PathBuf,d:Download)->Result<bool,String>{
 }
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
-struct Progress{ id:String,stage:String,done:usize,total:usize,reused:usize }
+struct Progress{ id:String,stage:String,done:usize,total:usize,reused:usize,#[serde(flatten)] transfer:crate::transfer::Transfer }
 async fn batch(app:&AppHandle,c:&Client,root:&Path,id:&str,stage:&str,list:Vec<Download>)->Result<(usize,usize),String>{
  let mut unique=HashMap::<PathBuf,Download>::new();
  for d in list{if let Some(old)=unique.get(&d.relative){if old.sha!=d.sha||old.url!=d.url{return Err("Destinos de descarga incompatibles.".into());}}else{unique.insert(d.relative.clone(),d);}}
- let total=unique.len();let mut iter=unique.into_values();let mut jobs=JoinSet::new();let mut p=Progress{id:id.into(),stage:stage.into(),done:0,total,reused:0};
+ let total=unique.len();let total_bytes=unique.values().try_fold(0u64,|n,d|Some(n.checked_add(d.size?)?));
+ let mut meter=crate::transfer::Meter::new();let mut reused_bytes=0u64;let mut verified_bytes=0u64;
+ let mut iter=unique.into_values();let mut jobs=JoinSet::new();let mut p=Progress{id:id.into(),stage:stage.into(),done:0,total,reused:0,transfer:meter.sample(total_bytes,0,0,false)};
  let _=app.emit("native-game-progress",p.clone());
- for _ in 0..WORKERS{if let Some(d)=iter.next(){jobs.spawn(one(c.clone(),root.to_owned(),d));}}
+ let shared_counter=meter.counter.clone();
+ let spawn=|jobs:&mut JoinSet<(Result<bool,String>,u64)>,d:Download|{let c=c.clone();let root=root.to_owned();let counter=shared_counter.clone();let size=d.size.unwrap_or(0);jobs.spawn(async move{(one(c,root,d,counter).await,size)});};
+ // Clone the counter outside the closure so the meter can be sampled independently.
+ let mut tick=tokio::time::interval(Duration::from_millis(500));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+ for _ in 0..WORKERS{if let Some(d)=iter.next(){spawn(&mut jobs,d);}}
  let mut error=None;
- while let Some(result)=jobs.join_next().await{
-  match result{Ok(Ok(reused))=>{p.done+=1;p.reused+=usize::from(reused);let _=app.emit("native-game-progress",p.clone());},Ok(Err(e))=>{error=Some(e);},Err(_)=>{error=Some("Descarga interrumpida.".into());}}
-  if error.is_none(){if let Some(d)=iter.next(){jobs.spawn(one(c.clone(),root.to_owned(),d));}}
+ while !jobs.is_empty(){
+  tokio::select!{
+   _=tick.tick()=>{p.transfer=meter.sample(total_bytes,reused_bytes,verified_bytes,false);let _=app.emit("native-game-progress",p.clone());},
+   result=jobs.join_next()=>{match result{Some(Ok((Ok(reused),size)))=>{p.done+=1;verified_bytes+=size;if reused{p.reused+=1;reused_bytes+=size;}},Some(Ok((Err(e),_)))=>{error=Some(e);},Some(Err(_))=>{error=Some("Descarga interrumpida.".into());},None=>break}
+    if error.is_none(){if let Some(d)=iter.next(){spawn(&mut jobs,d);}}
+   }
+  }
  }
+ p.transfer=meter.sample(total_bytes,reused_bytes,verified_bytes,true);let _=app.emit("native-game-progress",p.clone());
  if let Some(e)=error{return Err(e);}
  Ok((total,p.reused))
 }
@@ -190,7 +201,7 @@ async fn install_loader(app:&AppHandle,c:&Client,root:&Path,id:&str,loader:&str,
  fs::write(vanilla_path,serde_json::to_vec(vanilla).map_err(|_|"Perfil vanilla inválido.")?).await.map_err(|_|"No se pudo guardar perfil vanilla.")?;
  let profiles=root.join("launcher_profiles.json");
  if !profiles.exists(){fs::write(&profiles,b"{\"profiles\":{},\"settings\":{}}").await.map_err(|_|"No se pudo preparar launcher_profiles.")?;}
- let _=app.emit("native-game-progress",Progress{id:id.into(),stage:format!("Instalando {loader}"),done:0,total:1,reused:0});
+ let _=app.emit("native-game-progress",Progress{id:id.into(),stage:format!("Instalando {loader}"),done:0,total:1,reused:0,transfer:Default::default()});
  // Run only the hash-verified official installer, not a renderer-supplied command.
  let run=|flag:&str|{
   let mut command=tokio::process::Command::new(java.with_file_name("java.exe"));
@@ -210,7 +221,7 @@ async fn install_loader(app:&AppHandle,c:&Client,root:&Path,id:&str,loader:&str,
  let actual:Value=serde_json::from_slice(&raw).map_err(|_|"Perfil instalado inválido.")?;
  if actual!=expected{return Err("El perfil instalado difiere del perfil oficial del instalador.".into());}
  generated_libraries(root,&expected).await?;
- let _=app.emit("native-game-progress",Progress{id:id.into(),stage:format!("Instalando {loader}"),done:1,total:1,reused:0});
+ let _=app.emit("native-game-progress",Progress{id:id.into(),stage:format!("Instalando {loader}"),done:1,total:1,reused:0,transfer:Default::default()});
  Ok(expected)
 }
 async fn vanilla(c:&Client,mc:&str)->Result<Value,String>{
