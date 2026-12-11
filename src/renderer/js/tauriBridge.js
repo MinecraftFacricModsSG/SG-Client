@@ -3,7 +3,7 @@
 'use strict';
 if(window.sg || !window.__TAURI__)return;
 const invoke=window.__TAURI__.core.invoke;
-const config={apiBaseUrl:'https://api-sgclient.carlitossg.com',appVersion:'2.0.0',appName:'SG-Client'};
+const config={apiBaseUrl:'https://api-sgclient.carlitossg.com',appVersion:'2.0.1',appName:'SG-Client'};
 const pending='Esta función no está disponible en esta versión.';
 const fail=e=>({ok:false,error:String(e?.message||e)});
 const wrap=async(fn,key)=>{try{const v=await fn();return key?{ok:true,[key]:v}:{ok:true,...v};}catch(e){return fail(e);}};
@@ -299,6 +299,7 @@ window.sg = {
     }
   },
   completeStartup:()=>invoke('bridge_ready'),
+  cleanupElectron:()=>invoke('cleanup_electron'),
   updater: {
     install: () => dispatch('update:install'),
     onInstalling: (callback) => subscribe('update:installing', callback)

@@ -2222,5 +2222,5 @@ document.addEventListener('DOMContentLoaded', () => {
   window.sg.instances.running().then((r) => {
     if (r && r.ok) r.running.forEach((x) => {state.runningIds.add(x.id);state.instanceProgress.set(x.id,{phase:'playing',startedAt:x.startedAt});});
   }).catch(() => {});
-  checkSession().then(()=>{if(window.sg.nativePreview){window.sg.updater.install().then(r=>{if(r?.ok===false) console.warn('Update check unavailable');}).catch(()=>{});}}).catch(e=>showToast(e.message||String(e),'error'));
+  checkSession().then(async()=>{if(window.sg.nativePreview){await window.sg.cleanupElectron().catch(()=>{});window.sg.updater.install().then(r=>{if(r?.ok===false) console.warn('Update check unavailable');}).catch(()=>{});}}).catch(e=>showToast(e.message||String(e),'error'));
 });

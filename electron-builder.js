@@ -29,6 +29,7 @@ module.exports = {
   nsis: {
     oneClick: true,
     perMachine: false,
+    deleteAppDataOnUninstall: false,
     artifactName: 'SG-Client-Setup.exe',
     shortcutName: 'SG-Client',
     uninstallDisplayName: 'SG-Client'
