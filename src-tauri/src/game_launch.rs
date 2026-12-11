@@ -89,8 +89,8 @@ async fn materialize(id:&str,stage:&Stage,manifest:&Value,key:&[u8],loader:&str)
   let category=raw.split('/').next().unwrap_or("");
   // Unsupported extra paths and active shader/pack semantics must not be silently skipped.
   if !["mods","resourcepacks","shaderpacks","config"].contains(&category)||original.components().count()<2||row["active"].as_bool()==Some(true){return Err("El manifiesto contiene una categoría o activación automática todavía no compatible con esta alpha.".into());}
-  if category=="mods"&&(loader!="fabric"||folder){return Err("Mods incompatibles con el motor de prueba.".into());}
-  let rel=match category{"mods"=>PathBuf::from(".active-mods").join(format!("{sha}.jar")),"resourcepacks"=>PathBuf::from("resourcepacks").join(if folder{sha.clone()}else{format!("{sha}.zip")}),_=>original};
+  if category=="mods"&&(!["fabric","forge","neoforge"].contains(&loader)||folder){return Err("Mods incompatibles con el motor de prueba.".into());}
+  let rel=match category{"mods"=>PathBuf::from(if loader=="fabric"{".active-mods"}else{"mods"}).join(format!("{sha}.jar")),"resourcepacks"=>PathBuf::from("resourcepacks").join(if folder{sha.clone()}else{format!("{sha}.zip")}),_=>original};
   if !paths.insert(rel.to_string_lossy().to_lowercase()){return Err("El manifiesto contiene destinos duplicados.".into());}
   let path=game_prepare::parent(&stage.root,&rel).await?;
   if category=="config"&&folder{return Err("Las carpetas ZIP de configuración aún no están disponibles.".into());}
@@ -200,7 +200,7 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  let i=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}")),"Instancia").await?;
  if i["canPlay"].as_bool()!=Some(true)||i["archived"].as_bool()==Some(true){return Err("Esta cuenta no tiene permiso para jugar.".into());}
  let loader=i["loader"].as_str().unwrap_or(if i["fabricVersion"].as_str().is_some_and(|s|!s.is_empty()){"fabric"}else{"vanilla"});
- if !["vanilla","fabric"].contains(&loader){return Err("Forge/NeoForge aún requieren sus procesadores nativos.".into());}
+ if !["vanilla","fabric","forge","neoforge"].contains(&loader){return Err("Loader no compatible.".into());}
  let mc=i["mcVersion"].as_str().unwrap_or("");let parts:Vec<_>=mc.split('.').collect();
  if parts.first()!=Some(&"1")||parts.get(1).and_then(|s|s.parse::<u32>().ok()).unwrap_or(0)<20{return Err("El arranque experimental requiere Minecraft 1.20 o posterior (serie 1.x).".into());}
  event(app,id,"checking","Preparando Java y Minecraft…");

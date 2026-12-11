@@ -14,8 +14,9 @@ struct File{hash:String,size:Option<u64>,url:Option<Url>}
 #[serde(rename_all="camelCase")]
 struct Progress{id:String,done:usize,total:usize,reused:usize,downloaded:usize}
 fn file_url(raw:&str)->Option<Url>{
- if !raw.starts_with("/api/")||raw.starts_with("//")||raw.contains('\\'){return None;}
- let u=Url::parse(&format!("{API}{raw}")).ok()?;
+ if raw.starts_with("//")||raw.contains('\\'){return None;}
+ let u=if raw.starts_with("/api/"){Url::parse(&format!("{API}{raw}")).ok()?}else{Url::parse(raw).ok()?};
+ if !u.path().starts_with("/api/"){return None;}
  if u.scheme()=="https"&&u.host_str()==Some("api-sgclient.carlitossg.com")&&u.port_or_known_default()==Some(443)&&u.username().is_empty()&&u.password().is_none(){Some(u)}else{None}
 }
 fn files(manifest:&Value)->Result<Vec<File>,String>{
@@ -28,7 +29,7 @@ fn files(manifest:&Value)->Result<Vec<File>,String>{
   if !seen.insert(hash.clone()){continue;}
   let size=row["size"].as_u64().filter(|s|*s>0);
   if size.is_some_and(|s|s>MAX_FILE){return Err("Un archivo excede el límite provisional de 128 MiB.".into());}
-  let url=row["downloadPath"].as_str().and_then(file_url);
+  let url=["fallbackUrl","url","downloadPath"].iter().find_map(|k|row[*k].as_str().and_then(file_url));
   result.push(File{hash,size,url});
  }
  Ok(result)

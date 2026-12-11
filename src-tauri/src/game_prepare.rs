@@ -129,7 +129,7 @@ fn libraries(profile:&Value)->Result<Vec<Download>,String>{
  let libs=profile["libraries"].as_array().ok_or("Librerías inválidas.")?;
  for lib in libs{
   if !allowed(&lib["rules"]){continue;}
-  if let Some(a)=lib.pointer("/downloads/artifact"){let rel=PathBuf::from("libraries").join(safe_relative(field(a,"path")?)?);list.push(download(a,rel)?);}
+  if let Some(a)=lib.pointer("/downloads/artifact"){if a["url"].as_str().is_some_and(|s|!s.is_empty()){let rel=PathBuf::from("libraries").join(safe_relative(field(a,"path")?)?);list.push(download(a,rel)?);}}
   else if let (Some(name),Some(base))=(lib["name"].as_str(),lib["url"].as_str()){
    let parts:Vec<_>=name.split(':').collect();if !(3..=4).contains(&parts.len())||parts.iter().any(|x|!valid_version(x)){return Err("Coordenada Maven inválida.".into());}
    let filename=format!("{}-{}{}.jar",parts[1],parts[2],parts.get(3).map(|s|format!("-{s}")).unwrap_or_default());
@@ -144,6 +144,73 @@ fn libraries(profile:&Value)->Result<Vec<Download>,String>{
   }
  }
  Ok(list)
+}
+async fn generated_libraries(root:&Path,profile:&Value)->Result<Vec<PathBuf>,String>{
+ let mut result=Vec::new();
+ for lib in profile["libraries"].as_array().ok_or("Perfil de loader sin librerías.")?{
+  if !allowed(&lib["rules"]){continue;}
+  if let Some(a)=lib.pointer("/downloads/artifact"){
+   if a["url"].as_str().is_some_and(|s|!s.is_empty()){continue;}
+   let rel=PathBuf::from("libraries").join(safe_relative(field(a,"path")?)?);
+   let path=parent(root,&rel).await?;let m=fs::symlink_metadata(&path).await.map_err(|_|"Falta una librería generada por el instalador.")?;
+   if !m.file_type().is_file()||m.len()==0||m.len()>MAX_FILE||a["size"].as_u64().is_some_and(|n|n>0&&n!=m.len()){return Err("Librería generada inválida.".into());}
+   if let Some(h)=a["sha1"].as_str().filter(|s|!s.is_empty()){if !valid_file(&path,&hash(h)?,None).await{return Err("Hash de librería generada incorrecto.".into());}}
+   result.push(path);
+  }
+ }
+ Ok(result)
+}
+fn installer_profile(jar:&Path,mc:&str)->Result<Value,String>{
+ use std::io::Read;
+ let file=std::fs::File::open(jar).map_err(|_|"Instalador no disponible.")?;
+ let mut z=zip::ZipArchive::new(file).map_err(|_|"Instalador inválido.")?;
+ fn entry(z:&mut zip::ZipArchive<std::fs::File>,name:&str)->Result<Value,String>{
+  let mut e=z.by_name(name).map_err(|_|"Perfil de instalador ausente.")?;
+  if e.size()>4*1024*1024{return Err("Perfil demasiado grande.".into());}
+  let mut bytes=Vec::new();(&mut e).take(4*1024*1024+1).read_to_end(&mut bytes).map_err(|_|"Perfil ilegible.")?;
+  if bytes.len()>4*1024*1024{return Err("Perfil demasiado grande.".into());}
+  serde_json::from_slice(&bytes).map_err(|_|"Perfil inválido.".into())
+ }
+ let expected=entry(&mut z,"version.json")?;let install=entry(&mut z,"install_profile.json")?;
+ version(field(&expected,"id")?)?;field(&expected,"mainClass")?;
+ if expected["inheritsFrom"]!=mc||install["minecraft"].as_str().is_some_and(|s|s!=mc){return Err("El instalador no corresponde a Minecraft.".into());}
+ Ok(expected)
+}
+async fn install_loader(app:&AppHandle,c:&Client,root:&Path,id:&str,loader:&str,mc:&str,lv:&str,vanilla:&Value,java:&Path)->Result<Value,String>{
+ let relative=PathBuf::from("installers").join(loader).join(mc).join(lv).join("installer.jar");
+ batch(app,c,root,id,"Instalador de mods",vec![Download{url:forge_url(loader,mc,lv)?,relative:relative.clone(),sha:None,size:None}]).await?;
+ let jar=root.join(relative);let copy=jar.clone();let mc_copy=mc.to_owned();
+ let expected=tokio::task::spawn_blocking(move||installer_profile(&copy,&mc_copy)).await.map_err(|_|"No se pudo leer instalador.")??;
+ let target_id=version(field(&expected,"id")?)?;
+ let target=parent(root,&PathBuf::from("versions").join(target_id).join(format!("{target_id}.json"))).await?;
+ // The installer's embedded version profile is the reference. Do not trust edited local metadata.
+ if let Ok(bytes)=fs::read(&target).await{if bytes.len()<4*1024*1024{if let Ok(old)=serde_json::from_slice::<Value>(&bytes){if old==expected&&generated_libraries(root,&expected).await.is_ok(){return Ok(expected);}}}}
+ let vanilla_path=parent(root,&PathBuf::from("versions").join(mc).join(format!("{mc}.json"))).await?;
+ fs::write(vanilla_path,serde_json::to_vec(vanilla).map_err(|_|"Perfil vanilla inválido.")?).await.map_err(|_|"No se pudo guardar perfil vanilla.")?;
+ let profiles=root.join("launcher_profiles.json");
+ if !profiles.exists(){fs::write(&profiles,b"{\"profiles\":{},\"settings\":{}}").await.map_err(|_|"No se pudo preparar launcher_profiles.")?;}
+ let _=app.emit("native-game-progress",Progress{id:id.into(),stage:format!("Instalando {loader}"),done:0,total:1,reused:0});
+ // Run only the hash-verified official installer, not a renderer-supplied command.
+ let run=|flag:&str|{
+  let mut command=tokio::process::Command::new(java.with_file_name("java.exe"));
+  command.arg("-Djava.awt.headless=true").arg("-jar").arg(&jar).arg(flag).arg(root).current_dir(jar.parent().unwrap_or(root))
+   .env_remove("JAVA_TOOL_OPTIONS").env_remove("JDK_JAVA_OPTIONS").env_remove("_JAVA_OPTIONS")
+   .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+  command
+ };
+ let mut cmd=run("--installClient");
+ let result=tokio::time::timeout(Duration::from_secs(900),cmd.status()).await.map_err(|_|"El instalador excedió el tiempo límite.")?.map_err(|_|"No se pudo abrir instalador Java.")?;
+ if !result.success(){if loader!="neoforge"{return Err("El instalador oficial Forge falló.".into());}
+  let mut retry=run("--install-client");let status=tokio::time::timeout(Duration::from_secs(900),retry.status()).await.map_err(|_|"El instalador excedió el tiempo límite.")?.map_err(|_|"No se pudo abrir instalador Java.")?;
+  if !status.success(){return Err("El instalador oficial NeoForge falló.".into());}
+ }
+ let raw=fs::read(&target).await.map_err(|_|"El instalador no creó el perfil.")?;
+ if raw.len()>4*1024*1024{return Err("Perfil instalado demasiado grande.".into());}
+ let actual:Value=serde_json::from_slice(&raw).map_err(|_|"Perfil instalado inválido.")?;
+ if actual!=expected{return Err("El perfil instalado difiere del perfil oficial del instalador.".into());}
+ generated_libraries(root,&expected).await?;
+ let _=app.emit("native-game-progress",Progress{id:id.into(),stage:format!("Instalando {loader}"),done:1,total:1,reused:0});
+ Ok(expected)
 }
 async fn vanilla(c:&Client,mc:&str)->Result<Value,String>{
  let m=metadata(c,MANIFEST,None).await?;
@@ -218,15 +285,20 @@ pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prep
   if child["inheritsFrom"]!=mc{return Err("Perfil Fabric incompatible.".into());}
   profile=merge(&v,&child)?;
  }
+ let component=version(v.pointer("/javaVersion/component").and_then(Value::as_str).unwrap_or("jre-legacy"))?;
+ let java=root.join("runtimes").join(component).join("bin/javaw.exe");
+ let client_path=PathBuf::from("versions").join(mc).join(format!("{mc}.jar"));
+ let client_download=download(v.pointer("/downloads/client").ok_or("Cliente de Minecraft no disponible.")?,client_path.clone())?;
+ if loader=="forge"||loader=="neoforge"{
+  batch(app,c,&root,id,"Minecraft",vec![client_download.clone()]).await?;
+  let child=install_loader(app,c,&root,id,loader,mc,lv,&v,&java).await?;
+  profile=merge(&v,&child)?;installer=true;
+ }
  let mut libs=libraries(&profile)?;let natives=native_archives(&profile)?;
  let mut classpath:Vec<PathBuf>=libs.iter().filter(|d|!natives.contains(&d.relative)).map(|d|root.join(&d.relative)).collect();
- if loader=="forge"||loader=="neoforge"{
-  let url=forge_url(loader,mc,lv)?;
-  libs.push(Download{url,relative:PathBuf::from("installers").join(loader).join(mc).join(lv).join("installer.jar"),sha:None,size:None});installer=true;
- }
- let client_path=PathBuf::from("versions").join(mc).join(format!("{mc}.jar"));
+ if installer{classpath.extend(generated_libraries(&root,&profile).await?);}
  classpath.push(root.join(&client_path));
- libs.push(download(v.pointer("/downloads/client").ok_or("Cliente de Minecraft no disponible.")?,client_path)?);
+ libs.push(client_download);
  let a=batch(&app,&c,&root,&id,"Librerías y cliente",libs).await?;sums.0+=a.0;sums.1+=a.1;
  let idx=v.get("assetIndex").ok_or("Índice de assets no disponible.")?;
  let asset_id=version(field(idx,"id")?)?;
@@ -236,8 +308,6 @@ pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prep
  if objs.len()>100000{return Err("Demasiados assets.".into());}
  for o in objs.values(){let h=hash(field(o,"hash")?)?;let rel=format!("assets/objects/{}/{}",&h[..2],h);assets.push(Download{url:format!("https://resources.download.minecraft.net/{}/{}",&h[..2],h),relative:PathBuf::from(rel),sha:Some(h),size:o["size"].as_u64()});}
  let a=batch(&app,&c,&root,&id,"Assets",assets).await?;sums.0+=a.0;sums.1+=a.1;
- let component=version(v.pointer("/javaVersion/component").and_then(Value::as_str).unwrap_or("jre-legacy"))?;
- let java=root.join("runtimes").join(component).join("bin/javaw.exe");
  let native_jars=natives.iter().map(|p|root.join(p)).collect();
  Ok(Prepared{root,java,profile,classpath,native_jars,asset_id:asset_id.to_owned(),summary:json!({"files":sums.0,"reused":sums.1,"loader":loader,"installerDownloaded":installer,"launchReady":false})})
 }
