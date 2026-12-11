@@ -44,11 +44,13 @@ async fn verified(path:&Path,hash:&str,key:&[u8])->bool{
 async fn download(client:&Client,file:&File)->Result<Vec<u8>,String>{
  let url=file.url.clone().ok_or("No hay URL directa compatible para este archivo.")?;
  // Links are signed; don't send account bearer tokens to file servers.
- let mut res=client.get(url).timeout(Duration::from_secs(180)).send().await.map_err(|_|"Error de conexión al descargar.")?;
+ let rate=crate::download_limit::rate();
+ let mut res=client.get(url).timeout(crate::download_limit::timeout(rate,180,MAX_FILE)).send().await.map_err(|_|"Error de conexión al descargar.")?;
  if !res.status().is_success(){return Err(format!("Descarga: HTTP {}.",res.status().as_u16()));}
  if res.content_length().is_some_and(|s|s>MAX_FILE){return Err("Descarga demasiado grande.".into());}
  let mut bytes=Vec::new();while let Some(c)=res.chunk().await.map_err(|_|"Descarga incompleta.")?{
   if bytes.len() as u64+c.len() as u64>MAX_FILE{return Err("Descarga demasiado grande.".into());}
+  crate::download_limit::pace(rate,c.len()).await;
   bytes.extend_from_slice(&c);
  }
  if file.size.is_some_and(|s|s!=bytes.len() as u64)||!cache_crypto::hash_matches(&bytes,&file.hash){return Err("El archivo no coincide con su hash o tamaño.".into());}

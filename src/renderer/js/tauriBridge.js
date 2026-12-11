@@ -58,6 +58,7 @@ async function dispatch(channel,...args){
  case 'app:clear-cache':return wrap(()=>invoke('storage_clean',{action:'cache',id:null}));
  case 'app:open-game-folder':return wrap(()=>invoke('storage_open'));
  case 'lan:status':return {ok:true,status:{enabled:false,peers:[],receivedBytes:0,servedBytes:0}};
+ case 'system:gpu':return wrap(()=>invoke('gpu_report'),'report');
  case 'system:info':return wrap(()=>invoke('native_system_info'));
  case 'instances:create':return wrap(()=>mutate('instance-create',null,null,args[0],'instance'));
  case 'instances:update':return wrap(()=>mutate('instance-update',args[0],null,args[1],'instance'));

@@ -82,12 +82,13 @@ async fn one(c:Client,root:PathBuf,d:Download)->Result<bool,String>{
  if valid_file(&dest,&h,d.size).await{return Ok(true);}
  if let Ok(m)=fs::symlink_metadata(&dest).await{if !m.file_type().is_file(){return Err("Destino local no seguro.".into());}}
  let tmp=dest.with_extension(format!("sg-{:016x}.part",rand::random::<u64>()));
+ let rate=crate::download_limit::rate();
  let result=async{
-  let mut r=c.get(trusted(&d.url)?).timeout(Duration::from_secs(240)).send().await.map_err(|_|"No se pudo descargar archivo.")?;
+  let mut r=c.get(trusted(&d.url)?).timeout(crate::download_limit::timeout(rate,240,MAX_FILE)).send().await.map_err(|_|"No se pudo descargar archivo.")?;
   if !r.status().is_success(){return Err(format!("Descarga: HTTP {}.",r.status().as_u16()));}
   let mut out=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).await.map_err(|_|"No se pudo crear archivo temporal.")?;
   let mut digest=Sha1::new();let mut n=0u64;
-  while let Some(chunk)=r.chunk().await.map_err(|_|"Descarga incompleta.")?{n+=chunk.len() as u64;if n>MAX_FILE||d.size.is_some_and(|s|n>s){return Err("Tamaño de descarga inválido.".into());}digest.update(&chunk);out.write_all(&chunk).await.map_err(|_|"Error escribiendo archivo.")?;}
+  while let Some(chunk)=r.chunk().await.map_err(|_|"Descarga incompleta.")?{n+=chunk.len() as u64;if n>MAX_FILE||d.size.is_some_and(|s|n>s){return Err("Tamaño de descarga inválido.".into());}crate::download_limit::pace(rate,chunk.len()).await;digest.update(&chunk);out.write_all(&chunk).await.map_err(|_|"Error escribiendo archivo.")?;}
   if hex::encode(digest.finalize())!=h||d.size.is_some_and(|s|s!=n){return Err("Archivo descargado no coincide con SHA-1 o tamaño.".into());}
   out.sync_all().await.map_err(|_|"No se pudo guardar archivo.")?;drop(out);
   fs::rename(&tmp,&dest).await.map_err(|_|"No se pudo instalar archivo verificado.")?;

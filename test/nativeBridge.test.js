@@ -33,3 +33,5 @@ test('actual running records and playtime pass through',async()=>{
 test('unported operations fail explicitly',async()=>{const {sg}=setup(async()=>{throw Error('unexpected');});await assert.rejects(sg.storage.move({}),/aún no está migrada/);});
 
 test('removed screenshot and analytics features are not exposed by native bridge',()=>{const {sg}=setup(()=>{});assert.equal(sg.screenshots,undefined);assert.equal(sg.analytics,undefined);});
+
+test('settings and maintenance reach native commands',async()=>{const {sg,calls}=setup(async(c)=>c==='java_status'?{installed:[]}:{});assert.equal((await sg.java.status()).ok,true);await sg.instances.repair('abc');assert.deepEqual(calls[1],['storage_clean',{action:'instance-cache',id:'abc'}]);});
