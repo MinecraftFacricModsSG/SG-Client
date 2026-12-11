@@ -268,6 +268,7 @@ fn native_archives(profile:&Value)->Result<Vec<PathBuf>,String>{
   if let Some(classifier)=lib.pointer("/natives/windows").and_then(Value::as_str){let k=classifier.replace("${arch}","64");let a=lib["downloads"]["classifiers"].get(&k).ok_or("Librería nativa no encontrada.")?;out.push(PathBuf::from("libraries").join(safe_relative(field(a,"path")?)?));}
  }Ok(out)
 }
+fn vanilla_on_classpath(loader:&str)->bool{loader!="neoforge"}
 pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prepared,String>{
  if !cfg!(all(target_os="windows",target_arch="x86_64")){return Err("Windows x64 requerido.".into());}
  let mc=version(field(i,"mcVersion")?)?;
@@ -299,7 +300,9 @@ pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prep
  let mut libs=libraries(&profile)?;let natives=native_archives(&profile)?;
  let mut classpath:Vec<PathBuf>=libs.iter().filter(|d|!natives.contains(&d.relative)).map(|d|root.join(&d.relative)).collect();
  if installer{classpath.extend(generated_libraries(&root,&profile).await?);}
- classpath.push(root.join(&client_path));
+ // NeoForge's production client provider loads the generated SRG client itself.
+ // Adding the original Mojang jar creates a second automatic module (_1._21._1).
+ if vanilla_on_classpath(loader){classpath.push(root.join(&client_path));}
  libs.push(client_download);
  let a=batch(&app,&c,&root,&id,"Librerías y cliente",libs).await?;sums.0+=a.0;sums.1+=a.1;
  let idx=v.get("assetIndex").ok_or("Índice de assets no disponible.")?;
@@ -330,5 +333,6 @@ mod tests{
  use super::*;
  #[test]fn rejects_unsafe_paths(){for p in ["../x","C:/x","a\\b","a/CON.txt","a/../b","a//b","a/x."]{assert!(safe_relative(p).is_err(),"{p}");}assert!(safe_relative("a/b.jar").is_ok());}
  #[test]fn trusted_origins(){assert!(trusted(MANIFEST).is_ok());assert!(trusted("https://piston-meta.mojang.com.evil.example/a").is_err());assert!(trusted("http://piston-meta.mojang.com/a").is_err());}
+ #[test]fn neoforge_does_not_load_unpatched_client(){assert!(!vanilla_on_classpath("neoforge"));for loader in ["vanilla","fabric","forge"]{assert!(vanilla_on_classpath(loader));}}
  #[test]fn loader_compatibility(){assert!(forge_url("forge","1.21.1","52.1.0").unwrap().ends_with("forge-1.21.1-52.1.0-installer.jar"));assert!(forge_url("neoforge","1.21.1","21.1.99").is_ok());assert!(forge_url("neoforge","1.21.1","21.0.99").is_err());}
 }

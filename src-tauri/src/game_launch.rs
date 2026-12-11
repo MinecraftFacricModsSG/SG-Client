@@ -219,9 +219,10 @@ async fn access_allowed(c:&reqwest::Client,token:&str,id:&str,detail:&Value)->Re
 async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,session:Session,stage:Stage,reservation:Reservation){
  let c=auth::http().ok();let started=Instant::now();let mut verify=Instant::now();let mut heartbeat=Instant::now();
  if let Some(c)=&c{server_event(c,&session.backend_token,&id,"start").await;server_event(c,&session.backend_token,&id,"launch-event").await;}
+ let mut crashed=false;
  let message=loop{
   if stop.load(Ordering::Acquire){let _=child.kill().await;break "Minecraft detenido.";}
-  match child.try_wait(){Ok(Some(_))=>break "Minecraft cerrado.",Err(_)=>{let _=child.kill().await;break "No se pudo supervisar Minecraft.";},Ok(None)=>{}}
+  match child.try_wait(){Ok(Some(status))=>{if !status.success(){crashed=true;break "Minecraft terminó con un error. Consulta los logs de la instancia.";}break "Minecraft cerrado.";},Err(_)=>{let _=child.kill().await;break "No se pudo supervisar Minecraft.";},Ok(None)=>{}}
   if let Some(c)=&c{
    if verify.elapsed()>=Duration::from_secs(60){
     verify=Instant::now();
@@ -241,7 +242,7 @@ async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,se
  if let Some(c)=&c{server_event(c,&session.backend_token,&id,"stop").await;}
  record_time(&id,started.elapsed().as_millis() as u64);
  let _=fs::write(stage.root.join("sg-preview-last.txt"),format!("{message}\nDuración: {} s\n",started.elapsed().as_secs())).await;
- drop(stage);drop(reservation);event(&app,&id,"exited",message);
+ drop(stage);drop(reservation);event(&app,&id,if crashed{"crashed"}else{"exited"},message);
  let rpc_games=app.state::<GameState>().inner().clone();tauri::async_runtime::spawn(async move{crate::discord::refresh(&rpc_games).await;});
  if !app.state::<GameState>().has_jobs(){if let Some(w)=app.get_webview_window("main"){let _=w.show();}}
 }
