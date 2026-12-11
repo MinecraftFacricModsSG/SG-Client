@@ -1,6 +1,6 @@
 //! Native compatibility candidate for the original Electron hardware hash.
 //! Existing installations always keep their migrated identity. This candidate
-//! is only used for comparison until Windows parity tests have passed.
+//! is used for first login only on a clean installation. Existing vaults are never replaced.
 use sha2::{Digest,Sha256};
 fn fingerprint(host:&str,cpu:&str,mac:&str)->String{
  hex::encode(Sha256::digest(format!("{host}|win32|x64|{cpu}|{mac}").as_bytes()))

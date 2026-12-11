@@ -146,11 +146,11 @@ async fn snapshot(state:&AuthState,v:Option<Vault>)->AccountStatus{
     AccountStatus{prepared:v.is_some(),active_id:active.or_else(||v.as_ref().and_then(|v|v.active_id.clone())),accounts:v.map(|v|v.accounts.into_iter().map(|a|a.profile).collect()).unwrap_or_default(),signed_in:s.is_some(),permissions:s.as_ref().map(|s|s.permissions.clone()).unwrap_or_default()}
 }
 #[tauri::command]
-pub async fn account_status(state:tauri::State<'_,AuthState>)->Result<AccountStatus,String>{let _op=state.operation.try_lock().map_err(|_|"Operación de cuenta en curso.")?;Ok(snapshot(&state,vault::load().ok()).await)}
+pub async fn account_status(state:tauri::State<'_,AuthState>)->Result<AccountStatus,String>{let _op=state.operation.try_lock().map_err(|_|"Operación de cuenta en curso.")?;Ok(snapshot(&state,vault::load_optional()?).await)}
 #[tauri::command]
 pub async fn account_login(state:tauri::State<'_,AuthState>)->Result<AccountStatus,String>{
     let _op=state.operation.try_lock().map_err(|_|"Operación de cuenta en curso.")?;
-    let mut v=vault::load()?;state.cancel.store(false,Ordering::Release);
+    let mut v=vault::for_login()?;state.cancel.store(false,Ordering::Release);
     let client=http()?;let (code,verifier,redirect)=browser_code(&state).await?;
     let ms=exchange(&client,&[("client_id",CLIENT_ID),("grant_type","authorization_code"),("code",&code),("redirect_uri",&redirect),("code_verifier",&verifier),("scope",SCOPE)]).await?;
     let (a,s)=complete(&client,ms,None,&v.hwid).await?;

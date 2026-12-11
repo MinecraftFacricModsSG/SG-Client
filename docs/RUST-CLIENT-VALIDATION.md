@@ -5,9 +5,9 @@
 ## Implemented but still needs real runtime verification
 - Preparation button polish, running panel, context menu and 429 backoff.
 - Modrinth search/install/update, supported .mrpack imports/exports, wardrobe, CSV whitelist import, configuration folder picker, storage, logs and Discord.
-- Hardware identity parity check (Help & feedback). Compares against the existing migrated identity; does not expose or change it. Fresh installations remain gated until parity and migration tests are complete.
+- Hardware identity parity check (Help & feedback). Compares against the existing migrated identity; does not expose or change it. The user confirmed parity on one Windows PC. A clean first login is now implemented, using the compatible hardware algorithm and normal backend authentication; an existing or unreadable vault is never replaced. Existing Electron or alternate native directories require migration.
 ## Release blockers
-- Verify native hardware identity on multiple Windows machines; enable independent first login without changing existing identifiers or bypassing bans.
+- Verify native hardware identity on multiple Windows machines and test independent first login in a clean Windows environment. One successful comparison does not establish universal parity.
 - Complete library folder ZIP upload, drag/drop authorization, config folder updates and full pack compatibility; review banned-mod and integrity parity with original client.
 - Confirm simultaneous games and account lifecycle, failure logs, runtime and migration from clean and existing installations.
 - Provision Tauri signing keys and the separate Ed25519 Electron bridge key; build a stable signed installer and signed manifest in a test channel, verify fallback and existing saves/settings. Do not publish production tags from the alpha branch.

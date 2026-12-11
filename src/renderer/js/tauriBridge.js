@@ -10,7 +10,7 @@ const wrap=async(fn,key)=>{try{const v=await fn();return key?{ok:true,[key]:v}:{
 const read=(op,id,secondary)=>invoke('renderer_read',{op,id:id??null,secondary:secondary??null});
 const status=()=>invoke('account_status');
 const launchedHere=new Set();
-async function account(command,args){try{const s=await invoke(command,args);const profile=s.accounts.find(a=>a.id===s.activeId);return s.signedIn&&profile?{ok:true,profile,permissions:s.permissions}:{ok:false,error:s.prepared?'No hay una sesión activa.':'Importa las cuentas desde Electron antes de usar esta alpha.'};}catch(e){const msg=String(e);return {ok:false,error:msg,banned:msg.includes('bloqueados por SG-Client'),offline:!msg.includes('bloqueados por SG-Client')};}}
+async function account(command,args){try{const s=await invoke(command,args);const profile=s.accounts.find(a=>a.id===s.activeId);return s.signedIn&&profile?{ok:true,profile,permissions:s.permissions}:{ok:false,error:s.prepared?'No hay una sesión activa.':'No hay una sesión guardada.'};}catch(e){const msg=String(e);return {ok:false,error:msg,banned:msg.includes('bloqueados por SG-Client'),offline:!msg.includes('bloqueados por SG-Client')};}}
 // No Minecraft process events are emitted by this alpha. Cache progress is separate.
 function subscribe(channel,cb){
  if(channel==='data:move-progress'){let off,done=false;window.__TAURI__.event.listen('native-data-progress',e=>cb(e.payload)).then(f=>{if(done)f();else off=f;}).catch(()=>{});return()=>{done=true;off?.();};}
@@ -29,7 +29,7 @@ async function mutate(op,first,second,body,key){const v=await invoke('renderer_m
 async function dispatch(channel,...args){
  if(reads[channel]){const [op,key]=reads[channel];return wrap(()=>read(op,args[0]),key);}
  switch(channel){
- case 'auth:silent-login':try{const s=await status();if(!s.prepared)return fail('Importa tus cuentas desde Electron para preparar esta versión de prueba.');if(!s.activeId)return {ok:false};return account('account_switch',{id:s.activeId});}catch(e){return fail(e);}
+ case 'auth:silent-login':try{const s=await status();if(!s.prepared)return {ok:false};if(!s.activeId)return {ok:false};return account('account_switch',{id:s.activeId});}catch(e){return fail(e);}
  case 'auth:start-login':case 'auth:add-account':return account('account_login');
  case 'auth:switch-account':return account('account_switch',{id:args[0]});
  case 'auth:list-accounts':return wrap(status);

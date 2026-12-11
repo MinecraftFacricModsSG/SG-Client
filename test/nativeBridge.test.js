@@ -56,3 +56,5 @@ test('instance menu flips up and stays within viewport with internal scroll',()=
 });
 
 test('modrinth update commands are connected',async()=>{const {sg,calls}=setup(async()=>({updates:[]}));await sg.modrinth.checkUpdates({scope:'abc'});await sg.modrinth.applyUpdate({scope:'abc',libraryId:'def',versionId:'ghi'});assert.equal(calls[0][0],'modrinth_check_updates');assert.equal(calls[1][0],'modrinth_apply_update');});
+
+test('fresh native login opens normally without a migrated vault',async()=>{const {sg,calls}=setup(async c=>c==='account_status'?{prepared:false,accounts:[],activeId:null}:{prepared:true,activeId:'abc',signedIn:true,accounts:[{id:'abc',name:'Player'}],permissions:[]});assert.deepEqual(await sg.auth.silentLogin(),{ok:false});assert.equal((await sg.auth.startLogin()).ok,true);assert.deepEqual(calls.map(c=>c[0]),['account_status','account_login']);});
