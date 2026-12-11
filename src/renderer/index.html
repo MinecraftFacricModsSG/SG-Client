@@ -860,10 +860,13 @@
   <!-- Floating download/launch progress card -->
   <div id="progress-card" class="progress-card hidden">
     <div class="progress-card-body">
-      <div id="progress-card-name" class="progress-card-name"></div>
+      <div class="sg-progress-header"><div id="progress-card-name" class="progress-card-name"></div><button id="btn-progress-close" class="sg-progress-close hidden" type="button" aria-label="Dismiss">×</button></div>
+      <div class="sg-progress-phase"><div id="progress-card-status" class="progress-card-status" role="status"></div><span id="progress-card-pct"></span></div>
       <div class="progress-bar-track"><div id="progress-bar-fill" class="progress-bar-fill"></div></div>
-      <div id="progress-card-status" class="progress-card-status"></div>
-      <button id="btn-view-log" class="btn btn-ghost btn-small progress-card-log-btn hidden">View log</button>
+      <div id="progress-card-detail" class="sg-progress-detail"></div>
+      <div id="progress-card-network" class="sg-progress-network"></div>
+      <div id="progress-card-eta" class="sg-progress-eta"></div>
+      <div class="sg-progress-actions"><button id="btn-view-log" class="btn btn-ghost btn-small progress-card-log-btn hidden">View log</button><button id="btn-progress-retry" class="btn btn-ghost btn-small hidden">Retry</button><button id="btn-progress-copy" class="btn btn-ghost btn-small hidden">Copy error</button></div>
     </div>
     <img id="progress-card-thumb" class="progress-card-thumb" alt="" />
   </div>

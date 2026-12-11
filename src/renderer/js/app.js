@@ -76,6 +76,7 @@ function showToast(message, type = 'success') {
 const SIDEBAR_VIEWS = new Set(['home', 'instance-play', 'instance-form', 'permissions', 'libraries', 'whitelist', 'instance-permissions', 'settings', 'skins']);
 
 function showView(name) {
+  hideInstanceTooltip();
   document.querySelectorAll('.view').forEach((el) => el.classList.remove('active'));
   const target = $(`#view-${name}`);
   if (target) target.classList.add('active');
@@ -224,7 +225,7 @@ function showCrashToast(instanceId, reason) {
 function initCrashToast() {
   $('#btn-crash-toast-log').addEventListener('click', async () => {
     if (!state.crashToastInstanceId) return;
-    const result = await window.sg.instances.openCrashLog(state.crashToastInstanceId);
+    const result = await (window.sg.nativePreview?window.sg.instances.openLog(state.crashToastInstanceId):window.sg.instances.openCrashLog(state.crashToastInstanceId));
     if (!result.ok) alert(result.error);
   });
 
@@ -374,47 +375,49 @@ async function openPlayView(id) {
   if (window.SGF) window.SGF.onPlayView(instance);
 }
 
-function showProgressCard(instance) {
-  const card = $('#progress-card');
-  card.classList.remove('hidden');
-  card.classList.remove('progress-card-error');
-  $('#progress-card-name').textContent = instance.displayName;
-  $('#progress-card-thumb').src = resolveInstanceImageUrl(instance.thumbnail || instance.icon, DEFAULT_ICON);
-  $('#progress-bar-fill').style.width = '5%';
-  $('#progress-card-status').textContent = 'Starting…';
+let progressTimer=null, progressInstanceId=null, progressError='';
+const progressText=(es,en)=>window.i18n?.lang?.()==='es'?es:en;
+function progressBytes(n){if(!Number.isFinite(n)||n<0)return '—';if(n>=1e9)return (n/1e9).toFixed(2)+' GB';if(n>=1e6)return (n/1e6).toFixed(1)+' MB';if(n>=1e3)return (n/1e3).toFixed(1)+' KB';return n+' B';}
+function progressTime(n){const s=Math.ceil(n);return s>=60?Math.floor(s/60)+'m '+s%60+'s':s+'s';}
+function stageLabel(stage){
+ const map={'Java':['Preparando Java','Preparing Java'],'Minecraft':['Descargando Minecraft','Downloading Minecraft'],'Librerías y cliente':['Preparando librerías','Preparing libraries'],'Assets':['Descargando recursos','Downloading assets'],'Instalador de mods':['Descargando instalador','Downloading installer'],'Archivos cifrados':['Sincronizando archivos de instancia','Syncing instance files']};
+ if(map[stage])return progressText(...map[stage]);
+ if(/^Instalando /i.test(stage||'')){const loader=stage.slice(11).toLowerCase();return progressText('Instalando ','Installing ')+(loader==='neoforge'?'NeoForge':loader==='forge'?'Forge':loader);}
+ return stage||progressText('Preparando archivos','Preparing files');
 }
-
+function showProgressCard(instance) {
+  clearTimeout(progressTimer);
+  progressInstanceId=instance.id;progressError='';
+  const card=$('#progress-card');card.classList.remove('hidden','progress-card-error');
+  $('#progress-card-name').textContent=instance.displayName;
+  $('#progress-card-thumb').src=resolveInstanceImageUrl(instance.thumbnail||instance.icon,DEFAULT_ICON);
+  updateProgressCard({phase:'checking'});
+}
 function updateProgressCard(data) {
-  const labels = {
-    checking: data.message,
-    downloading: data.message,
-    launching: data.message,
-    playing: 'Playing',
-    exited: 'Minecraft closed.',
-    error: data.message
-  };
-
-  $('#progress-card-status').textContent = labels[data.phase] || data.message || '';
-  $('#btn-view-log').classList.toggle('hidden', data.phase !== 'error');
-
-  if (data.phase === 'downloading' && data.total) {
-    const pct = Math.max(5, Math.round((data.done / data.total) * 100));
-    $('#progress-bar-fill').style.width = `${pct}%`;
-  } else if (data.phase === 'playing') {
-    $('#progress-bar-fill').style.width = '100%';
-    setTimeout(() => $('#progress-card').classList.add('hidden'), 5000);
-  } else if (data.phase === 'exited') {
-    $('#progress-card').classList.add('hidden');
-  } else if (data.phase === 'error') {
-    $('#progress-bar-fill').style.width = '100%';
-    $('#progress-card').classList.add('progress-card-error');
-    setTimeout(() => {
-      $('#progress-card').classList.add('hidden');
-      $('#progress-card').classList.remove('progress-card-error');
-    }, 6000);
-  } else {
-    $('#progress-bar-fill').style.width = '12%';
+  const card=$('#progress-card');
+  const phase=data.phase, failed=phase==='error'||phase==='crashed';
+  const labels={checking:progressText('Comprobando archivos','Checking files'),launching:progressText('Iniciando Minecraft','Launching Minecraft'),playing:progressText('Minecraft abierto','Minecraft running'),exited:progressText('Minecraft cerrado','Minecraft closed')};
+  const installing=phase==='downloading'&&/^Instalando /i.test(data.stage||'');
+  const known=phase==='downloading'&&!installing&&Number.isFinite(data.total)&&data.total>0;
+  const percent=known?Math.max(0,Math.min(100,Math.floor(100*data.done/data.total))):phase==='playing'?100:null;
+  $('#progress-card-status').textContent=failed?progressText('No se pudo iniciar Minecraft','Minecraft failed to start'):phase==='downloading'?stageLabel(data.stage||data.message):labels[phase]||data.message||'';
+  $('#progress-card-pct').textContent=percent===null?'':percent+'%';
+  $('#progress-bar-fill').style.width=failed?'100%':percent===null?'28%':percent+'%';
+  card.classList.toggle('sg-progress-indeterminate',percent===null&&!failed&&phase!=='exited');
+  card.classList.toggle('progress-card-error',failed);
+  const detail=$('#progress-card-detail'),network=$('#progress-card-network'),eta=$('#progress-card-eta');
+  detail.textContent=failed?data.message||progressText('Error desconocido','Unknown error'):known?progressText('Archivos: ','Files: ')+data.done+' / '+data.total+(data.reused?' · '+data.reused+progressText(' reutilizados',' reused'):''):installing?progressText('Ejecutando el instalador oficial…','Running the official installer…'):data.message&&data.message!==labels[phase]?data.message:'';
+  network.textContent='';eta.textContent='';
+  if(phase==='downloading'&&!installing&&Number.isFinite(data.receivedBytes)){
+    network.textContent=progressText('Red: ','Network: ')+progressBytes(data.bytesPerSecond||0)+'/s · '+progressBytes(data.receivedBytes)+progressText(' recibidos',' received');
+    if(Number.isFinite(data.totalBytes))eta.textContent=progressText('Verificado: ','Verified: ')+progressBytes(data.verifiedBytes||0)+' / '+progressBytes(data.totalBytes);
+    if(Number.isFinite(data.etaSeconds)&&data.etaSeconds>0)eta.textContent+=(eta.textContent?' · ':'')+progressText('≈ ','≈ ')+progressTime(data.etaSeconds)+progressText(' restantes',' remaining');
   }
+  if(installing)network.textContent=progressText('Velocidad no disponible en el instalador externo','External installer: speed unavailable');
+  for(const id of ['btn-view-log','btn-progress-retry','btn-progress-copy','btn-progress-close'])$('#'+id).classList.toggle('hidden',!failed);
+  if(failed){progressError=data.message||'';clearTimeout(progressTimer);card.classList.remove('hidden');}
+  else if(phase==='playing'){clearTimeout(progressTimer);const id=progressInstanceId;progressTimer=setTimeout(()=>{if(progressInstanceId===id)card.classList.add('hidden');},3500);}
+  else if(phase==='exited'){clearTimeout(progressTimer);card.classList.add('hidden');}
 }
 
 function initPlayView() {
@@ -431,9 +434,12 @@ function initPlayView() {
     $('#changelog-panel').classList.add('hidden');
   });
 
+  $('#btn-progress-close').addEventListener('click',()=>$('#progress-card').classList.add('hidden'));
+  $('#btn-progress-retry').addEventListener('click',()=>{if(state.playingInstance?.id===progressInstanceId&&!$('#btn-play').disabled)$('#btn-play').click();});
+  $('#btn-progress-copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(progressError);showToast(progressText('Error copiado','Error copied'));}catch{showToast(progressText('No se pudo copiar','Could not copy'),'error');}});
   $('#btn-view-log').addEventListener('click', async () => {
-    if (!state.playingInstance) return;
-    const result = await window.sg.instances.openLog(state.playingInstance.id);
+    if (!progressInstanceId) return;
+    const result = await window.sg.instances.openLog(progressInstanceId);
     if (!result.ok) alert(result.error);
   });
 
@@ -488,7 +494,8 @@ function initPlayView() {
     if (!state.playingInstance || data.instanceId !== state.playingInstance.id) return;
 
     if (data.phase === 'crashed') {
-      $('#progress-card').classList.add('hidden');
+      if(progressInstanceId!==data.instanceId)showProgressCard(state.playingInstance);
+      updateProgressCard(data);
       showIdlePlayState();
       return;
     }
@@ -576,7 +583,10 @@ function instanceIconUrl(instance) {
   return resolveInstanceImageUrl(instance.icon || instance.thumbnail, DEFAULT_ICON);
 }
 
+function hideInstanceTooltip(){document.getElementById('sg-instance-tooltip')?.remove();}
+function showInstanceTooltip(el,name,meta){hideInstanceTooltip();const tip=document.createElement('div');tip.id='sg-instance-tooltip';tip.className='sg-instance-tooltip';tip.setAttribute('role','tooltip');const title=document.createElement('strong');title.textContent=name;const sub=document.createElement('small');sub.textContent=meta;tip.append(title,sub);document.body.append(tip);const r=el.getBoundingClientRect();tip.style.left=(r.right+10)+'px';tip.style.top=Math.max(8,Math.min(window.innerHeight-tip.offsetHeight-8,r.top+(r.height-tip.offsetHeight)/2))+'px';}
 function renderSidebarInstances() {
+  hideInstanceTooltip();
   const container = $('#sidebar-instances');
   container.innerHTML = '';
 
@@ -585,7 +595,10 @@ function renderSidebarInstances() {
     .forEach((instance) => {
       const el = document.createElement('div');
       el.className = 'sidebar-instance-icon';
-      el.title = instance.canPlay ? instance.displayName : `${instance.displayName} (manage only)`;
+      const tip=instance.canPlay?instance.displayName:instance.displayName+' · '+progressText('Solo administrar','Manage only');
+      el.setAttribute('aria-label',tip);el.tabIndex=0;el.setAttribute('role','button');
+      const showTip=()=>showInstanceTooltip(el,tip,[instance.mcVersion,instanceLoaderName(instance)].filter(Boolean).join(' · '));
+      el.addEventListener('mouseenter',showTip);el.addEventListener('focus',showTip);el.addEventListener('mouseleave',hideInstanceTooltip);el.addEventListener('blur',hideInstanceTooltip);el.addEventListener('click',hideInstanceTooltip);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click();}});
       el.style.backgroundImage = cssUrl(instanceIconUrl(instance));
       if (state.playingInstance && state.playingInstance.id === instance.id) el.classList.add('active');
       if (state.runningIds && state.runningIds.has(instance.id)) el.classList.add('running');
