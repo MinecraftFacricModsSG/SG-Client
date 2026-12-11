@@ -30,4 +30,6 @@ test('actual running records and playtime pass through',async()=>{
  assert.equal((await sg.instances.running()).running[0].username,'Player');
  assert.equal((await sg.instances.playtime('abc')).totalMs,3000);
 });
-test('unported operations fail explicitly',async()=>{const {sg}=setup(async()=>{throw Error('unexpected');});assert.equal((await sg.storage.move({})).ok,false);});
+test('unported operations fail explicitly',async()=>{const {sg}=setup(async()=>{throw Error('unexpected');});await assert.rejects(sg.storage.move({}),/aún no está migrada/);});
+
+test('removed screenshot and analytics features are not exposed by native bridge',()=>{const {sg}=setup(()=>{});assert.equal(sg.screenshots,undefined);assert.equal(sg.analytics,undefined);});
