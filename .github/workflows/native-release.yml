@@ -49,7 +49,13 @@ jobs:
           if ($installers.Count -ne 1) { throw 'Expected exactly one NSIS installer' }
           $installer = $installers[0].FullName
           if (-not (Test-Path "$installer.sig")) { throw 'Missing Tauri signature' }
-          node scripts/native-release-manifests.js $installer src-tauri/target/release/sg-client.exe "$installer.sig" native-distribution
+          $verifyDir = Join-Path $env:RUNNER_TEMP 'sg-native-verify'
+          $process = Start-Process -FilePath $installer -ArgumentList "/S /D=$verifyDir" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Verification installation failed' }
+          $installedExe = Join-Path $verifyDir 'sg-client.exe'
+          if (-not (Test-Path $installedExe)) { throw 'Installed executable missing' }
+          Get-FileHash $installedExe -Algorithm SHA256
+          node scripts/native-release-manifests.js $installer $installedExe "$installer.sig" native-distribution
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
