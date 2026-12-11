@@ -1,0 +1,111 @@
+//! Native picker capabilities: opaque handles, not arbitrary filesystem paths.
+use crate::{auth::{self,AuthState},instances,API};
+use serde_json::{Value,json};
+use std::{collections::HashMap,path::PathBuf,sync::{Arc,Mutex},time::{Instant,Duration}};
+use sha1::{Digest,Sha1};
+use base64::{Engine,engine::general_purpose::STANDARD};
+use tauri::AppHandle;
+use tauri_plugin_dialog::DialogExt;
+const MAX:u64=128*1024*1024;
+#[derive(Clone)]
+struct Selected{path:PathBuf,name:String,size:u64,at:Instant}
+#[derive(Clone,Default)]
+pub struct Selection{items:Arc<Mutex<HashMap<String,Selected>>>}
+fn id(v:&str)->Result<&str,String>{if instances::valid_id(v){Ok(v)}else{Err("Identificador inválido.".into())}}
+pub fn library_path(scope:Option<&str>,lib:Option<&str>)->Result<String,String>{
+ let p=if let Some(s)=scope{format!("/api/instances/{}/libraries",id(s)?)}else{"/api/libraries".into()};
+ if let Some(l)=lib{Ok(format!("{p}/{}",id(l)?))}else{Ok(p)}
+}
+fn name(s:&str)->Result<String,String>{if s.is_empty()||s.len()>240||s.chars().any(|c|c.is_control()||"\\/:*?\"<>|".contains(c)){Err("Nombre de archivo inválido.".into())}else{Ok(s.to_owned())}}
+fn selected(store:&Selection,key:&str)->Result<Selected,String>{
+ let items=store.items.lock().map_err(|_|"Selector no disponible.")?;
+ let s=items.get(key).filter(|s|s.at.elapsed()<Duration::from_secs(7200)).cloned().ok_or("Selecciona nuevamente el archivo.")?;
+ let m=std::fs::symlink_metadata(&s.path).map_err(|_|"Archivo no disponible.")?;
+ if !m.file_type().is_file()||m.len()!=s.size||m.len()>MAX{return Err("El archivo seleccionado cambió.".into());}Ok(s)
+}
+#[tauri::command]
+pub async fn upload_pick(app:AppHandle,store:tauri::State<'_,Selection>,kind:String,multiple:bool)->Result<Value,String>{
+ if !["library","config"].contains(&kind.as_str()){return Err("Selector inválido.".into());}
+ let store=store.inner().clone();
+ tokio::task::spawn_blocking(move||{
+  let d=app.dialog().file();let d=if kind=="library"{d.add_filter("Files",&["jar","zip","json","toml","cfg","properties","txt","png","jpg","jpeg"])}else{d};
+  let selected_paths=if multiple{d.blocking_pick_files()}else{d.blocking_pick_file().map(|p|vec![p])};
+  let Some(paths)=selected_paths else{return Ok(Value::Null);};
+  if paths.len()>200{return Err("Selecciona hasta 200 archivos.".into());}
+  let mut rows=Vec::new();let mut items=store.items.lock().map_err(|_|"Selector no disponible.")?;
+  items.retain(|_,s|s.at.elapsed()<Duration::from_secs(7200));
+  if items.len()+paths.len()>1000{return Err("Demasiados archivos seleccionados. Reinicia el launcher.".into());}
+  for p in paths{
+   let path=p.into_path().map_err(|_|"Ruta inválida.")?;let m=std::fs::symlink_metadata(&path).map_err(|_|"Archivo no disponible.")?;
+   if !m.file_type().is_file()||m.len()>MAX{return Err("Solo archivos de hasta 128 MiB.".into());}
+   let filename=name(path.file_name().and_then(|s|s.to_str()).ok_or("Nombre inválido.")?)?;
+   let key=format!("picked-{:032x}",rand::random::<u128>());
+   items.insert(key.clone(),Selected{path,name:filename.clone(),size:m.len(),at:Instant::now()});
+   rows.push(json!({"filePath":key,"fileName":filename,"isFolder":false,"relativeFolder":""}));
+  }
+  if multiple{Ok(json!(rows))}else{Ok(rows.into_iter().next().unwrap_or(Value::Null))}
+ }).await.map_err(|_|"Selección interrumpida.")?
+}
+#[tauri::command]
+pub async fn upload_inspect(store:tauri::State<'_,Selection>,handles:Vec<String>)->Result<Value,String>{
+ if handles.len()>200{return Err("Demasiados archivos.".into());}let store=store.inner().clone();
+ tokio::task::spawn_blocking(move||{
+  let mut rows=Vec::new();
+  for key in handles{
+   let s=selected(&store,&key)?;let b=std::fs::read(s.path).map_err(|_|"Archivo no disponible.")?;
+   if b.len() as u64!=s.size{return Err("Archivo modificado.".into());}
+   let mut info=Value::Null;
+   if s.name.to_ascii_lowercase().ends_with(".jar"){
+    use std::io::Read;
+    if let Ok(mut z)=zip::ZipArchive::new(std::io::Cursor::new(&b)){if let Ok(mut e)=z.by_name("fabric.mod.json"){if e.size()<65536{let mut text=String::new();if (&mut e).take(65536).read_to_string(&mut text).is_ok(){if let Ok(v)=serde_json::from_str::<Value>(&text){info=json!({"name":v["name"],"version":v["version"],"modId":v["id"]});}}}}}
+   }
+   rows.push(json!({"filePath":key,"fileName":s.name,"size":s.size,"sha1":hex::encode(Sha1::digest(&b)),"info":info}));
+  }Ok(json!({"files":rows}))
+ }).await.map_err(|_|"Inspección interrumpida.")?
+}
+pub fn library_form(payload:&Value,file:Option<(Vec<u8>,String)>,create:bool)->Result<reqwest::multipart::Form,String>{
+ let mut form=reqwest::multipart::Form::new();
+ if let Some((b,n))=file{form=form.part("file",reqwest::multipart::Part::bytes(b).file_name(name(&n)?));}else if create{return Err("Selecciona un archivo.".into());}
+ for k in ["name","version","category"]{
+  if let Some(v)=payload[k].as_str(){if v.len()>240{return Err("Metadatos demasiado grandes.".into());}if k=="category"&&!["mod","resourcepack","shaderpack"].contains(&v){return Err("Categoría inválida.".into());}form=form.text(k,v.to_owned());}
+ }
+ if let Some(tags)=payload["tags"].as_array(){if tags.len()>50||tags.iter().any(|x|!x.as_str().is_some_and(|s|s.len()<=80)){return Err("Etiquetas inválidas.".into());}form=form.text("tags",payload["tags"].to_string());}
+ for k in ["active","isFolder"]{if let Some(v)=payload[k].as_bool(){form=form.text(k,v.to_string());}}
+ Ok(form)
+}
+pub async fn send(c:&reqwest::Client,token:&str,path:&str,method:reqwest::Method,form:reqwest::multipart::Form)->Result<Value,String>{
+ auth::json_response(c.request(method,format!("{API}{path}")).header("X-SG-Multi-Loader","1").bearer_auth(token).timeout(Duration::from_secs(300)).multipart(form),"Subida de archivo").await
+}
+#[tauri::command]
+pub async fn upload_file(state:tauri::State<'_,AuthState>,store:tauri::State<'_,Selection>,kind:String,scope:Option<String>,library:Option<String>,payload:Value)->Result<Value,String>{
+ if !payload.is_object(){return Err("Datos inválidos.".into());}
+ let _g=state.operation.try_lock().map_err(|_|"Otra operación en curso.")?;let token=auth::token(&state).await?;let c=auth::http()?;
+ let file=if let Some(k)=payload["filePath"].as_str(){let s=selected(&store,k)?;let b=tokio::fs::read(s.path).await.map_err(|_|"Archivo no disponible.")?;if b.len() as u64!=s.size{return Err("Archivo modificado.".into());}Some((b,s.name))}else{None};
+ match kind.as_str(){
+ "library"=>{let path=library_path(scope.as_deref(),library.as_deref())?;let create=library.is_none();let form=library_form(&payload,file,create)?;send(&c,&token,&path,if create{reqwest::Method::POST}else{reqwest::Method::PUT},form).await},
+ "config"=>{let id=id(scope.as_deref().ok_or("Instancia requerida.")?)?;let (b,n)=file.ok_or("Selecciona archivo.")?;
+ let folder=payload["folder"].as_str().unwrap_or("");if !folder.is_empty(){crate::game_prepare::safe_relative(folder)?;}
+ let category=payload["category"].as_str().unwrap_or("config");if !["config","extra"].contains(&category){return Err("Categoría inválida.".into());}
+ let form=reqwest::multipart::Form::new().part("file",reqwest::multipart::Part::bytes(b).file_name(name(&n)?)).text("folder",folder.to_owned()).text("templateOnly",payload["templateOnly"].as_bool().unwrap_or(false).to_string()).text("category",category.to_owned());
+ send(&c,&token,&format!("/api/instances/{id}/config-files"),reqwest::Method::POST,form).await},
+ _=>Err("Tipo de subida inválido.".into())
+ }
+}
+#[tauri::command]
+pub async fn image_pick(app:AppHandle)->Result<Value,String>{
+ tokio::task::spawn_blocking(move||{let Some(p)=app.dialog().file().add_filter("Images",&["png","jpg","jpeg","webp"]).blocking_pick_file()else{return Ok(Value::Null)};
+ let path=p.into_path().map_err(|_|"Ruta inválida.")?;let m=std::fs::metadata(&path).map_err(|_|"Imagen no disponible.")?;if !m.is_file()||m.len()>16*1024*1024{return Err("Imagen demasiado grande.".into());}
+ let mime=match path.extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase().as_str(){"png"=>"png","jpg"|"jpeg"=>"jpeg","webp"=>"webp",_=>return Err("Imagen inválida.".into())};
+ let b=std::fs::read(path).map_err(|_|"Imagen no disponible.")?;Ok(json!({"dataUrl":format!("data:image/{mime};base64,{}",STANDARD.encode(b))}))
+ }).await.map_err(|_|"Selección interrumpida.")?
+}
+#[tauri::command]
+pub async fn image_upload(state:tauri::State<'_,AuthState>,data_url:String)->Result<Value,String>{
+ if data_url.len()>12*1024*1024{return Err("Imagen demasiado grande.".into());}
+ let (head,body)=data_url.split_once(',').ok_or("Imagen inválida.")?;
+ let mime=match head{"data:image/webp;base64"=>"webp","data:image/png;base64"=>"png","data:image/jpeg;base64"=>"jpeg",_=>return Err("Imagen inválida.".into())};
+ let bytes=STANDARD.decode(body).map_err(|_|"Imagen inválida.")?;if bytes.len()>8*1024*1024{return Err("Imagen demasiado grande.".into());}
+ let _g=state.operation.try_lock().map_err(|_|"Otra operación en curso.")?;let c=auth::http()?;let t=auth::token(&state).await?;
+ let part=reqwest::multipart::Part::bytes(bytes).file_name(format!("instance.{mime}")).mime_str(&format!("image/{mime}")).map_err(|_|"Imagen inválida.")?;
+ send(&c,&t,"/api/instance-images",reqwest::Method::POST,reqwest::multipart::Form::new().part("file",part)).await
+}

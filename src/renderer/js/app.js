@@ -860,6 +860,7 @@ async function pickAndUploadImage({ maxW, maxH, previewSel, previewLabel, assign
 
 async function openCreateForm() {
   state.formMode = 'create';
+  $('#btn-home-import').classList.toggle('hidden', !hasPermission('Create Instance'));
   state.editingId = null;
   resetForm();
 
@@ -876,6 +877,7 @@ async function openEditForm(id) {
   if (!instance) return;
 
   state.formMode = 'edit';
+  $('#btn-home-import').classList.add('hidden');
   state.editingId = id;
 
   $('#form-title').textContent = 'Edit instance';

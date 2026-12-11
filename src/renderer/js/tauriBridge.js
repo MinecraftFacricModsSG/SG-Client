@@ -69,6 +69,15 @@ async function dispatch(channel,...args){
 
 
  case 'reports:send-bug':return wrap(()=>invoke('renderer_bug_report',{id:args[0]?.instanceId||null,description:args[0]?.description||'',includeLogs:args[0]?.includeLogs!==false}));
+ case 'modrinth:search':return wrap(()=>invoke('modrinth_search',{params:args[0]||{}}));
+ case 'modrinth:install':return wrap(()=>invoke('modrinth_install',{params:args[0]||{}}));
+ case 'libraries:pick-file':case 'libraries:pick-replacement-file':case 'config-files:pick-file':try{return await invoke('upload_pick',{kind:channel.startsWith('libraries:')?'library':'config',multiple:!channel.includes('replacement')});}catch(e){if(typeof showToast==='function')showToast(String(e),'error');return null;}
+ case 'libraries:inspect-files':return wrap(()=>invoke('upload_inspect',{handles:args[0]||[]}));
+ case 'libraries:upload':return wrap(()=>invoke('upload_file',{kind:'library',scope:args[0]||null,library:null,payload:args[1]}),'library');
+ case 'libraries:update':return wrap(()=>invoke('upload_file',{kind:'library',scope:args[0]||null,library:args[1],payload:args[2]}),'library');
+ case 'config-files:upload':return wrap(()=>invoke('upload_file',{kind:'config',scope:args[0],library:null,payload:args[1]}));
+ case 'instances:pick-image':try{return await invoke('image_pick');}catch(e){return {error:String(e)};}
+ case 'instances:upload-image':try{return await invoke('image_upload',{dataUrl:args[0]});}catch(e){return {error:String(e)};}
  case 'support:system':return wrap(()=>invoke('support_copy_system'));
  case 'support:save-logs':return wrap(()=>invoke('support_save_logs',{id:args[0]??null}));
  case 'app:open-logs':return wrap(()=>invoke('support_open_logs'));
@@ -281,7 +290,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  const tag=document.createElement('span');tag.className='native-alpha-label';tag.textContent='RUST · ALPHA';document.querySelector('.titlebar-drag')?.append(tag);
  document.querySelector('.titlebar-drag')?.addEventListener('mousedown',e=>{if(e.button===0)invoke('renderer_window',{action:'drag'}).catch(()=>{});});
  // Keep familiar controls, explicitly prevent actions that are not native yet.
- const disabled=['btn-config-file-upload','btn-lib-edit-submit','btn-lib-submit','btn-config-upload-confirm','btn-home-import'];
+ const disabled=['btn-home-import'];
  document.addEventListener('click',e=>{const target=e.target.closest('button,[data-action]');if(!target)return;if(disabled.includes(target.id)||['repair'].includes(target.dataset.action)){e.preventDefault();e.stopImmediatePropagation();if(typeof showToast==='function')showToast(pending,'error');}},true);
 });
 })();
