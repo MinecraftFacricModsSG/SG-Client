@@ -1,0 +1,35 @@
+//! Signed updates are deliberately disabled in unsigned development builds.
+use crate::{auth::AuthState,game_launch::GameState,vault};
+use serde_json::{Value,json};
+use tauri::{AppHandle,Emitter,Manager};
+use tauri_plugin_updater::UpdaterExt;
+const ENDPOINT:&str="https://github.com/MinecraftFacricModsSG/SG-Client-Releases/releases/download/native-stable/native-latest.json";
+#[tauri::command]
+pub async fn native_update(app:AppHandle)->Result<Value,String>{
+ let key=option_env!("SG_NATIVE_UPDATER_PUBLIC_KEY").unwrap_or("").trim();
+ if key.is_empty()||cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-'){return Ok(json!({"enabled":false,"updated":false}));}
+ let games=app.state::<GameState>();let auth=app.state::<AuthState>();
+ let _guard=auth.operation.try_lock().map_err(|_|"Hay otra operación en curso.")?;
+ if games.has_jobs(){return Err("Cierra Minecraft antes de actualizar.".into());}
+ let endpoint=reqwest::Url::parse(ENDPOINT).map_err(|_|"URL inválida.")?;
+ let updater=app.updater_builder().pubkey(key).endpoints(vec![endpoint]).map_err(|_|"Configuración de actualizaciones inválida.")?.timeout(std::time::Duration::from_secs(12)).build().map_err(|_|"Actualizador no disponible.")?;
+ let Some(update)=updater.check().await.map_err(|_|"No se pudo comprobar la actualización.")? else{return Ok(json!({"enabled":true,"updated":false}));};
+ let version=update.version.clone();if version.contains('-'){return Err("No se instalan versiones de prueba en el canal estable.".into());}
+ let _=app.emit("native-update-progress",json!({"version":version,"stage":"download"}));
+ let mut downloaded=0usize;
+ let bytes=update.download(|chunk,total|{downloaded+=chunk;let _=app.emit("native-update-progress",json!({"version":version,"stage":"download","downloaded":downloaded,"total":total}));},||{}).await.map_err(|_|"La descarga o firma de la actualización no es válida.")?;
+ if games.has_jobs(){return Err("Minecraft está abierto; vuelve a actualizar después.".into());}
+ let _=app.emit("native-update-progress",json!({"version":version,"stage":"install"}));
+ update.install(bytes).map_err(|_|"No se pudo instalar la actualización.")?;
+ app.restart();
+}
+#[tauri::command]
+pub fn bridge_ready()->Result<(),String>{
+ // A signed Electron bridge starts the native installer with a random handoff nonce.
+ let Some(nonce)=std::env::args().find_map(|s|s.strip_prefix("--bridge-ready=").map(str::to_owned))else{return Ok(());};
+ if nonce.len()!=32||!nonce.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Identificador de migración inválido.".into());}
+ vault::load()?;
+ let dir=vault::root()?;let p=dir.join(format!("handoff-{nonce}.json"));
+ let body=json!({"nonce":nonce,"version":env!("CARGO_PKG_VERSION")});
+ std::fs::write(p,body.to_string()).map_err(|_|"No se pudo confirmar el inicio nativo.".into())
+}

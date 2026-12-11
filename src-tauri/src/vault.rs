@@ -11,7 +11,7 @@ pub struct Account { pub profile:Profile, pub refresh_token:String }
 pub struct Vault { pub version:u32, pub hwid:String, pub active_id:Option<String>, pub accounts:Vec<Account> }
 
 pub fn root()->Result<PathBuf,String>{
-    dirs::config_dir().map(|p|p.join("SG-Client-Native-Preview")).ok_or("No se encontró AppData.".into())
+    dirs::config_dir().map(|p|p.join(if env!("CARGO_PKG_VERSION").contains('-'){"SG-Client-Native-Preview"}else{"SG-Client-Native"})).ok_or("No se encontró AppData.".into())
 }
 fn file()->Result<PathBuf,String>{Ok(root()?.join("native-vault.bin"))}
 pub fn valid_id(id:&str)->bool{id.len()==32 && id.bytes().all(|b|b.is_ascii_hexdigit())}

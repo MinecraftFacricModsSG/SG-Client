@@ -13,6 +13,7 @@ const launchedHere=new Set();
 async function account(command,args){try{const s=await invoke(command,args);const profile=s.accounts.find(a=>a.id===s.activeId);return s.signedIn&&profile?{ok:true,profile,permissions:s.permissions}:{ok:false,error:s.prepared?'No hay una sesión activa.':'Importa las cuentas desde Electron antes de usar esta alpha.'};}catch(e){const msg=String(e);return {ok:false,error:msg,banned:msg.includes('bloqueados por SG-Client'),offline:!msg.includes('bloqueados por SG-Client')};}}
 // No Minecraft process events are emitted by this alpha. Cache progress is separate.
 function subscribe(channel,cb){
+ if(channel==='update:installing'){let off,done=false;window.__TAURI__.event.listen('native-update-progress',e=>cb(e.payload)).then(f=>{if(done)f();else off=f;}).catch(()=>{});return()=>{done=true;off?.();};}
  if(channel!=='launch:progress')return()=>{};
  let offs=[],done=false;
  const listen=(name,fn)=>window.__TAURI__.event.listen(name,e=>fn(e.payload)).then(off=>{if(done)off();else offs.push(off);}).catch(()=>{});
@@ -78,6 +79,7 @@ async function dispatch(channel,...args){
  case 'config-files:upload':return wrap(()=>invoke('upload_file',{kind:'config',scope:args[0],library:null,payload:args[1]}));
  case 'instances:pick-image':try{return await invoke('image_pick');}catch(e){return {error:String(e)};}
  case 'instances:upload-image':try{return await invoke('image_upload',{dataUrl:args[0]});}catch(e){return {error:String(e)};}
+ case 'update:install':return wrap(()=>invoke('native_update'));
  case 'support:system':return wrap(()=>invoke('support_copy_system'));
  case 'support:save-logs':return wrap(()=>invoke('support_save_logs',{id:args[0]??null}));
  case 'app:open-logs':return wrap(()=>invoke('support_open_logs'));
@@ -287,6 +289,8 @@ window.sg.nativePreview=true;
 window.addEventListener('unhandledrejection',e=>{e.preventDefault();if(typeof showToast==='function')showToast(String(e.reason?.message||e.reason),'error');});
 document.addEventListener('DOMContentLoaded',()=>{
  document.body.classList.add('native-preview');
+ invoke('bridge_ready').catch(()=>{});
+ invoke('native_update').catch(()=>{});
  const tag=document.createElement('span');tag.className='native-alpha-label';tag.textContent='RUST · ALPHA';document.querySelector('.titlebar-drag')?.append(tag);
  document.querySelector('.titlebar-drag')?.addEventListener('mousedown',e=>{if(e.button===0)invoke('renderer_window',{action:'drag'}).catch(()=>{});});
  // Keep familiar controls, explicitly prevent actions that are not native yet.

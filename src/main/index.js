@@ -289,6 +289,7 @@ if (!gotLock) {
       return;
     }
 
+    if(await require('./nativeBridge').runNativeBridge(app,log)){app.quit();return;}
     createWindow();
     bootstrapping = false;
     hideElectronCacheFolders(app.getPath('userData'));
