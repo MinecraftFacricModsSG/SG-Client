@@ -69,6 +69,21 @@ async function dispatch(channel,...args){
 
 
  case 'reports:send-bug':return wrap(()=>invoke('renderer_bug_report',{id:args[0]?.instanceId||null,description:args[0]?.description||'',includeLogs:args[0]?.includeLogs!==false}));
+ case 'support:system':return wrap(()=>invoke('support_copy_system'));
+ case 'support:save-logs':return wrap(()=>invoke('support_save_logs',{id:args[0]??null}));
+ case 'app:open-logs':return wrap(()=>invoke('support_open_logs'));
+ case 'account:get-profile':return wrap(()=>invoke('skin_profile'));
+ case 'account:pick-skin':try{return await invoke('skin_pick');}catch(e){return fail(e);}
+ case 'account:change-skin':return wrap(()=>invoke('skin_change',{dataUrl:args[0]?.dataUrl,model:args[0]?.variant||'classic'}));
+ case 'account:reset-skin':return wrap(()=>invoke('skin_reset'));
+ case 'account:set-cape':return wrap(()=>invoke('skin_cape',{id:args[0]||null}));
+ case 'account:wardrobe-list':return wrap(()=>invoke('wardrobe_list'),'skins');
+ case 'account:wardrobe-save':return wrap(()=>invoke('wardrobe_edit',{op:'save',id:null,payload:args[0]}),'skin');
+ case 'account:wardrobe-rename':return wrap(()=>invoke('wardrobe_edit',{op:'rename',id:args[0]?.id,payload:args[0]}));
+ case 'account:wardrobe-set-variant':return wrap(()=>invoke('wardrobe_edit',{op:'variant',id:args[0]?.id,payload:args[0]}));
+ case 'account:wardrobe-delete':return wrap(()=>invoke('wardrobe_edit',{op:'remove',id:args[0],payload:null}));
+ case 'account:import-player':return wrap(()=>invoke('skin_import_player',{username:args[0]}),'skin');
+ case 'account:export-skin':return wrap(()=>invoke('skin_export',{dataUrl:args[0]?.dataUrl,name:args[0]?.suggestedName||'skin'}));
  case 'support:test':return wrap(()=>invoke('renderer_diagnostics'),'results');
  case 'shell:open-external':try{await invoke('renderer_external',{url:args[0]});return {ok:true};}catch(e){if(typeof showToast==='function')showToast(String(e),'error');return fail(e);}
  case 'window:minimize':case 'window:maximize':case 'window:close':return wrap(()=>invoke('renderer_window',{action:channel.split(':')[1]}));

@@ -280,9 +280,18 @@ async function previewSkinFile(filePath) {
 
 async function pickAndPreviewSkin() {
   const picked = await window.sg.account.pickSkin();
-  if (picked) await previewSkinFile(picked.filePath);
+  if (!picked) return;
+  if (picked.ok===false) { showToast(picked.error,'error');return; }
+  if (picked.dataUrl) { await previewNativeSkin(picked);return; }
+  await previewSkinFile(picked.filePath);
 }
 
+async function previewNativeSkin(picked){
+ const img=await skinImage(picked.dataUrl);
+ if(img.width!==64||![32,64].includes(img.height))throw Error('Skin must be 64×64 or 64×32.');
+ skinState.preview={dataUrl:picked.dataUrl,variant:SkinKit.detectSlim(img)?'slim':'classic',source:'file',name:(picked.fileName||'skin.png').replace(/\.png$/i,'')};
+ await renderAllSkins();
+}
 function setSkinVariant(variant) {
   const shown = displayedSkin();
   if (!shown || shown.variant === variant) return;
@@ -500,6 +509,12 @@ function initSkinsView() {
   });
 
   // Soltar un PNG sobre el visor lo previsualiza
+  if(window.sg.nativePreview){
+    const zone=$('#skin-stage-card-drop')||document.querySelector('.skin-stage-card');
+    zone.addEventListener('dragover',e=>e.preventDefault());
+    zone.addEventListener('drop',e=>{e.preventDefault();const file=e.dataTransfer.files[0];if(!file||!(/\.png$/i.test(file.name))||file.size>262144){showToast('Choose a PNG skin.','error');return;}const reader=new FileReader();reader.onload=()=>previewNativeSkin({dataUrl:reader.result,fileName:file.name}).catch(err=>showToast(err.message,'error'));reader.readAsDataURL(file);});
+    return;
+  }
   makeDropZone($('#skin-stage-card-drop') || document.querySelector('.skin-stage-card'), (files) => {
     const png = files.find((f) => /\.png$/i.test(f.fileName));
     if (png) previewSkinFile(png.filePath);
