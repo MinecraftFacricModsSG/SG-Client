@@ -15,6 +15,7 @@ mod admin;
 mod settings;
 mod game_launch;
 mod support;
+mod system_report;
 mod skins;
 mod uploads;
 mod modrinth;

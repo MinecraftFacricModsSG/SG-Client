@@ -44,6 +44,7 @@
     'Sign in with Microsoft': 'Iniciar sesión con Microsoft',
     'Finish signing in in your browser…': 'Termina de iniciar sesión en tu navegador…',
     'Cancel sign-in': 'Cancelar inicio de sesión',
+    'Copies hardware, game settings and last instance as Markdown for Discord.':'Copia el hardware, los ajustes del juego y la última instancia en formato Markdown para Discord.','System information copied.':'Información del sistema copiada.',
     'Hardware compatibility':'Compatibilidad del equipo','Compares the original and native hardware identity without displaying it.':'Compara la identidad anterior y la nativa sin mostrarla.','Check compatibility':'Comprobar compatibilidad','Hardware identity matches.':'La identidad del equipo coincide.','Hardware identity differs. Original identity is preserved.':'La identidad no coincide. Se conserva la identidad anterior.',
     'Retry saved session': 'Reintentar con la sesión guardada',
     'Retry': 'Reintentar', 'Copy error': 'Copiar error', 'Dismiss': 'Cerrar',

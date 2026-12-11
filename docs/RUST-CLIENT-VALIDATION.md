@@ -15,3 +15,5 @@
 No backend modifications or public release were made.
 
 The Windows preview CI now builds an NSIS installer as well as the native EXE. It is an isolated alpha, without release publishing or Electron as a runtime dependency. Existing Electron installation and update pipeline remain unchanged. The native installer requires WebView2; the bootstrapper handles it if absent. The preview installer is not the signed production migration bridge.
+
+Support copy and ZIP system.txt now share a Markdown report with Windows edition/build, CPU model and core/thread counts, detected GPUs and driver versions, total/free memory, configured game memory/window, launcher window size and scaling, and last successfully started native instance with Java major and UTC timestamp. Hardware detection is best effort. GPU type and graphics API are not inferred from the model name; only an explicitly named Microsoft software renderer is marked software. No identifiers, credentials or personal paths are collected. Last-instance metadata is recorded on future launches; no retroactive guess.

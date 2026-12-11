@@ -289,6 +289,8 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  let mut command=Command::new(&p.java);command.args(argv).current_dir(&stage.root).env_remove("JAVA_TOOL_OPTIONS").env_remove("JDK_JAVA_OPTIONS").env_remove("_JAVA_OPTIONS").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
  let mut child=command.spawn().map_err(|_|"No se pudo iniciar Java.")?;
  for _ in 0..10{tokio::time::sleep(Duration::from_millis(500)).await;if stop.load(Ordering::Acquire){let _=child.kill().await;return Err("Inicio cancelado.".into());}if child.try_wait().map_err(|_|"No se pudo supervisar Java.")?.is_some(){return Err("Minecraft se cerró durante el arranque. Revisa los logs de la instancia de prueba.".into());}}
+ let java=p.profile.pointer("/javaVersion/majorVersion").and_then(Value::as_u64);
+ let _=crate::system_report::record_last(&latest,java);
  Ok((child,s,stage,latest))
 }
 #[tauri::command]

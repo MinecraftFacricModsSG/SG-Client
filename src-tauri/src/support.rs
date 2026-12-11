@@ -1,13 +1,9 @@
-use crate::{vault,settings,instances};
+use crate::{vault,instances,system_report};
 use serde_json::{Value,json};
 use std::{fs,io::{Read,Seek,SeekFrom,Write},path::{Path,PathBuf}};
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_clipboard_manager::ClipboardExt;
-fn system_text()->Result<String,String>{
- let s=settings::native_system_info()?;let p=settings::native_settings_get()?;
- Ok(format!("SG-Client {}\nWindows x64\nCPU logical cores: {}\nRAM: {} MiB; allocated: {} MiB\n",env!("CARGO_PKG_VERSION"),s["cpus"],s["totalMemoryMb"],p["maxMemoryMb"]))
-}
 fn safe_tail(p:&Path,max:u64)->Option<String>{
  let m=fs::symlink_metadata(p).ok()?;if !m.file_type().is_file(){return None;}
  let mut f=fs::File::open(p).ok()?;let start=m.len().saturating_sub(max);f.seek(SeekFrom::Start(start)).ok()?;let mut b=Vec::new();f.take(max).read_to_end(&mut b).ok()?;
@@ -22,14 +18,15 @@ fn log_root()->Result<PathBuf,String>{let p=vault::root()?.join("logs");fs::crea
 #[tauri::command]
 pub fn support_open_logs()->Result<(),String>{tauri_plugin_opener::open_path(log_root()?.to_string_lossy().as_ref(),None::<&str>).map_err(|_|"No se pudo abrir carpeta.".into())}
 #[tauri::command]
-pub fn support_copy_system(app:AppHandle)->Result<Value,String>{let text=system_text()?;app.clipboard().write_text(text.clone()).map_err(|_|"No se pudo copiar.")?;Ok(json!({"text":text}))}
+pub async fn support_copy_system(app:AppHandle)->Result<Value,String>{let text=system_report::collect(&app).await?;app.clipboard().write_text(text.clone()).map_err(|_|"No se pudo copiar.")?;Ok(json!({"text":text}))}
 #[tauri::command]
 pub async fn support_save_logs(app:AppHandle,id:Option<String>)->Result<Value,String>{
  if id.as_deref().is_some_and(|s|!instances::valid_id(s)){return Err("Instancia inválida.".into());}
+ let system=system_report::collect(&app).await?;
  tokio::task::spawn_blocking(move||{
  let Some(dest)=app.dialog().file().add_filter("ZIP",&["zip"]).set_file_name("SG-Client-support.zip").blocking_save_file()else{return Ok(json!({"canceled":true}));};
  let dest=dest.into_path().map_err(|_|"Destino inválido.")?;
- let mut files=vec![("system.txt",system_text()?),
+ let mut files=vec![("system.txt",system),
  ("README.txt","Filtered local diagnostics. Review before sharing; game mods can log personal information. No automatic upload.\n".to_owned())];
  if let Some(id)=id{
   let root=crate::storage::data_root()?.join("native-instances").join(id);
