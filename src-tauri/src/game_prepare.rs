@@ -36,14 +36,18 @@ pub(crate) fn safe_relative(s:&str)->Result<PathBuf,String>{
  }
  Ok(p)
 }
+fn plain_dir(m:&std::fs::Metadata)->bool{
+ #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return false;}}
+ m.is_dir()&&!m.file_type().is_symlink()
+}
 pub(crate) async fn parent(root:&Path,rel:&Path)->Result<PathBuf,String>{
  let mut current=root.to_owned();
  for c in rel.parent().unwrap_or(Path::new("")).components(){
   current.push(c.as_os_str());
   match fs::symlink_metadata(&current).await{
-   Ok(m) if !m.file_type().is_symlink()&&m.is_dir()=>{},
+   Ok(m) if plain_dir(&m)=>{},
    Ok(_)=>return Err("Ruta local no segura.".into()),
-   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{fs::create_dir(&current).await.or_else(|e|if e.kind()==std::io::ErrorKind::AlreadyExists{Ok(())}else{Err(e)}).map_err(|_|"No se pudo crear directorio.")?;let m=fs::symlink_metadata(&current).await.map_err(|_|"Directorio no disponible.")?;if m.file_type().is_symlink()||!m.is_dir(){return Err("Ruta local no segura.".into());}},
+   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{fs::create_dir(&current).await.or_else(|e|if e.kind()==std::io::ErrorKind::AlreadyExists{Ok(())}else{Err(e)}).map_err(|_|"No se pudo crear directorio.")?;let m=fs::symlink_metadata(&current).await.map_err(|_|"Directorio no disponible.")?;if !plain_dir(&m){return Err("Ruta local no segura.".into());}},
    Err(_)=>return Err("No se pudo comprobar la ruta.".into())
   }
  }

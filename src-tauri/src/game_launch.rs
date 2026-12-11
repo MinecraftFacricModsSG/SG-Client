@@ -40,13 +40,14 @@ impl Drop for Stage{
 fn local_root(id:&str)->Result<PathBuf,String>{if !instances::valid_id(id){return Err("Instancia inválida.".into());}Ok(crate::storage::data_root()?.join("native-instances").join(id))}
 async fn stage_dirs(id:&str)->Result<Stage,String>{
  let root=local_root(id)?;let copy_root=root.clone();let copy_id=id.to_owned();tokio::task::spawn_blocking(move||crate::legacy_data::migrate_instance(&copy_id,&copy_root)).await.map_err(|_|"Migración interrumpida.")??;fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear instancia de prueba.")?;
- if !fs::symlink_metadata(&root).await.map_err(|_|"Instancia no disponible.")?.file_type().is_dir(){return Err("Carpeta de instancia insegura.".into());}
+ let root_meta=fs::symlink_metadata(&root).await.map_err(|_|"Instancia no disponible.")?;
+ if !plain_metadata(&root_meta)||!root_meta.is_dir(){return Err("Carpeta de instancia insegura.".into());}
  let mut stage=Stage{root:root.clone(),owned:vec![]};
  for name in ["mods",".active-mods","resourcepacks","shaderpacks","natives"]{
   let p=root.join(name);
   // Refuse all pre-existing files (including manually added jars). Never erase user data.
   match fs::symlink_metadata(&p).await{
-   Ok(m) if m.file_type().is_dir()=>{let mut d=fs::read_dir(&p).await.map_err(|_|"Carpeta no disponible.")?;if d.next_entry().await.map_err(|_|"Carpeta no disponible.")?.is_some(){return Err(format!("La carpeta {name} no está vacía. Revisa los archivos de la alpha antes de jugar."));}},
+   Ok(m) if plain_metadata(&m)&&m.file_type().is_dir()=>{let mut d=fs::read_dir(&p).await.map_err(|_|"Carpeta no disponible.")?;if d.next_entry().await.map_err(|_|"Carpeta no disponible.")?.is_some(){return Err(format!("La carpeta {name} no está vacía. Revisa los archivos de la alpha antes de jugar."));}},
    Ok(_)=>return Err("Carpeta de instancia insegura.".into()),
    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{fs::create_dir(&p).await.map_err(|_|"No se pudo preparar instancia.")?;},
    Err(_)=>return Err("No se pudo preparar instancia.".into())
@@ -78,6 +79,38 @@ fn unzip(buf:&[u8],dest:&Path,natives:bool)->Result<(),String>{
  }
  Ok(())
 }
+// Legacy manifests label both config files and game-root extras as "config".
+fn managed_kind(row:&Value,raw:&str,rel:&Path)->Result<&'static str,String>{
+ let first=raw.split('/').next().unwrap_or("").to_ascii_lowercase();
+ let category=row["category"].as_str().unwrap_or("");
+ let folder=row["isFolder"]==true;
+ let count=rel.components().count();
+ if count>=2{
+  match (first.as_str(),category){
+   ("mods","mod"|"")=>return Ok("mods"),
+   ("resourcepacks","resourcepack"|"")=>return Ok("resourcepacks"),
+   ("shaderpacks","shaderpack"|"")=>return Ok("shaderpacks"),
+   ("config","config"|"extra"|"")=>return Ok("config"),
+   _=>{}
+  }
+ }
+ // Extra files are deliberately limited to the config pipeline. Never let
+ // them replace game binaries, internal state, managed mods, saves or logs.
+ if ["config","extra"].contains(&category)&&!folder{
+  let blocked=["mods",".active-mods","resourcepacks","shaderpacks","natives","libraries","versions","assets","runtimes","saves","logs","crash-reports","screenshots","backups",".cache","config","appcds.jsa","sg-preview-last.txt","launcher_profiles.json","launcher_accounts.json","session.dat","native-vault.bin"];
+  if !first.starts_with('.')&&!blocked.contains(&first.as_str())&&!first.starts_with("sg-")&&!first.starts_with("hs_err_pid"){
+   let ext=rel.extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
+   if !["exe","dll","bat","cmd","ps1","msi","com","scr","lnk","jar","vbs","jscript","jse","wsf","reg","sys"].contains(&ext.as_str()){
+    return Ok("extra");
+   }
+  }
+ }
+ Err(format!("Ruta o categoría del manifiesto no compatible: {raw} ({category})."))
+}
+fn plain_metadata(m:&std::fs::Metadata)->bool{
+ #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return false;}}
+ !m.file_type().is_symlink()
+}
 async fn materialize(id:&str,stage:&Stage,manifest:&Value,key:&[u8],loader:&str)->Result<(),String>{
  let rows=manifest["files"].as_array().ok_or("Manifiesto inválido.")?;
  let cache=crate::storage::data_root()?.join("native-cache").join(id);
@@ -87,15 +120,13 @@ async fn materialize(id:&str,stage:&Stage,manifest:&Value,key:&[u8],loader:&str)
   let original=game_prepare::safe_relative(raw)?;
   let sha=row["sha1"].as_str().filter(|s|s.len()==40&&s.bytes().all(|b|b.is_ascii_hexdigit())).ok_or("Archivo sin hash.")?.to_ascii_lowercase();
   let folder=row["isFolder"].as_bool()==Some(true);
-  let category=raw.split('/').next().unwrap_or("");
-  // Unsupported extra paths and active shader/pack semantics must not be silently skipped.
-  if !["mods","resourcepacks","shaderpacks","config"].contains(&category)||original.components().count()<2{return Err("El manifiesto contiene una categoría o activación automática todavía no compatible con esta alpha.".into());}
+  let category=managed_kind(row,raw,&original)?;
   if category=="mods"&&(!["fabric","forge","neoforge"].contains(&loader)||folder){return Err("Mods incompatibles con el motor de prueba.".into());}
   let rel=match category{"mods"=>PathBuf::from(if loader=="fabric"{".active-mods"}else{"mods"}).join(format!("{sha}.jar")),"resourcepacks"=>PathBuf::from("resourcepacks").join(if folder{sha.clone()}else{format!("{sha}.zip")}),_=>original};
   if !paths.insert(rel.to_string_lossy().to_lowercase()){return Err("El manifiesto contiene destinos duplicados.".into());}
   let path=game_prepare::parent(&stage.root,&rel).await?;
-  if category=="config"&&folder&&path.exists(){if row["templateOnly"].as_bool()==Some(true)&&path.is_dir(){continue;}return Err("La carpeta de configuración ya existe; esta alpha no la sobrescribe.".into());}
-  if row["templateOnly"].as_bool()==Some(true)&&path.is_file(){continue;}
+  if category=="config"&&folder{if let Ok(m)=fs::symlink_metadata(&path).await{if !plain_metadata(&m)||!m.is_dir(){return Err("Destino de configuración inseguro.".into());}if row["templateOnly"]==true{continue;}return Err(format!("La carpeta de configuración {raw} ya existe; no se sobrescribe automáticamente."));}}
+  if row["templateOnly"].as_bool()==Some(true){if let Ok(m)=fs::symlink_metadata(&path).await{if !plain_metadata(&m)||!(if folder{m.is_dir()}else{m.is_file()}){return Err("Destino de plantilla inseguro.".into());}continue;}}
   let blob=fs::read(cache.join(&sha)).await.map_err(|_|"Falta un archivo en la caché.")?;
   if blob.len()>128*1024*1024+28{return Err("Archivo cifrado demasiado grande.".into());}
   let plain=cache_crypto::decrypt(&blob,key)?;
@@ -104,9 +135,9 @@ async fn materialize(id:&str,stage:&Stage,manifest:&Value,key:&[u8],loader:&str)
    fs::create_dir(&path).await.map_err(|_|"No se pudo preparar carpeta gestionada.")?;
    tokio::task::spawn_blocking(move||unzip(&plain,&path,false)).await.map_err(|_|"Extracción interrumpida.")??;
   }else{
-   if let Ok(m)=fs::symlink_metadata(&path).await{if category!="config"||!m.file_type().is_file(){return Err("Destino gestionado inseguro.".into());}}
+   if let Ok(m)=fs::symlink_metadata(&path).await{if !["config","extra"].contains(&category)||!plain_metadata(&m)||!m.file_type().is_file(){return Err("Destino gestionado inseguro.".into());}}
    // Only config files may replace existing preview files; worlds never touched.
-   let mut o=fs::OpenOptions::new();o.write(true);if category=="config"{o.create(true).truncate(true);}else{o.create_new(true);}
+   let mut o=fs::OpenOptions::new();o.write(true);if ["config","extra"].contains(&category){o.create(true).truncate(true);}else{o.create_new(true);}
    let mut file=o.open(&path).await.map_err(|_|"No se pudo preparar archivo gestionado.")?;
    use tokio::io::AsyncWriteExt;file.write_all(&plain).await.map_err(|_|"No se pudo escribir archivo gestionado.")?;
   }
@@ -325,3 +356,24 @@ mod tests{use super::*;#[test]fn placeholders_fail_closed(){let v=HashMap::from(
 
 #[cfg(test)]
 mod access_tests{use super::*;#[test]fn detail_and_list_access_are_fail_closed(){assert_eq!(detail_access(&json!({})),None);assert_eq!(detail_access(&json!({"canPlay":false})),Some(false));assert_eq!(detail_access(&json!({"canPlay":true,"archived":true})),Some(false));assert_eq!(detail_access(&json!({"canPlay":"true"})),Some(false));assert!(listed_access(&json!([{"id":"test","canPlay":true}]),"test"));assert!(!listed_access(&json!([{"id":"other","canPlay":true}]),"test"));assert!(!listed_access(&json!([{"id":"test","canPlay":false}]),"test"));assert!(!listed_access(&json!([{"id":"test"}]),"test"));assert!(!listed_access(&json!([{"id":"test","canPlay":true,"archived":true}]),"test"));}}
+
+#[cfg(test)]
+mod manifest_path_tests{
+ use super::*;
+ fn kind(path:&str,category:&str,folder:bool)->Result<&'static str,String>{managed_kind(&json!({"category":category,"isFolder":folder}),path,&game_prepare::safe_relative(path)?)}
+ #[test]fn supports_legacy_extra_files(){
+  assert_eq!(kind("options.txt","config",false).unwrap(),"extra");
+  assert_eq!(kind("servers.dat","config",false).unwrap(),"extra");
+  assert_eq!(kind("defaultconfigs/example.toml","config",false).unwrap(),"extra");
+  assert_eq!(kind("kubejs/server_scripts/main.js","config",false).unwrap(),"extra");
+  assert_eq!(kind("config/foo.json","config",false).unwrap(),"config");
+  assert_eq!(kind("mods/foo.jar","mod",false).unwrap(),"mods");
+  assert_eq!(kind("resourcepacks/foo.zip","resourcepack",false).unwrap(),"resourcepacks");
+  assert_eq!(kind("shaderpacks/foo.zip","shaderpack",false).unwrap(),"shaderpacks");
+ }
+ #[test]fn rejects_unsafe_extra_files(){
+  for path in ["../escape.txt","saves/world/level.dat",".active-mods/test.jar","mods/test.jar","natives/a.dll","test.exe","test.ps1","native-vault.bin","sg-preview-last.txt","logs/latest.log"]{assert!(kind(path,"config",false).is_err(),"{path}");}
+  assert!(kind("options.txt","mod",false).is_err());
+  assert!(kind("unknown/file.txt","unknown",false).is_err());
+ }
+}
