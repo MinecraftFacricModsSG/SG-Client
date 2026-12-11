@@ -28,7 +28,7 @@ fn files(manifest:&Value)->Result<Vec<File>,String>{
   let hash=row["sha1"].as_str().filter(|s|s.len()==40&&s.bytes().all(|b|b.is_ascii_hexdigit())).ok_or("Archivo sin hash válido.")?.to_ascii_lowercase();
   if !seen.insert(hash.clone()){continue;}
   let size=row["size"].as_u64().filter(|s|*s>0);
-  if size.is_some_and(|s|s>MAX_FILE){return Err("Un archivo excede el límite provisional de 128 MiB.".into());}
+  if size.is_some_and(|s|s>MAX_FILE){return Err("Un archivo excede el límite de 128 MiB.".into());}
   let url=["fallbackUrl","url","downloadPath"].iter().find_map(|k|row[*k].as_str().and_then(file_url));
   result.push(File{hash,size,url});
  }

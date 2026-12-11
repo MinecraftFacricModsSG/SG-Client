@@ -45,7 +45,7 @@ async function handoff(exe,m,dir){
  const child=spawn(exe,['--bridge-ready='+nonce],{stdio:'ignore',windowsHide:false});
  let exited=false;child.once('error',()=>{exited=true;});child.once('exit',()=>{exited=true;});
  try{
-  for(let i=0;i<120&&!exited;i++){
+  for(let i=0;i<480&&!exited;i++){
    await new Promise(r=>setTimeout(r,250));
    try{const v=JSON.parse(await fsp.readFile(ack,'utf8'));if(v.nonce===nonce&&v.version===m.version){child.unref();return true;}}catch{}
   }
@@ -60,7 +60,7 @@ async function runNativeBridge(app,log=()=>{}){
  try{
   const m=verifyEnvelope(JSON.parse((await download(MANIFEST,32768)).toString('utf8')),key);
   const local=process.env.LOCALAPPDATA;if(!local||!path.isAbsolute(local))throw Error('Local AppData unavailable');
-  const dir=path.join(local,'SG-Client Native'),exe=path.join(dir,'sg-client-native-preview.exe');
+  const dir=path.join(local,'SG-Client Native'),exe=path.join(dir,'sg-client.exe');
   const data=path.join(app.getPath('appData'),'SG-Client-Native');
   const {exportVault}=require('./nativeMigration');
   await exportVault();

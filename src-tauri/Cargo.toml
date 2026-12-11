@@ -1,6 +1,6 @@
 [package]
-name = "sg-client-native-preview"
-version = "2.0.0-alpha.7"
+name = "sg-client"
+version = "2.0.0"
 edition = "2021"
 publish = false
 
@@ -24,7 +24,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 aes-gcm = "0.10"
 tokio = { version = "1", features = ["sync", "rt", "net", "io-util", "time", "fs", "process", "macros"] }
 tauri-plugin-opener = "2"
-tauri-plugin-updater = "2"
+tauri-plugin-updater = "2.12"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 regex = "1"

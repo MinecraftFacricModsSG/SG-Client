@@ -14,8 +14,16 @@ async function exportVault({preview=false}={}){
   original=JSON.parse(safeStorage.decryptString(data));
  }
  const source=original?.version===2?original.accounts:original?[original]:[];
- const accounts=source.filter(s=>typeof s?.msRefreshToken==='string'&&s.msRefreshToken&&/^[a-f0-9]{32}$/i.test(s?.profile?.id||'')).map(s=>({profile:{id:s.profile.id.toLowerCase(),name:s.profile.name},refreshToken:s.msRefreshToken}));
- const active=String(original?.activeId||original?.profile?.id||'').toLowerCase();
+ if(!Array.isArray(source)||source.length>32)throw Error('Invalid legacy account store.');
+ const normalize=id=>String(id||'').replace(/-/g,'').toLowerCase();
+ const accounts=source.map(s=>{
+  const id=normalize(s?.profile?.id);
+  if(!/^[a-f0-9]{32}$/.test(id)||typeof s?.profile?.name!=='string'||!s.profile.name||typeof s.msRefreshToken!=='string'||!s.msRefreshToken)throw Error('Legacy account requires recovery. Original data preserved.');
+  return {profile:{id,name:s.profile.name},refreshToken:s.msRefreshToken};
+ });
+ if(new Set(accounts.map(a=>a.profile.id)).size!==accounts.length)throw Error('Duplicate legacy accounts.');
+ const active=normalize(original?.activeId||original?.profile?.id);
+ if(active&&!accounts.some(a=>a.profile.id===active))throw Error('Invalid active account.');
  const payload={version:1,hwid:getHardwareId(),activeId:accounts.some(a=>a.profile.id===active)?active:null,accounts};
  // DPAPI CurrentUser; plaintext only in stdin (never in arguments, files or logs).
  const ps=path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');

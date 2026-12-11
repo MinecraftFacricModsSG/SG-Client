@@ -3,8 +3,8 @@
 'use strict';
 if(window.sg || !window.__TAURI__)return;
 const invoke=window.__TAURI__.core.invoke;
-const config={apiBaseUrl:'https://api-sgclient.carlitossg.com',appVersion:'2.0.0-alpha.7',appName:'SG-Client'};
-const pending='Esta función aún no está migrada a Rust. Utiliza SG-Client Electron para esta operación.';
+const config={apiBaseUrl:'https://api-sgclient.carlitossg.com',appVersion:'2.0.0',appName:'SG-Client'};
+const pending='Esta función no está disponible en esta versión.';
 const fail=e=>({ok:false,error:String(e?.message||e)});
 const wrap=async(fn,key)=>{try{const v=await fn();return key?{ok:true,[key]:v}:{ok:true,...v};}catch(e){return fail(e);}};
 const read=(op,id,secondary)=>invoke('renderer_read',{op,id:id??null,secondary:secondary??null});
@@ -298,6 +298,7 @@ window.sg = {
       remove: (id) => dispatch('account:wardrobe-delete', id)
     }
   },
+  completeStartup:()=>invoke('bridge_ready'),
   updater: {
     install: () => dispatch('update:install'),
     onInstalling: (callback) => subscribe('update:installing', callback)
@@ -312,9 +313,7 @@ window.sg.nativePreview=true;
 window.addEventListener('unhandledrejection',e=>{e.preventDefault();if(typeof showToast==='function')showToast(String(e.reason?.message||e.reason),'error');});
 document.addEventListener('DOMContentLoaded',()=>{
  document.body.classList.add('native-preview');
- invoke('bridge_ready').catch(()=>{});
- invoke('native_update').catch(()=>{});
- const tag=document.createElement('span');tag.className='native-alpha-label';tag.textContent='RUST · ALPHA';document.querySelector('.titlebar-drag')?.append(tag);
+
  document.querySelector('.titlebar-drag')?.addEventListener('mousedown',e=>{if(e.button===0)invoke('renderer_window',{action:'drag'}).catch(()=>{});});
  // Keep familiar controls, explicitly prevent actions that are not native yet.
  const disabled=[];

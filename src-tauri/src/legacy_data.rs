@@ -31,7 +31,7 @@ fn migrate(src:&Path,dst:&Path)->io::Result<()>{
     #[cfg(windows)] if exists(&lock)?{use std::os::windows::fs::OpenOptionsExt;locks.push(fs::OpenOptions::new().read(true).share_mode(0).open(lock)?);}
    }
   }
-  for name in ["saves","config","screenshots","options.txt","optionsof.txt","servers.dat","servers.dat_old","journeymap","XaeroWorldMap","XaeroWaypoints"]{let p=src.join(name);if exists(&p)?{copy(&p,&stage.join(name))?;}}
+  for name in ["saves","config","screenshots","options.txt","optionsof.txt","servers.dat","servers.dat_old","journeymap","XaeroWorldMap","XaeroWaypoints","defaultconfigs","kubejs","local","patchouli_books"]{let p=src.join(name);if exists(&p)?{copy(&p,&stage.join(name))?;}}
   fs::write(stage.join(".legacy-copy-complete"),b"1")?;
   if dst.exists(){fs::remove_dir(dst)?;}
   fs::rename(&stage,dst)?;
@@ -41,7 +41,7 @@ fn migrate(src:&Path,dst:&Path)->io::Result<()>{
  result
 }
 pub fn migrate_instance(id:&str,dst:&Path)->Result<(),String>{
- if env!("CARGO_PKG_VERSION").contains('-'){return Ok(());}
+ if cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-'){return Ok(());}
  let old=dirs::config_dir().ok_or("No se encontró AppData.")?.join("SG-Client");
  let file=old.join("location.json");
  let data:PathBuf=match fs::read(&file){Ok(b)if b.len()<=16384=>{let l:serde_json::Value=serde_json::from_slice(&b).map_err(|_|"Ubicación anterior inválida.")?;match l["dataDir"].as_str(){Some(p)if Path::new(p).is_absolute()=>PathBuf::from(p),_=>return Err("Ubicación anterior inválida.".into())}},Err(e)if e.kind()==io::ErrorKind::NotFound=>old,_=>return Err("No se pudo leer la ubicación anterior.".into())};

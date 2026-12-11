@@ -39,7 +39,7 @@ impl Drop for Stage{
 }
 fn local_root(id:&str)->Result<PathBuf,String>{if !instances::valid_id(id){return Err("Instancia inválida.".into());}Ok(crate::storage::data_root()?.join("native-instances").join(id))}
 async fn stage_dirs(id:&str)->Result<Stage,String>{
- let root=local_root(id)?;let copy_root=root.clone();let copy_id=id.to_owned();tokio::task::spawn_blocking(move||crate::legacy_data::migrate_instance(&copy_id,&copy_root)).await.map_err(|_|"Migración interrumpida.")??;fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear instancia de prueba.")?;
+ let root=local_root(id)?;let copy_root=root.clone();let copy_id=id.to_owned();tokio::task::spawn_blocking(move||crate::legacy_data::migrate_instance(&copy_id,&copy_root)).await.map_err(|_|"Migración interrumpida.")??;fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear instancia.")?;
  let root_meta=fs::symlink_metadata(&root).await.map_err(|_|"Instancia no disponible.")?;
  if !plain_metadata(&root_meta)||!root_meta.is_dir(){return Err("Carpeta de instancia insegura.".into());}
  let mut stage=Stage{root:root.clone(),owned:vec![]};
@@ -47,7 +47,7 @@ async fn stage_dirs(id:&str)->Result<Stage,String>{
   let p=root.join(name);
   // Refuse all pre-existing files (including manually added jars). Never erase user data.
   match fs::symlink_metadata(&p).await{
-   Ok(m) if plain_metadata(&m)&&m.file_type().is_dir()=>{let mut d=fs::read_dir(&p).await.map_err(|_|"Carpeta no disponible.")?;if d.next_entry().await.map_err(|_|"Carpeta no disponible.")?.is_some(){return Err(format!("La carpeta {name} no está vacía. Revisa los archivos de la alpha antes de jugar."));}},
+   Ok(m) if plain_metadata(&m)&&m.file_type().is_dir()=>{let mut d=fs::read_dir(&p).await.map_err(|_|"Carpeta no disponible.")?;if d.next_entry().await.map_err(|_|"Carpeta no disponible.")?.is_some(){return Err(format!("La carpeta {name} no está vacía. Revisa los archivos del launcher antes de jugar."));}},
    Ok(_)=>return Err("Carpeta de instancia insegura.".into()),
    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{fs::create_dir(&p).await.map_err(|_|"No se pudo preparar instancia.")?;},
    Err(_)=>return Err("No se pudo preparar instancia.".into())
@@ -194,7 +194,7 @@ fn launch_args(p:&Prepared,stage:&Stage,s:&Session,loader:&str,settings:&Value,s
  let path=|p:&Path|p.to_string_lossy().into_owned();
  let profile=&p.profile;let width=settings["gameWidth"].as_u64().unwrap_or(0);let height=settings["gameHeight"].as_u64().unwrap_or(0);
  let cp=p.classpath.iter().map(|p|path(p)).collect::<Vec<_>>().join(";");
- let vars=HashMap::from([("natives_directory",path(&stage.root.join("natives"))),("launcher_name","SG-Client".into()),("launcher_version","2.0.0-alpha.7".into()),("classpath",cp),("classpath_separator",";".into()),("library_directory",path(&p.root.join("libraries"))),("auth_player_name",s.profile.name.clone()),("version_name",profile["id"].as_str().ok_or("ID de versión inválido.")?.into()),("game_directory",path(&stage.root)),("assets_root",path(&p.root.join("assets"))),("assets_index_name",p.asset_id.clone()),("auth_uuid",s.profile.id.clone()),("auth_access_token",s.mc_token.clone()),("clientid","816bdece-6741-4e5e-aefb-c1153e8df64c".into()),("auth_xuid",s.xuid.clone()),("user_type","msa".into()),("version_type",profile["type"].as_str().unwrap_or("release").into()),("user_properties","{}".into()),("auth_session",s.mc_token.clone()),("resolution_width",width.to_string()),("resolution_height",height.to_string()),("quickPlayPath","".into()),("quick_play_multiplayer",server.unwrap_or("").into())]);
+ let vars=HashMap::from([("natives_directory",path(&stage.root.join("natives"))),("launcher_name","SG-Client".into()),("launcher_version",env!("CARGO_PKG_VERSION").into()),("classpath",cp),("classpath_separator",";".into()),("library_directory",path(&p.root.join("libraries"))),("auth_player_name",s.profile.name.clone()),("version_name",profile["id"].as_str().ok_or("ID de versión inválido.")?.into()),("game_directory",path(&stage.root)),("assets_root",path(&p.root.join("assets"))),("assets_index_name",p.asset_id.clone()),("auth_uuid",s.profile.id.clone()),("auth_access_token",s.mc_token.clone()),("clientid","816bdece-6741-4e5e-aefb-c1153e8df64c".into()),("auth_xuid",s.xuid.clone()),("user_type","msa".into()),("version_type",profile["type"].as_str().unwrap_or("release").into()),("user_properties","{}".into()),("auth_session",s.mc_token.clone()),("resolution_width",width.to_string()),("resolution_height",height.to_string()),("quickPlayPath","".into()),("quick_play_multiplayer",server.unwrap_or("").into())]);
  let features=HashMap::from([("has_custom_resolution",width>0&&height>0),("is_quick_play_multiplayer",server.is_some())]);
  let mut argv=vec![format!("-Xms{}M",settings["minMemoryMb"].as_u64().unwrap_or(1024)),format!("-Xmx{}M",settings["maxMemoryMb"].as_u64().unwrap_or(4096))];
  if let Some(flags)=settings["jvmArgs"].as_str(){argv.extend(flags.split_whitespace().map(str::to_owned));}
@@ -205,7 +205,7 @@ fn launch_args(p:&Prepared,stage:&Stage,s:&Session,loader:&str,settings:&Value,s
  argv.push(main.into());argv.extend(args(&profile["arguments"]["game"],&vars,&features)?);
  if settings["fullscreen"].as_bool()==Some(true){argv.push("--fullscreen".into());}
  if server.is_some()&&!argv.iter().any(|v|v=="--quickPlayMultiplayer"){return Err("Esta versión no admite Quick Play automático.".into());}
- if argv.iter().map(|x|x.encode_utf16().count()+3).sum::<usize>()>28000{return Err("La línea de inicio excede el límite de esta alpha.".into());}
+ if argv.iter().map(|x|x.encode_utf16().count()+3).sum::<usize>()>28000{return Err("La línea de inicio excede el límite del launcher.".into());}
  Ok(argv)
 }
 async fn server_event(c:&reqwest::Client,token:&str,id:&str,action:&str){
@@ -319,7 +319,7 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  event(app,id,"launching","Iniciando Minecraft nativo…");
  let mut command=Command::new(&p.java);command.args(argv).current_dir(&stage.root).env_remove("JAVA_TOOL_OPTIONS").env_remove("JDK_JAVA_OPTIONS").env_remove("_JAVA_OPTIONS").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
  let mut child=command.spawn().map_err(|_|"No se pudo iniciar Java.")?;
- for _ in 0..10{tokio::time::sleep(Duration::from_millis(500)).await;if stop.load(Ordering::Acquire){let _=child.kill().await;return Err("Inicio cancelado.".into());}if child.try_wait().map_err(|_|"No se pudo supervisar Java.")?.is_some(){return Err("Minecraft se cerró durante el arranque. Revisa los logs de la instancia de prueba.".into());}}
+ for _ in 0..10{tokio::time::sleep(Duration::from_millis(500)).await;if stop.load(Ordering::Acquire){let _=child.kill().await;return Err("Inicio cancelado.".into());}if child.try_wait().map_err(|_|"No se pudo supervisar Java.")?.is_some(){return Err("Minecraft se cerró durante el arranque. Revisa los logs de la instancia.".into());}}
  let java=p.profile.pointer("/javaVersion/majorVersion").and_then(Value::as_u64);
  let _=crate::system_report::record_last(&latest,java);
  Ok((child,s,stage,latest))

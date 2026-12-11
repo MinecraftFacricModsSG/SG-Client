@@ -29,14 +29,19 @@ pub async fn native_update(app:AppHandle)->Result<Value,String>{
  app.restart();
 }
 #[tauri::command]
-pub fn bridge_ready()->Result<(),String>{
+pub async fn bridge_ready(app:AppHandle)->Result<(),String>{
  // A signed Electron bridge starts the native installer with a random handoff nonce.
  let Some(nonce)=std::env::args().find_map(|s|s.strip_prefix("--bridge-ready=").map(str::to_owned))else{return Ok(());};
  if nonce.len()!=32||!nonce.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Identificador de migración inválido.".into());}
- vault::load()?;
+ if cfg!(debug_assertions){return Err("La migración requiere el instalador oficial.".into());}
+ let v=vault::load()?;
+ let auth=app.state::<AuthState>();
+ if let Some(id)=v.active_id.as_ref(){let session=auth.session.lock().await;if !session.as_ref().is_some_and(|s|&s.profile.id==id){return Err("La cuenta migrada aún no se ha validado.".into());}}
  let dir=vault::root()?;let p=dir.join(format!("handoff-{nonce}.json"));
  let body=json!({"nonce":nonce,"version":env!("CARGO_PKG_VERSION")});
- std::fs::write(p,body.to_string()).map_err(|_|"No se pudo confirmar el inicio nativo.".into())
+ let tmp=p.with_extension("part");
+ std::fs::write(&tmp,body.to_string()).map_err(|_|"No se pudo confirmar el inicio nativo.")?;
+ std::fs::rename(tmp,p).map_err(|_|"No se pudo confirmar el inicio nativo.".into())
 }
 
 #[cfg(test)]

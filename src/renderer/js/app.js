@@ -551,10 +551,12 @@ async function enterHome() {
   if (state.instances.length === 0 && !hasElevatedAccess) {
     $('#unauthorized-username').textContent = state.profile ? state.profile.name : '';
     showView('unauthorized');
+    if(window.sg.nativePreview) window.sg.completeStartup().catch(()=>{});
     return;
   }
 
   showView('home');
+  if(window.sg.nativePreview) window.sg.completeStartup().catch(()=>{});
   if (window.SGF) window.SGF.onHome();
 }
 
@@ -2219,5 +2221,5 @@ document.addEventListener('DOMContentLoaded', () => {
   window.sg.instances.running().then((r) => {
     if (r && r.ok) r.running.forEach((x) => {state.runningIds.add(x.id);state.instanceProgress.set(x.id,{phase:'playing',startedAt:x.startedAt});});
   }).catch(() => {});
-  checkSession();
+  checkSession().then(()=>{if(window.sg.nativePreview){window.sg.completeStartup().catch(()=>{});window.sg.updater.install().then(r=>{if(r?.ok===false) console.warn('Update check unavailable');}).catch(()=>{});}}).catch(e=>showToast(e.message||String(e),'error'));
 });
