@@ -14,7 +14,7 @@ test('native launch uses chosen account and reports failures',async()=>{
  const {sg,calls}=setup(async()=>{throw Error('Unsupported manifest');});
  const result=await sg.instances.play('abc',{accountId:'def'});
  assert.equal(result.ok,false);assert.match(result.error,/Unsupported manifest/);
- assert.deepEqual(calls[0],['game_play',{id:'abc',accountId:'def'}]);
+ assert.deepEqual(calls[0],['game_play',{id:'abc',accountId:'def',join:true}]);
 });
 test('native account metadata only',async()=>{
  const {sg}=setup(async(c)=>c==='account_status'?{prepared:true,activeId:'abc',accounts:[{id:'abc',name:'Player'}]}:{prepared:true,activeId:'abc',signedIn:true,accounts:[{id:'abc',name:'Player'}],permissions:[]});

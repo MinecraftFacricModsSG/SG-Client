@@ -88,12 +88,12 @@ async fn materialize(id:&str,stage:&Stage,manifest:&Value,key:&[u8],loader:&str)
   let folder=row["isFolder"].as_bool()==Some(true);
   let category=raw.split('/').next().unwrap_or("");
   // Unsupported extra paths and active shader/pack semantics must not be silently skipped.
-  if !["mods","resourcepacks","shaderpacks","config"].contains(&category)||original.components().count()<2||row["active"].as_bool()==Some(true){return Err("El manifiesto contiene una categoría o activación automática todavía no compatible con esta alpha.".into());}
+  if !["mods","resourcepacks","shaderpacks","config"].contains(&category)||original.components().count()<2{return Err("El manifiesto contiene una categoría o activación automática todavía no compatible con esta alpha.".into());}
   if category=="mods"&&(!["fabric","forge","neoforge"].contains(&loader)||folder){return Err("Mods incompatibles con el motor de prueba.".into());}
   let rel=match category{"mods"=>PathBuf::from(if loader=="fabric"{".active-mods"}else{"mods"}).join(format!("{sha}.jar")),"resourcepacks"=>PathBuf::from("resourcepacks").join(if folder{sha.clone()}else{format!("{sha}.zip")}),_=>original};
   if !paths.insert(rel.to_string_lossy().to_lowercase()){return Err("El manifiesto contiene destinos duplicados.".into());}
   let path=game_prepare::parent(&stage.root,&rel).await?;
-  if category=="config"&&folder{return Err("Las carpetas ZIP de configuración aún no están disponibles.".into());}
+  if category=="config"&&folder&&path.exists(){if row["templateOnly"].as_bool()==Some(true)&&path.is_dir(){continue;}return Err("La carpeta de configuración ya existe; esta alpha no la sobrescribe.".into());}
   if row["templateOnly"].as_bool()==Some(true)&&path.is_file(){continue;}
   let blob=fs::read(cache.join(&sha)).await.map_err(|_|"Falta un archivo en la caché.")?;
   if blob.len()>128*1024*1024+28{return Err("Archivo cifrado demasiado grande.".into());}
@@ -112,6 +112,35 @@ async fn materialize(id:&str,stage:&Stage,manifest:&Value,key:&[u8],loader:&str)
  }
  Ok(())
 }
+async fn activate_packs(stage:&Stage,manifest:&Value)->Result<(),String>{
+ let rows=manifest["files"].as_array().ok_or("Manifiesto inválido.")?;
+ let mut packs=Vec::new();let mut shader=None;
+ for row in rows.iter().filter(|r|r["active"].as_bool()==Some(true)){
+  let raw=row["path"].as_str().unwrap_or("");let rel=game_prepare::safe_relative(raw)?;
+  let sha=row["sha1"].as_str().filter(|s|s.len()==40&&s.bytes().all(|b|b.is_ascii_hexdigit())).ok_or("Hash de pack inválido.")?.to_ascii_lowercase();
+  if raw.starts_with("resourcepacks/"){packs.push(format!("file/{}{}",sha,if row["isFolder"].as_bool()==Some(true){""}else{".zip"}));}
+  if raw.starts_with("shaderpacks/")&&shader.is_none(){shader=rel.file_name().and_then(|s|s.to_str()).map(str::to_owned);}
+ }
+ let options=stage.root.join("options.txt");
+ let old=match fs::symlink_metadata(&options).await{Ok(m)if m.file_type().is_file()&&m.len()<1024*1024=>fs::read_to_string(&options).await.map_err(|_|"Opciones de juego ilegibles.")?,Ok(_)=>return Err("Archivo de opciones inseguro.".into()),Err(e)if e.kind()==std::io::ErrorKind::NotFound=>"soundCategory_music:0.0\n".to_owned(),Err(_)=>return Err("Opciones de juego inaccesibles.".into())};
+ if !packs.is_empty(){
+  let mut lines:Vec<String>=old.lines().map(str::to_owned).collect();
+  let index=lines.iter().position(|l|l.starts_with("resourcePacks:"));
+  let mut current:Vec<String>=index.and_then(|i|serde_json::from_str(&lines[i]["resourcePacks:".len()..]).ok()).unwrap_or_else(||vec!["vanilla".into()]);
+  for pack in packs{if !current.contains(&pack){current.push(pack);}}
+  let line=format!("resourcePacks:{}",serde_json::to_string(&current).map_err(|_|"Packs inválidos.")?);
+  if let Some(i)=index{lines[i]=line;}else{lines.push(line);}
+  fs::write(&options,lines.join("\n")).await.map_err(|_|"No se pudieron activar packs.")?;
+ }else if !options.exists(){fs::write(&options,old).await.map_err(|_|"No se pudieron crear opciones.")?;}
+ if let Some(name)=shader{
+  if name.contains('='){return Err("Nombre de shader inválido.".into());}
+  let path=game_prepare::parent(&stage.root,Path::new("config/iris.properties")).await?;
+  let old=match fs::symlink_metadata(&path).await{Ok(m)if m.file_type().is_file()&&m.len()<1024*1024=>fs::read_to_string(&path).await.map_err(|_|"Configuración de shader ilegible.")?,Ok(_)=>return Err("Configuración de shader insegura.".into()),Err(e)if e.kind()==std::io::ErrorKind::NotFound=>String::new(),Err(_)=>return Err("Configuración de shader inaccesible.".into())};
+  let mut lines:Vec<String>=old.lines().filter(|l|!l.starts_with("shaderPack=")&&!l.starts_with("enableShaders=")).map(str::to_owned).collect();
+  lines.push(format!("shaderPack={name}"));lines.push("enableShaders=true".into());
+  fs::write(path,lines.join("\n")).await.map_err(|_|"No se pudo activar shader.")?;
+ }Ok(())
+}
 fn permitted_args(rules:&Value,features:&HashMap<&str,bool>)->bool{
  let Some(rows)=rules.as_array()else{return true};if rows.is_empty(){return true;}let mut allow=false;
  for r in rows{let os=&r["os"];if os["name"].as_str().is_some_and(|s|s!="windows")||os["arch"].as_str().is_some_and(|s|!["x64","x86_64","amd64"].contains(&s))||os.get("version").is_some(){continue;}
@@ -129,18 +158,19 @@ fn args(raw:&Value,vars:&HashMap<&str,String>,features:&HashMap<&str,bool>)->Res
   else if permitted_args(&item["rules"],features){if let Some(s)=item["value"].as_str(){out.push(expand(s,vars)?);}else if let Some(a)=item["value"].as_array(){for s in a{out.push(expand(s.as_str().ok_or("Argumento inválido.")?,vars)?);}}else{return Err("Argumento de versión inválido.".into());}}
  }Ok(out)
 }
-fn launch_args(p:&Prepared,stage:&Stage,s:&Session,loader:&str,settings:&Value)->Result<Vec<String>,String>{
+fn launch_args(p:&Prepared,stage:&Stage,s:&Session,loader:&str,settings:&Value,server:Option<&str>)->Result<Vec<String>,String>{
  let path=|p:&Path|p.to_string_lossy().into_owned();
  let profile=&p.profile;let width=settings["gameWidth"].as_u64().unwrap_or(0);let height=settings["gameHeight"].as_u64().unwrap_or(0);
  let cp=p.classpath.iter().map(|p|path(p)).collect::<Vec<_>>().join(";");
- let vars=HashMap::from([("natives_directory",path(&stage.root.join("natives"))),("launcher_name","SG-Client".into()),("launcher_version","2.0.0-alpha.5".into()),("classpath",cp),("classpath_separator",";".into()),("library_directory",path(&p.root.join("libraries"))),("auth_player_name",s.profile.name.clone()),("version_name",profile["id"].as_str().ok_or("ID de versión inválido.")?.into()),("game_directory",path(&stage.root)),("assets_root",path(&p.root.join("assets"))),("assets_index_name",p.asset_id.clone()),("auth_uuid",s.profile.id.clone()),("auth_access_token",s.mc_token.clone()),("clientid","816bdece-6741-4e5e-aefb-c1153e8df64c".into()),("auth_xuid",s.xuid.clone()),("user_type","msa".into()),("version_type",profile["type"].as_str().unwrap_or("release").into()),("user_properties","{}".into()),("auth_session",s.mc_token.clone()),("resolution_width",width.to_string()),("resolution_height",height.to_string()),("quickPlayPath","".into()),("quick_play_multiplayer","".into())]);
- let features=HashMap::from([("has_custom_resolution",width>0&&height>0)]);
+ let vars=HashMap::from([("natives_directory",path(&stage.root.join("natives"))),("launcher_name","SG-Client".into()),("launcher_version","2.0.0-alpha.5".into()),("classpath",cp),("classpath_separator",";".into()),("library_directory",path(&p.root.join("libraries"))),("auth_player_name",s.profile.name.clone()),("version_name",profile["id"].as_str().ok_or("ID de versión inválido.")?.into()),("game_directory",path(&stage.root)),("assets_root",path(&p.root.join("assets"))),("assets_index_name",p.asset_id.clone()),("auth_uuid",s.profile.id.clone()),("auth_access_token",s.mc_token.clone()),("clientid","816bdece-6741-4e5e-aefb-c1153e8df64c".into()),("auth_xuid",s.xuid.clone()),("user_type","msa".into()),("version_type",profile["type"].as_str().unwrap_or("release").into()),("user_properties","{}".into()),("auth_session",s.mc_token.clone()),("resolution_width",width.to_string()),("resolution_height",height.to_string()),("quickPlayPath","".into()),("quick_play_multiplayer",server.unwrap_or("").into())]);
+ let features=HashMap::from([("has_custom_resolution",width>0&&height>0),("is_quick_play_multiplayer",server.is_some())]);
  let mut argv=vec![format!("-Xms{}M",settings["minMemoryMb"].as_u64().unwrap_or(1024)),format!("-Xmx{}M",settings["maxMemoryMb"].as_u64().unwrap_or(4096))];
  argv.extend(args(&profile["arguments"]["jvm"],&vars,&features)?);
  if loader=="fabric"{argv.push(format!("-Dfabric.modsFolder={}",path(&stage.root.join(".active-mods"))));}
  let main=profile["mainClass"].as_str().filter(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._$".contains(&b))).ok_or("Clase principal inválida.")?;
  argv.push(main.into());argv.extend(args(&profile["arguments"]["game"],&vars,&features)?);
  if settings["fullscreen"].as_bool()==Some(true){argv.push("--fullscreen".into());}
+ if server.is_some()&&!argv.iter().any(|v|v=="--quickPlayMultiplayer"){return Err("Esta versión no admite Quick Play automático.".into());}
  if argv.iter().map(|x|x.encode_utf16().count()+3).sum::<usize>()>28000{return Err("La línea de inicio excede el límite de esta alpha.".into());}
  Ok(argv)
 }
@@ -193,7 +223,7 @@ async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,se
  drop(stage);drop(reservation);event(&app,&id,"exited",message);
  if !app.state::<GameState>().has_jobs(){if let Some(w)=app.get_webview_window("main"){let _=w.show();}}
 }
-async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,stop:&Arc<AtomicBool>)->Result<(Child,Session,Stage,Value),String>{
+async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,stop:&Arc<AtomicBool>,join:bool)->Result<(Child,Session,Stage,Value),String>{
  let _op=state.operation.try_lock().map_err(|_|"Otra operación de cuenta o preparación está en curso.")?;
  let c=auth::http()?;let mut s=auth::fresh_for(state,account,false).await?;
  let get=|token:&str,path:String|auth::backend(&c,&path,Some(token));
@@ -227,8 +257,11 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  let stage=stage_dirs(id).await?;
  for jar in &p.native_jars{let b=fs::read(jar).await.map_err(|_|"Librería nativa no disponible.")?;let dest=stage.root.join("natives");tokio::task::spawn_blocking(move||unzip(&b,&dest,true)).await.map_err(|_|"Extracción interrumpida.")??;}
  materialize(id,&stage,&manifest,&key,loader).await?;
+ activate_packs(&stage,&manifest).await?;
  let prefs=settings::native_settings_get()?;
- let argv=launch_args(&p,&stage,&s,loader,&prefs)?;
+ let server=latest["serverAddress"].as_str().filter(|v|join&&latest["autoJoin"].as_bool()!=Some(false)&&!v.is_empty());
+ if server.is_some_and(|v|v.len()>255||v.starts_with('-')||v.chars().any(|c|c.is_whitespace()||c.is_control())){return Err("Dirección de servidor inválida.".into());}
+ let argv=launch_args(&p,&stage,&s,loader,&prefs,server)?;
  event(app,id,"launching","Iniciando Minecraft nativo…");
  let mut command=Command::new(&p.java);command.args(argv).current_dir(&stage.root).env_remove("JAVA_TOOL_OPTIONS").env_remove("JDK_JAVA_OPTIONS").env_remove("_JAVA_OPTIONS").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
  let mut child=command.spawn().map_err(|_|"No se pudo iniciar Java.")?;
@@ -236,14 +269,14 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  Ok((child,s,stage,latest))
 }
 #[tauri::command]
-pub async fn game_play(app:AppHandle,state:tauri::State<'_,AuthState>,games:tauri::State<'_,GameState>,id:String,account_id:Option<String>)->Result<(),String>{
+pub async fn game_play(app:AppHandle,state:tauri::State<'_,AuthState>,games:tauri::State<'_,GameState>,id:String,account_id:Option<String>,join:Option<bool>)->Result<(),String>{
  if !instances::valid_id(&id){return Err("Instancia inválida.".into());}
  let account=account_id.or(vault::load()?.active_id).ok_or("Selecciona una cuenta.")?;
  let v=vault::load()?;let profile=v.accounts.iter().find(|a|a.profile.id==account).ok_or("Cuenta no encontrada.")?.profile.clone();
  let stop=Arc::new(AtomicBool::new(false));let g=games.inner().clone();
  {let mut j=g.jobs.lock().map_err(|_|"Gestor no disponible.")?;if j.contains_key(&id){return Err("Esta instancia ya está abierta o iniciándose.".into());}j.insert(id.clone(),Job{info:Info{id:id.clone(),name:id.clone(),username:profile.name,account_id:account.clone(),started_at:now(),icon:None},running:false,stop:stop.clone()});}
  let reservation=Reservation{games:g.clone(),id:id.clone()};
- let result=prepare_and_start(&app,&state,&id,&account,&stop).await;
+ let result=prepare_and_start(&app,&state,&id,&account,&stop,join.unwrap_or(true)).await;
  match result{
   Err(e)=>{event(&app,&id,"error",&e);Err(e)},
   Ok((child,s,stage,instance))=>{

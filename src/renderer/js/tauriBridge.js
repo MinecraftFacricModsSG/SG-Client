@@ -70,7 +70,7 @@ async function dispatch(channel,...args){
  case 'support:test':return wrap(()=>invoke('renderer_diagnostics'),'results');
  case 'shell:open-external':try{await invoke('renderer_external',{url:args[0]});return {ok:true};}catch(e){if(typeof showToast==='function')showToast(String(e),'error');return fail(e);}
  case 'window:minimize':case 'window:maximize':case 'window:close':return wrap(()=>invoke('renderer_window',{action:channel.split(':')[1]}));
- case 'instances:play':{if(launchedHere.has(args[0]))return fail('Esta instancia ya se está preparando.');launchedHere.add(args[0]);try{return await wrap(()=>invoke('game_play',{id:args[0],accountId:args[1]?.accountId||null}));}finally{launchedHere.delete(args[0]);}}
+ case 'instances:play':{if(launchedHere.has(args[0]))return fail('Esta instancia ya se está preparando.');launchedHere.add(args[0]);try{return await wrap(()=>invoke('game_play',{id:args[0],accountId:args[1]?.accountId||null,join:args[1]?.join!==false}));}finally{launchedHere.delete(args[0]);}}
  case 'instances:playtime':return wrap(()=>invoke('game_playtime',{id:args[0]}));
  }
  // Unported writes throw rather than allowing legacy handlers to display false success.
