@@ -292,9 +292,10 @@ if (!gotLock) {
     const migrationSplash=require('./updateSplash').createSplashController();
     let migrated=false;
     try { migrated=await require('./nativeBridge').runNativeBridge(app,log,(text,percent)=>migrationSplash.show(text,percent??null)); }
-    finally {migrationSplash.close();}
+    finally {if(migrated)migrationSplash.close();}
     if(migrated){app.quit();return;}
     createWindow();
+    if(mainWindow)mainWindow.once('ready-to-show',()=>migrationSplash.close());
     bootstrapping = false;
     hideElectronCacheFolders(app.getPath('userData'));
     startSessionWatcher(getWindow);

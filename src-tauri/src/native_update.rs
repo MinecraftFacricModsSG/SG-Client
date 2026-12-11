@@ -33,7 +33,7 @@ pub async fn native_update(app:AppHandle)->Result<Value,String>{
  let games=app.state::<GameState>();let auth=app.state::<AuthState>();
  note("Waiting for authentication");
  let _guard=tokio::time::timeout(std::time::Duration::from_secs(60),auth.operation.lock()).await.map_err(|_|{note("Authentication timeout");"Hay otra operación en curso."})?;
- note("Checking for update");
+ note("Checking for update after authentication lock acquired");
  if games.has_jobs(){return Err("Cierra Minecraft antes de actualizar.".into());}
  let endpoint=reqwest::Url::parse(ENDPOINT).map_err(|_|"URL inválida.")?;
  let updater=app.updater_builder().pubkey(key).endpoints(vec![endpoint]).map_err(|_|"Configuración de actualizaciones inválida.")?.timeout(std::time::Duration::from_secs(12)).build().map_err(|_|"Actualizador no disponible.")?;
@@ -45,7 +45,7 @@ pub async fn native_update(app:AppHandle)->Result<Value,String>{
  attempt+=1;
  let mut downloaded=0usize;
  let result=update.download(|chunk,total|{downloaded+=chunk;let _=app.emit("native-update-progress",json!({"version":version,"stage":"download","downloaded":downloaded,"total":total}));},||{}).await;
- match result { Ok(bytes)=>break bytes, Err(_) if attempt<3=>{note("Download failed; retrying");let _=app.emit("native-update-progress",json!({"version":version,"stage":"retry","attempt":attempt+1}));tokio::time::sleep(std::time::Duration::from_secs(attempt)).await;},Err(_)=>return Err("La descarga o firma de la actualización no es válida.".into()) }
+ match result { Ok(bytes)=>break bytes, Err(_) if attempt<3=>{note("Download failed; retrying");let _=app.emit("native-update-progress",json!({"version":version,"stage":"retry","attempt":attempt+1}));tokio::time::sleep(std::time::Duration::from_secs(attempt)).await;},Err(_)=>{note("Download or signature verification failed after three attempts");return Err("La descarga o firma de la actualización no es válida.".into());} }
  };
  if games.has_jobs(){return Err("Minecraft está abierto; vuelve a actualizar después.".into());}
  let _=app.emit("native-update-progress",json!({"version":version,"stage":"install"}));

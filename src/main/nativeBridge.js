@@ -37,14 +37,14 @@ async function downloadOnce(url,limit,onProgress=()=>{}){
   const response=await fetch(u,{redirect:'manual',signal});
   if([301,302,303,307,308].includes(response.status)){const next=response.headers.get('location');await response.body?.cancel();if(!next)throw Error('Invalid bridge redirect');url=new URL(next,u).href;continue;}
   if(!response.ok||!response.body)throw Error('Bridge unavailable');
-  const parts=[];let size=0;
-  for await(const chunk of response.body){size+=chunk.length;if(size>limit)throw Error('Bridge download too large');parts.push(Buffer.from(chunk));onProgress(size,limit);}
+  const parts=[];let size=0,lastPercent=-1;
+  for await(const chunk of response.body){size+=chunk.length;if(size>limit)throw Error('Bridge download too large');parts.push(Buffer.from(chunk));const percent=Math.floor(size/limit*100);if(percent!==lastPercent){lastPercent=percent;onProgress(size,limit); }}
   return Buffer.concat(parts,size);
  }
  throw Error('Too many redirects');
 }
-async function download(url,limit,onProgress=()=>{},attempts=1){
- for(let attempt=1;;attempt++){try{return await downloadOnce(url,limit,onProgress);}catch(e){if(attempt>=attempts||process.env.SG_NATIVE_TEST_FEED)throw e;onProgress(0,limit);await new Promise(r=>setTimeout(r,500*attempt));}}
+async function download(url,limit,onProgress=()=>{},attempts=1,onRetry=()=>{}){
+ for(let attempt=1;;attempt++){try{return await downloadOnce(url,limit,onProgress);}catch(e){if(attempt>=attempts||process.env.SG_NATIVE_TEST_FEED)throw e;onRetry(attempt+1);await new Promise(r=>setTimeout(r,500*attempt));}}
 }
 function digest(data){return crypto.createHash('sha256').update(data).digest('hex');}
 async function matches(file,sha){try{const stat=await fsp.lstat(file);if(!stat.isFile()||stat.size>MAX)return false;const h=crypto.createHash('sha256');for await(const chunk of fs.createReadStream(file))h.update(chunk);return h.digest('hex')===sha.toLowerCase();}catch{return false;}}
@@ -90,33 +90,41 @@ async function runNativeBridge(app,log=()=>{},progress=()=>{}){
  if(process.platform==='darwin'||process.platform==='linux')return require('./nativeUnixBridge').runUnixBridge(app,log,progress,{download});
  if(!app.isPackaged||process.platform!=='win32'||process.arch!=='x64'||process.argv.includes('--skip-native-bridge'))return false;
  let key;try{key=fs.readFileSync(path.join(__dirname,'native-bridge-public.pem'));}catch{return false;}
- let tmp=null;
+ let tmp=null,stage='manifest',started=Date.now();
+ const step=(name,message,percent=null)=>{stage=name;log('Native migration stage: '+name+' ('+(Date.now()-started)+'ms)');progress(message,percent);};
  try{
-  progress('Checking secure launcher migration…');
+  step('manifest','Checking secure launcher migration…');
   const m=verifyEnvelope(JSON.parse((await download(MANIFEST,32768)).toString('utf8')),key);
   const local=process.env.LOCALAPPDATA;if(!local||!path.isAbsolute(local))throw Error('Local AppData unavailable');
   const dir=path.join(local,'SG-Client Native'),exe=path.join(dir,'sg-client.exe');
   const data=path.join(app.getPath('appData'),'SG-Client-Native');
   const {exportVault}=require('./nativeMigration');
-  progress('Protecting accounts…');
+  step('vault','Protecting accounts…');
   await exportVault();
   if(!await matches(exe,m.exeSha256)){
    // Never reinstall an older bridge over a newer recorded native installation.
    try{const prev=JSON.parse(await fsp.readFile(path.join(data,'bridge-complete.json'),'utf8'));const cmp=(a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++)if(x[i]!==y[i])return x[i]-y[i];return 0;};if(cmp(prev.version,m.version)>0)throw Error('Native manifest is older than installed version');}catch(e){if(e.code!=='ENOENT')throw e;}
-   progress('Downloading new launcher…');
-   const bytes=await download(m.url,m.size,(n,total)=>progress('Downloading new launcher…',Math.floor(n/total*100)),3);if(bytes.length!==m.size||digest(bytes)!==m.sha256.toLowerCase())throw Error('Native installer checksum mismatch');
+   step('download','Downloading new launcher…',0);
+   // Reuse only a previously authenticated complete installer, never a partial download.
+   const cache=path.join(data,'bridge-installer-'+m.sha256.toLowerCase()+'.exe');
+   let bytes;
+   if(await matches(cache,m.sha256)){bytes=await fsp.readFile(cache);log('Native migration: verified installer cache hit');}
+   else bytes=await download(m.url,m.size,(n,total)=>progress('Downloading new launcher…',Math.floor(n/total*100)),3,n=>log('Native migration: download retry '+n+'/3'));
+   if(bytes.length!==m.size||digest(bytes)!==m.sha256.toLowerCase())throw Error('Native installer checksum mismatch');
+   if(!process.env.SG_NATIVE_TEST_FEED){try{await fsp.writeFile(cache,bytes,{flag:'wx',mode:0o600});}catch{}}
    tmp=await fsp.mkdtemp(path.join(os.tmpdir(),'sg-native-bridge-'));
    const installer=path.join(tmp,'SG-Client-Native-Setup.exe');await fsp.writeFile(installer,bytes,{flag:'wx'});
-   progress('Installing new launcher…');
+   step('install','Installing new launcher…');
    await runInstaller(installer,dir);
    if(!await matches(exe,m.exeSha256))throw Error('Installed executable does not match signed manifest');
   }
-  progress('Validating new launcher…');
+  step('handoff','Opening and validating new launcher…');
   if(!await handoff(exe,m,data))throw Error('Native client did not confirm startup');
   try{repairNativeShortcuts(app,exe);}catch(e){log('Shortcut repair deferred; native cleanup will retry. '+String(e.message).slice(0,120));}
   await fsp.writeFile(path.join(data,'bridge-complete.json'),JSON.stringify({version:m.version,completedAt:Date.now()}));
-  log('Native migration confirmed; original Electron installation retained.');return true;
- }catch(e){log('Native bridge unavailable; preserving Electron fallback. '+String(e.message).slice(0,160));return false;}
+  await fsp.rm(path.join(data,'bridge-installer-'+m.sha256.toLowerCase()+'.exe'),{force:true}).catch(()=>{});
+  log('Native migration confirmed; original Electron installation retained. Total '+(Date.now()-started)+'ms');return true;
+ }catch(e){log('Native bridge unavailable; preserving Electron fallback. Stage='+stage+' elapsed='+ (Date.now()-started)+'ms '+String(e.message).replace(/https?:\/\/\S+/g,'[url]').slice(0,160));progress('Migration unavailable. Opening your current launcher…');return false;}
  finally{if(tmp)await fsp.rm(tmp,{recursive:true,force:true}).catch(()=>{});}
 }
 module.exports={verifyEnvelope,runNativeBridge,localTestArtifact};

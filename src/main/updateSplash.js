@@ -13,7 +13,7 @@ function createSplashController() {
   function run(js) {
     if (!win || win.isDestroyed()) return;
     if (!ready) {
-      pending.push(js);
+      pending = [js];
       return;
     }
     win.webContents.executeJavaScript(js).catch(() => {});

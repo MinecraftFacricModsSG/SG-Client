@@ -1,4 +1,4 @@
-name: SG-Client release validation (no publishing)
+name: SG-Client release validation and approved publication
 on:
   workflow_dispatch:
     inputs:
@@ -7,6 +7,10 @@ on:
         type: choice
         options: [all, windows, mac-intel, mac-arm, linux]
         default: all
+      publish:
+        description: Publish only after real Windows, macOS and Linux QA and signing approval
+        type: boolean
+        default: false
   push:
     branches: [dev/rust-tauri]
 permissions:
@@ -37,6 +41,9 @@ jobs:
         run: |
           test -n "$SG_NATIVE_UPDATER_PUBLIC_KEY" && test -n "$SG_BRIDGE_PUBLIC_KEY"
           node -e 'const fs=require("fs"),v=require("./src-tauri/tauri.conf.json").version; if(!fs.readFileSync("src-tauri/Cargo.toml","utf8").includes(`version = "${v}"`))process.exit(1);if(!fs.readFileSync("src-tauri/Cargo.lock","utf8").includes("name = \"keyring\""))process.exit(1)'
+      - name: Require all platforms for publication
+        if: inputs.publish == true
+        run: test '${{ inputs.platforms }}' = all
       - id: targets
         env:
           SELECTED: ${{ inputs.platforms || 'all' }}
@@ -52,6 +59,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
       - run: npx --yes --package @tauri-apps/cli@2 tauri icon assets/icon.png
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Configure signed updater
@@ -95,7 +105,7 @@ jobs:
           name: SG-Client-native-signed
           path: native-distribution/*
           if-no-files-found: error
-      - run: npm ci
+      - run: npm ci --prefer-offline
       - name: Build final Electron bridge (not published)
         shell: pwsh
         env:
@@ -135,6 +145,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential patchelf libfuse2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
       - run: npx --yes --package @tauri-apps/cli@2 tauri icon assets/icon.png
       - name: Verify HWID parity and Rust tests
         shell: bash
@@ -208,7 +221,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         shell: bash
         run: |
-          npm ci
+          npm ci --prefer-offline
           printf '%s' "$SG_BRIDGE_PUBLIC_KEY" > src/main/native-bridge-public.pem
           node -e 'if(require("crypto").createPublicKey(require("fs").readFileSync("src/main/native-bridge-public.pem")).asymmetricKeyType!=="ed25519")throw Error("Expected Ed25519")'
           if [[ "$RUNNER_OS" == macOS ]]; then
@@ -260,3 +273,23 @@ jobs:
       - run: |
           echo '### Candidate builds only' >> "$GITHUB_STEP_SUMMARY"
           echo 'Nothing has been published. Real 1.2.4 migration, restart, secure storage, Minecraft launch and Apple notarization require approval before release.' >> "$GITHUB_STEP_SUMMARY"
+  publish:
+    needs: [check, windows, unix, verify]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == true && needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    environment: production-release
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          path: candidates
+      - run: npm ci --ignore-scripts --prefer-offline
+      - name: Verify and publish approved artifacts
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
+          SG_RELEASE_APPROVED: ${{ vars.SG_RELEASE_APPROVED }}
+        run: node scripts/publish-approved-release.js candidates

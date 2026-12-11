@@ -33,7 +33,7 @@ async function scenario(mode){
   const module={exports:{}};
   const customRequire=n=>n==='node:fs'?fakeFs:n==='node:os'?{...os,tmpdir:()=>temp}:n==='node:child_process'?{spawn}:n==='./nativeMigration'?{exportVault:async()=>{exported++;if(mode==='vault-failure')throw Error('Synthetic unavailable vault');}}:n==='electron'?{shell:{}}:require(n);
   const fakeFetch=async url=>{if(mode==='offline')throw Error('Synthetic network unavailable');if(String(url).endsWith('native-bridge.json'))return new Response(JSON.stringify(envelope));if(mode==='interrupted-download')return new Response(new ReadableStream({start(c){c.enqueue(installer.subarray(0,2));c.error(Error('Synthetic interruption'));}}));return new Response(mode==='bad-package'?Buffer.alloc(installer.length):installer);};
-  vm.runInNewContext(source,{require:customRequire,module,exports:module.exports,__dirname:temp,process:{platform:'win32',arch:'x64',argv:[],env:{LOCALAPPDATA:local}},Buffer,URL,AbortSignal,fetch:fakeFetch,setTimeout:(fn,ms)=>setTimeout(fn,ms===250||ms===1000?1:ms),clearTimeout});
+  vm.runInNewContext(source,{require:customRequire,module,exports:module.exports,__dirname:temp,process:{platform:'win32',arch:'x64',argv:[],env:{LOCALAPPDATA:local}},Buffer,URL,AbortSignal,fetch:fakeFetch,setTimeout:(fn,ms)=>setTimeout(fn,ms===250||ms===1000||ms===500?1:ms),clearTimeout});
   const result=await module.exports.runNativeBridge(fakeApp,x=>logs.push(x));
   assert.equal(await fsp.readFile(old,'utf8'),'synthetic legacy data');
   assert.equal(fs.existsSync(path.join(data,'bridge-complete.json')),result);
