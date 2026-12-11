@@ -1,0 +1,251 @@
+// The renderer is shared with Electron. Never replace its real preload bridge.
+(function(){
+'use strict';
+if(window.sg || !window.__TAURI__)return;
+const invoke=window.__TAURI__.core.invoke;
+const config={apiBaseUrl:'https://api-sgclient.carlitossg.com',appVersion:'2.0.0-alpha.3',appName:'SG-Client'};
+const pending='Esta función aún no está migrada a Rust. Utiliza SG-Client Electron para esta operación.';
+const fail=e=>({ok:false,error:String(e?.message||e)});
+const wrap=async(fn,key)=>{try{const v=await fn();return key?{ok:true,[key]:v}:{ok:true,...v};}catch(e){return fail(e);}};
+const read=(op,id,secondary)=>invoke('renderer_read',{op,id:id??null,secondary:secondary??null});
+const status=()=>invoke('account_status');
+async function account(command,args){try{const s=await invoke(command,args);const profile=s.accounts.find(a=>a.id===s.activeId);return s.signedIn&&profile?{ok:true,profile,permissions:s.permissions}:{ok:false,error:s.prepared?'No hay una sesión activa.':'Importa las cuentas desde Electron antes de usar esta alpha.'};}catch(e){const msg=String(e);return {ok:false,error:msg,banned:msg.includes('bloqueados por SG-Client'),offline:!msg.includes('bloqueados por SG-Client')};}}
+function subscribe(channel,cb){
+ if(channel==='launch:progress'){let dispose;let closed=false;window.__TAURI__.event.listen('native-cache-progress',e=>{const p=e.payload;cb({instanceId:p.id,phase:'downloading',done:p.done,total:p.total,message:'Verificando archivos cifrados…'});}).then(fn=>{if(closed)fn();else dispose=fn;}).catch(()=>{});return()=>{closed=true;dispose?.();};}
+ return()=>{};
+}
+const reads={'permissions:list':['permissions','permissions'],'bans:list':['bans','bans'],'audit:list':['audit','entries'],'launcher:stats':['stats','stats'],'instance-permissions:list':['instance-permissions','permissions'],'whitelist:list':['whitelist','entries'],'libraries:list':['libraries','libraries'],'config-files:list':['config-files','files'],'instances:stats':['instance-stats','stats'],'live:status':['live','live']};
+async function dispatch(channel,...args){
+ if(reads[channel]){const [op,key]=reads[channel];return wrap(()=>read(op,args[0]),key);}
+ switch(channel){
+ case 'auth:silent-login':return account('account_switch',{id:null});
+ case 'auth:start-login':case 'auth:add-account':return account('account_login');
+ case 'auth:switch-account':return account('account_switch',{id:args[0]});
+ case 'auth:list-accounts':return wrap(status);
+ case 'auth:cancel-login':return wrap(()=>invoke('account_cancel'));
+ case 'auth:remove-account':return wrap(()=>invoke('account_remove',{id:args[0]}));
+ case 'auth:logout':return wrap(async()=>{const s=await status();return s.activeId?invoke('account_remove',{id:s.activeId}):{};});
+ case 'instances:list':try{return await read('instances');}catch(e){throw Error(String(e));}
+ case 'instances:get':try{return await read('instance',args[0]);}catch(e){throw Error(String(e));}
+ case 'instances:running':return {ok:true,running:[],launching:[]}; // This alpha cannot spawn any games.
+ case 'instances:estimate-size':return wrap(async()=>{const r=await invoke('manifest_summary',{id:args[0]});return {totalBytes:r.bytes,fileCount:r.files};});
+ case 'config-files:get-content':return wrap(()=>read('config-content',args[0],args[1]));
+ case 'settings:get':return wrap(()=>invoke('renderer_settings'),'settings');
+ case 'support:test':return wrap(()=>invoke('renderer_diagnostics'),'results');
+ case 'shell:open-external':return wrap(()=>invoke('renderer_external',{url:args[0]}));
+ case 'window:minimize':case 'window:maximize':case 'window:close':return wrap(()=>invoke('renderer_window',{action:channel.split(':')[1]}));
+ case 'instances:play':return fail(pending); // Never report a fake launch.
+ }
+ // Unported writes throw rather than allowing legacy handlers to display false success.
+ if(/:(delete|bulk-delete|remove|create|update|upload|save|clean|move|repair|clone|apply-update|set-cape|reset-skin|change-skin|wardrobe-delete|wardrobe-save|wardrobe-rename|wardrobe-set-variant)$/.test(channel))throw Error(pending);
+ return fail(pending);
+}
+window.sg = {
+  config: {
+    apiBaseUrl: config.apiBaseUrl || '',
+    appVersion: config.appVersion || '0.0.0',
+    appName: config.appName || 'SG-Client'
+  },
+  platform: navigator.userAgent.includes('Windows') ? 'win32' : navigator.userAgent.includes('Macintosh') ? 'darwin' : 'linux',
+  files: {
+    // Electron 32+ ya no expone File.path: la ruta real de un archivo soltado
+    // desde el explorador se obtiene acá.
+    pathFor: () => ''
+  },
+  system: {
+    info: () => dispatch('system:info'),
+    gpu: () => dispatch('system:gpu')
+  },
+  server: {
+    ping: (address, opts) => dispatch('server:ping', address, opts || {})
+  },
+  live: {
+    status: () => dispatch('live:status')
+  },
+  modrinth: {
+    search: (params) => dispatch('modrinth:search', params),
+    install: (params) => dispatch('modrinth:install', params),
+    checkUpdates: (params) => dispatch('modrinth:check-updates', params),
+    applyUpdate: (params) => dispatch('modrinth:apply-update', params)
+  },
+  mrpack: {
+    import: () => dispatch('mrpack:import'),
+    export: (instanceId) => dispatch('mrpack:export', instanceId),
+    onProgress: (cb) => subscribe('mrpack:progress', cb)
+  },
+  support: { test:()=>dispatch('support:test'), system:()=>dispatch('support:system'), saveLogs:id=>dispatch('support:save-logs',id) },
+  reports: {
+    sendBug: (params) => dispatch('reports:send-bug', params)
+  },
+  screenshots: {
+    list: (instanceId) => dispatch('screenshots:list', instanceId),
+    view: (instanceId, name) => dispatch('screenshots:view', instanceId, name),
+    open: (instanceId, name) => dispatch('screenshots:open', instanceId, name),
+    openFolder: (instanceId) => dispatch('screenshots:open-folder', instanceId),
+    copy: (instanceId, name) => dispatch('screenshots:copy', instanceId, name),
+    remove: (instanceId, name) => dispatch('screenshots:delete', instanceId, name),
+    share: (instanceId, name, opts) => dispatch('screenshots:share', instanceId, name, opts || {})
+  },
+  gallery: {
+    list: (opts) => dispatch('gallery:list', opts || {}),
+    remove: (id) => dispatch('gallery:delete', id)
+  },
+  storage: {
+    usage: () => dispatch('storage:usage'),
+    clean: (action, instanceId) => dispatch('storage:clean', action, instanceId),
+    location: () => dispatch('data:location'),
+    move: (opts) => dispatch('data:move', opts || {}),
+    onMoveProgress: (callback) => subscribe('data:move-progress', callback)
+  },
+  lan: {
+    status: () => dispatch('lan:status')
+  },
+  analytics: {
+    get: (params) => dispatch('analytics:get', params || {})
+  },
+  java: {
+    status: () => dispatch('java:status'),
+    pickExecutable: () => dispatch('java:pick-executable'),
+    test: (javaPath) => dispatch('java:test', javaPath)
+  },
+  window: {
+    minimize: () => dispatch('window:minimize'),
+    maximize: () => dispatch('window:maximize'),
+    close: () => dispatch('window:close'),
+    onStateChange: (callback) => subscribe('window:state', callback)
+  },
+  auth: {
+    silentLogin: () => dispatch('auth:silent-login'),
+    startLogin: () => dispatch('auth:start-login'),
+    listAccounts: () => dispatch('auth:list-accounts'),
+    addAccount: () => dispatch('auth:add-account'),
+    switchAccount: id => dispatch('auth:switch-account',id),
+    removeAccount: id => dispatch('auth:remove-account',id),
+    cancelLogin: () => dispatch('auth:cancel-login'),
+    logout: () => dispatch('auth:logout'),
+    onBanned: (callback) => subscribe('auth:banned', callback)
+  },
+  instances: {
+    list: () => dispatch('instances:list'),
+    get: (id) => dispatch('instances:get', id),
+    create: (data) => dispatch('instances:create', data),
+    update: (id, data) => dispatch('instances:update', id, data),
+    remove: (id) => dispatch('instances:delete', id),
+    clone: (id) => dispatch('instances:clone', id),
+    openFolder: (id) => dispatch('instances:open-folder', id),
+    pickImage: () => dispatch('instances:pick-image'),
+    uploadImage: (dataUrl) => dispatch('instances:upload-image', dataUrl),
+    play: (id, opts) => dispatch('instances:play', id, opts || {}),
+    pendingUpdate: (id) => dispatch('instances:pending-update', id),
+    stop: (id) => dispatch('instances:stop', id),
+    running: () => dispatch('instances:running'),
+    playtime: (id) => dispatch('instances:playtime', id),
+    openLog: (id) => dispatch('instances:open-log', id),
+    openCrashLog: (id) => dispatch('instances:open-crash-log', id),
+    estimateSize: (id) => dispatch('instances:estimate-size', id),
+    repair: (id) => dispatch('instances:repair', id),
+    stats: (id) => dispatch('instances:stats', id),
+    copyLibrariesFrom: (targetId, sourceId) => dispatch('instances:copy-libraries-from', targetId, sourceId),
+    onLaunchProgress: (callback) => subscribe('launch:progress', callback)
+  },
+  shell: {
+    openExternal: (url) => dispatch('shell:open-external', url)
+  },
+  meta: {
+    mcVersions: () => dispatch('meta:mc-versions'),
+    fabricVersions: () => dispatch('meta:fabric-versions'),
+    loaderVersions: (loader, mcVersion) => dispatch('meta:loader-versions', loader, mcVersion)
+  },
+  permissions: {
+    list: () => dispatch('permissions:list'),
+    create: (data) => dispatch('permissions:create', data),
+    remove: (id) => dispatch('permissions:delete', id)
+  },
+  bans: {
+    list: () => dispatch('bans:list'),
+    create: (data) => dispatch('bans:create', data),
+    remove: (id) => dispatch('bans:delete', id)
+  },
+  instancePermissions: {
+    list: (instanceId) => dispatch('instance-permissions:list', instanceId),
+    create: (instanceId, data) => dispatch('instance-permissions:create', instanceId, data),
+    remove: (instanceId, id) => dispatch('instance-permissions:delete', instanceId, id)
+  },
+  configFiles: {
+    list: (instanceId) => dispatch('config-files:list', instanceId),
+    pickFile: () => dispatch('config-files:pick-file'),
+    pickFolder: () => dispatch('config-files:pick-folder'),
+    expandDroppedPaths: (paths) => dispatch('config-files:expand-dropped-paths', paths),
+    upload: (instanceId, payload) => dispatch('config-files:upload', instanceId, payload),
+    getContent: (instanceId, fileId) => dispatch('config-files:get-content', instanceId, fileId),
+    updateContent: (instanceId, fileId, content) => dispatch('config-files:update-content', instanceId, fileId, content),
+    remove: (instanceId, fileId) => dispatch('config-files:delete', instanceId, fileId),
+    removeFolder: (instanceId, folderPath, category) => dispatch('config-files:delete-folder', instanceId, folderPath, category)
+  },
+  launcherStats: () => dispatch('launcher:stats'),
+  auditLog: {
+    list: () => dispatch('audit:list')
+  },
+  whitelist: {
+    list: (instanceId) => dispatch('whitelist:list', instanceId),
+    add: (instanceId, username) => dispatch('whitelist:add', instanceId, username),
+    bulkAdd: (instanceId, usernames) => dispatch('whitelist:bulk-add', instanceId, usernames),
+    pickCsv: () => dispatch('whitelist:pick-csv'),
+    remove: (instanceId, entryId) => dispatch('whitelist:remove', instanceId, entryId)
+  },
+  libraries: {
+    list: (instanceId) => dispatch('libraries:list', instanceId),
+    pickFile: () => dispatch('libraries:pick-file'),
+    pickReplacementFile: () => dispatch('libraries:pick-replacement-file'),
+    pickFolder: () => dispatch('libraries:pick-folder'),
+    upload: (instanceId, payload) => dispatch('libraries:upload', instanceId, payload),
+    update: (instanceId, libraryId, payload) => dispatch('libraries:update', instanceId, libraryId, payload),
+    remove: (instanceId, libraryId) => dispatch('libraries:delete', instanceId, libraryId),
+    bulkRemove: (instanceId, ids) => dispatch('libraries:bulk-delete', instanceId, ids),
+    inspectFiles: (filePaths) => dispatch('libraries:inspect-files', filePaths)
+  },
+  settings: {
+    get: () => dispatch('settings:get'),
+    save: (partial) => dispatch('settings:save', partial)
+  },
+  account: {
+    pickSkin: () => dispatch('account:pick-skin'),
+    readSkinFile: (filePath) => dispatch('account:read-skin-file', filePath),
+    getProfile: () => dispatch('account:get-profile'),
+    changeSkin: ({ filePath, dataUrl, variant }) => dispatch('account:change-skin', { filePath, dataUrl, variant }),
+    applyWardrobeSkin: (id, variant) => dispatch('account:apply-wardrobe-skin', { id, variant }),
+    resetSkin: () => dispatch('account:reset-skin'),
+    setCape: (capeId) => dispatch('account:set-cape', capeId),
+    importPlayer: (username) => dispatch('account:import-player', username),
+    exportSkin: (dataUrl, suggestedName) => dispatch('account:export-skin', { dataUrl, suggestedName }),
+    wardrobe: {
+      list: () => dispatch('account:wardrobe-list'),
+      save: (payload) => dispatch('account:wardrobe-save', payload),
+      rename: (id, name) => dispatch('account:wardrobe-rename', { id, name }),
+      setVariant: (id, variant) => dispatch('account:wardrobe-set-variant', { id, variant }),
+      remove: (id) => dispatch('account:wardrobe-delete', id)
+    }
+  },
+  updater: {
+    install: () => dispatch('update:install'),
+    onInstalling: (callback) => subscribe('update:installing', callback)
+  },
+  app: {
+    openLogs: () => dispatch('app:open-logs'),
+    openGameFolder: () => dispatch('app:open-game-folder'),
+    clearCache: () => dispatch('app:clear-cache')
+  }
+};
+window.sg.nativePreview=true;
+window.addEventListener('unhandledrejection',e=>{e.preventDefault();if(typeof showToast==='function')showToast(String(e.reason?.message||e.reason),'error');});
+document.addEventListener('DOMContentLoaded',()=>{
+ document.body.classList.add('native-preview');
+ const tag=document.createElement('span');tag.className='native-alpha-label';tag.textContent='RUST · ALPHA';document.querySelector('.titlebar-drag')?.append(tag);
+ document.querySelector('.titlebar-drag')?.addEventListener('mousedown',e=>{if(e.button===0)invoke('renderer_window',{action:'drag'}).catch(()=>{});});
+ const play=document.querySelector('#btn-play');
+ if(play){const b=document.createElement('button');b.type='button';b.className='btn btn-ghost btn-small';b.textContent='Preparar archivos (prueba)';play.after(b);const hint=document.createElement('p');hint.className='native-cache-hint';hint.textContent='Alpha: para jugar, utiliza el launcher actual con Electron.';b.after(hint);b.addEventListener('click',async()=>{if(b.disabled||!state.playingInstance)return;b.disabled=true;try{const r=await invoke('prepare_cache',{id:state.playingInstance.id});showToast(r.files+' archivos preparados · '+r.reused+' reutilizados','success');}catch(e){showToast(String(e),'error');}finally{b.disabled=false;}});}
+ // Keep familiar controls, explicitly prevent actions that are not native yet.
+ const disabled=['btn-play','btn-settings-save','btn-form-submit','btn-form-delete','btn-config-file-upload','btn-config-file-save','btn-config-file-delete','btn-lib-delete-selected','btn-perm-submit','btn-ban-submit','btn-lib-edit-submit','btn-lib-submit','btn-config-upload-confirm','btn-home-import'];
+ document.addEventListener('click',e=>{const target=e.target.closest('button,[data-action]');if(!target)return;if(disabled.includes(target.id)||['repair','clone'].includes(target.dataset.action)){e.preventDefault();e.stopImmediatePropagation();if(typeof showToast==='function')showToast(pending,'error');}},true);
+});
+})();

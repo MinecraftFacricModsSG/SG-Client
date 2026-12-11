@@ -36,3 +36,9 @@
 @media(max-height:650px){.ws-profile .ws-avatar-frame{width:48px;height:48px}.ws-side-link{display:none}}
 
 #confirm-modal{z-index:120}.ws-play-account select{color:var(--text);background:#20162d;border:1px solid #49316b;border-radius:6px;padding:5px 8px;font:inherit;max-width:210px}.ws-running-row .btn{padding:5px 8px}.ws-modal .ws-link{font-weight:600}
+
+/* Same SG profile styling; head and shoulders instead of a body thumbnail cropped at the center. */
+.ws-profile .sidebar-avatar{object-position:center top;object-fit:cover}
+.native-preview .titlebar-drag>*{pointer-events:none}
+.native-preview .native-alpha-label{font-size:10px;color:var(--amethyst-hi);white-space:nowrap;padding:0 8px}
+.native-preview .native-cache-hint{font-size:11px;color:var(--muted);margin:6px 0}
