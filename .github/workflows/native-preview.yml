@@ -15,7 +15,7 @@ jobs:
         with:
           node-version: 24
       - run: npx --yes --package @tauri-apps/cli@2 tauri icon assets/icon.png
-      - run: node --test test/nativeBridge.test.js test/nativeMigrationBridge.test.js
+      - run: node --test test/nativeBridge.test.js test/nativeMigrationBridge.test.js test/nativeReleaseManifests.test.js
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       - run: npx --yes --package @tauri-apps/cli@2 tauri build --bundles nsis
       - uses: actions/upload-artifact@v4
