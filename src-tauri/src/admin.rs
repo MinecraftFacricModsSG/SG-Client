@@ -26,7 +26,7 @@ fn route(op:&str,a:Option<&str>,b:Option<&str>)->Result<(Method,String,bool),Str
  "config-update"=>(M::PUT,format!("/api/instances/{}/config-files/{}/content",id(a)?,id(b)?),true),
  "config-delete"=>(M::DELETE,format!("/api/instances/{}/config-files/{}",id(a)?,id(b)?),false),
  "config-folder-delete"=>(M::DELETE,format!("/api/instances/{}/config-files/by-folder",id(a)?),true),
- "gallery-delete"=>(M::DELETE,format!("/api/gallery/{}",id(a)?),false),
+
  _=>return Err("Operación administrativa no permitida.".into())
  })
 }

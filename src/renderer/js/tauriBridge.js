@@ -3,7 +3,7 @@
 'use strict';
 if(window.sg || !window.__TAURI__)return;
 const invoke=window.__TAURI__.core.invoke;
-const config={apiBaseUrl:'https://api-sgclient.carlitossg.com',appVersion:'2.0.0-alpha.5',appName:'SG-Client'};
+const config={apiBaseUrl:'https://api-sgclient.carlitossg.com',appVersion:'2.0.0-alpha.6',appName:'SG-Client'};
 const pending='Esta función aún no está migrada a Rust. Utiliza SG-Client Electron para esta operación.';
 const fail=e=>({ok:false,error:String(e?.message||e)});
 const wrap=async(fn,key)=>{try{const v=await fn();return key?{ok:true,[key]:v}:{ok:true,...v};}catch(e){return fail(e);}};
@@ -66,9 +66,8 @@ async function dispatch(channel,...args){
  case 'config-files:update-content':return wrap(()=>mutate('config-update',args[0],args[1],{content:args[2]}));
  case 'config-files:delete':return wrap(()=>mutate('config-delete',args[0],args[1]));
  case 'config-files:delete-folder':return wrap(()=>mutate('config-folder-delete',args[0],null,{folderPath:args[1],category:args[2]}));
- case 'gallery:delete':return wrap(()=>mutate('gallery-delete',args[0]));
- case 'analytics:get':return wrap(()=>invoke('renderer_analytics',{days:args[0]?.days||30,tz:new Date().getTimezoneOffset()}),'analytics');
- case 'gallery:list':return wrap(()=>invoke('renderer_gallery',{before:args[0]?.before??null}),'items');
+
+
  case 'reports:send-bug':return wrap(()=>invoke('renderer_bug_report',{id:args[0]?.instanceId||null,description:args[0]?.description||'',includeLogs:args[0]?.includeLogs!==false}));
  case 'support:test':return wrap(()=>invoke('renderer_diagnostics'),'results');
  case 'shell:open-external':try{await invoke('renderer_external',{url:args[0]});return {ok:true};}catch(e){if(typeof showToast==='function')showToast(String(e),'error');return fail(e);}
@@ -117,19 +116,6 @@ window.sg = {
   reports: {
     sendBug: (params) => dispatch('reports:send-bug', params)
   },
-  screenshots: {
-    list: (instanceId) => dispatch('screenshots:list', instanceId),
-    view: (instanceId, name) => dispatch('screenshots:view', instanceId, name),
-    open: (instanceId, name) => dispatch('screenshots:open', instanceId, name),
-    openFolder: (instanceId) => dispatch('screenshots:open-folder', instanceId),
-    copy: (instanceId, name) => dispatch('screenshots:copy', instanceId, name),
-    remove: (instanceId, name) => dispatch('screenshots:delete', instanceId, name),
-    share: (instanceId, name, opts) => dispatch('screenshots:share', instanceId, name, opts || {})
-  },
-  gallery: {
-    list: (opts) => dispatch('gallery:list', opts || {}),
-    remove: (id) => dispatch('gallery:delete', id)
-  },
   storage: {
     usage: () => dispatch('storage:usage'),
     clean: (action, instanceId) => dispatch('storage:clean', action, instanceId),
@@ -139,9 +125,6 @@ window.sg = {
   },
   lan: {
     status: () => dispatch('lan:status')
-  },
-  analytics: {
-    get: (params) => dispatch('analytics:get', params || {})
   },
   java: {
     status: () => dispatch('java:status'),
@@ -282,10 +265,6 @@ document.addEventListener('DOMContentLoaded',()=>{
  document.body.classList.add('native-preview');
  const tag=document.createElement('span');tag.className='native-alpha-label';tag.textContent='RUST · ALPHA';document.querySelector('.titlebar-drag')?.append(tag);
  document.querySelector('.titlebar-drag')?.addEventListener('mousedown',e=>{if(e.button===0)invoke('renderer_window',{action:'drag'}).catch(()=>{});});
- const play=document.querySelector('#btn-play');
- if(play){const b=document.createElement('button');b.type='button';b.className='btn btn-ghost btn-small';b.textContent='Preparar archivos (prueba)';play.after(b);const hint=document.createElement('p');hint.className='native-cache-hint';hint.textContent='Alpha: Play inicia una copia de prueba aislada (Minecraft 1.20+). Forge/NeoForge y algunos manifiestos siguen en validación. No usa tus mundos anteriores.';b.after(hint);b.addEventListener('click',async()=>{if(b.disabled||!state.playingInstance)return;b.disabled=true;let off;const id=state.playingInstance.id;try{off=await window.__TAURI__.event.listen('native-cache-progress',event=>{const p=event.payload;if(p.id===id)b.textContent='Preparando '+p.done+'/'+p.total;});const r=await invoke('prepare_cache',{id});showToast(r.files+' archivos preparados · '+r.reused+' reutilizados','success');}catch(e){showToast(String(e),'error');}finally{off?.();b.textContent='Preparar archivos (prueba)';b.disabled=false;}});}
- const prepare=document.createElement('button');prepare.type='button';prepare.className='btn btn-ghost btn-small';prepare.textContent='Preparar Java y Minecraft (prueba)';if(play){play.after(prepare);prepare.addEventListener('click',async()=>{if(prepare.disabled||!state.playingInstance)return;const id=state.playingInstance.id;prepare.disabled=true;let off;try{off=await window.__TAURI__.event.listen('native-game-progress',e=>{const p=e.payload;if(p.id===id)prepare.textContent=p.stage+' · '+p.done+'/'+p.total;});const r=await invoke('game_prepare',{id});showToast(r.files+' archivos verificados · '+r.reused+' reutilizados'+(r.installerDownloaded?' · Instalador oficial procesado':''),'success');}catch(e){showToast(String(e),'error');}finally{off?.();prepare.textContent='Preparar Java y Minecraft (prueba)';prepare.disabled=false;}});}
- const nativeTools=document.createElement('div');nativeTools.className='sg-preview-tools';if(play){play.after(nativeTools);for(const b of [...play.parentElement.querySelectorAll('button')].filter(x=>x.textContent.includes('(prueba)')))nativeTools.append(b);}
  // Keep familiar controls, explicitly prevent actions that are not native yet.
  const disabled=['btn-config-file-upload','btn-lib-edit-submit','btn-lib-submit','btn-config-upload-confirm','btn-home-import'];
  document.addEventListener('click',e=>{const target=e.target.closest('button,[data-action]');if(!target)return;if(disabled.includes(target.id)||['repair'].includes(target.dataset.action)){e.preventDefault();e.stopImmediatePropagation();if(typeof showToast==='function')showToast(pending,'error');}},true);

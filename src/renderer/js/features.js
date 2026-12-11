@@ -21,9 +21,7 @@
     liveTimer: null,
     live: null,
     gpu: null,
-    shots: { instanceId: null, tab: 'mine', items: [], galleryItems: [], galleryBefore: null, viewing: null },
     modrinth: { offset: 0, total: 0, category: 'mod', mcVersion: null, busy: false },
-    analyticsDays: 30,
     appliedLanguage: null
   };
 
@@ -203,12 +201,8 @@
 
   function onHome() {
     startLivePolling();
-    applyAnalyticsVisibility();
   }
 
-  function applyAnalyticsVisibility() {
-    q('#btn-home-analytics').classList.toggle('hidden', !isAdmin());
-  }
 
   /* ------------------------------------------------------ bug report */
 
@@ -248,129 +242,6 @@
     }
     closeModal('#bug-modal');
     showToast(t('Report sent. Thanks!'), 'success');
-  }
-
-  /* ------------------------------------------------------- screenshots */
-
-  function playableInstances() {
-    return state.instances.filter((i) => i.canPlay && !i.archived);
-  }
-
-  async function openScreenshots(instanceId) {
-    const select = q('#shots-instance');
-    select.innerHTML = '';
-    playableInstances().forEach((i) => {
-      const o = document.createElement('option');
-      o.value = i.id;
-      o.textContent = i.displayName;
-      select.appendChild(o);
-    });
-    S.shots.instanceId = instanceId || (S.current && S.current.id) || (playableInstances()[0] || {}).id || null;
-    if (S.shots.instanceId) select.value = S.shots.instanceId;
-    showView('screenshots');
-    await renderShotsTab(S.shots.tab);
-  }
-
-  function setShotsTab(tab) {
-    S.shots.tab = tab;
-    document.querySelectorAll('[data-shots-tab]').forEach((b) => b.classList.toggle('active', b.dataset.shotsTab === tab));
-    q('#shots-instance').classList.toggle('hidden', tab !== 'mine');
-    q('#btn-shots-folder').classList.toggle('hidden', tab !== 'mine');
-    q('#shots-subtitle').textContent = tab === 'mine' ? t('Press F2 in game to take one') : t('Shared by the community');
-  }
-
-  async function renderShotsTab(tab) {
-    setShotsTab(tab);
-    q('#shots-error').textContent = '';
-    q('#btn-shots-more').classList.add('hidden');
-    const grid = q('#shots-grid');
-    grid.innerHTML = '<div class="shots-loading muted small">…</div>';
-
-    if (tab === 'mine') {
-      if (!S.shots.instanceId) {
-        grid.innerHTML = `<div class="mod-empty"><p>${escapeHtml(t('No instances yet.'))}</p></div>`;
-        return;
-      }
-      const res = await window.sg.screenshots.list(S.shots.instanceId);
-      if (!res.ok) {
-        q('#shots-error').textContent = res.error;
-        grid.innerHTML = '';
-        return;
-      }
-      S.shots.items = res.items;
-      if (!res.items.length) {
-        grid.innerHTML = `<div class="mod-empty"><p>${escapeHtml(t('No screenshots in this instance yet.'))}</p><p class="muted small">${escapeHtml(t('Press F2 in game to take one'))}</p></div>`;
-        return;
-      }
-      grid.innerHTML = res.items.map((it, idx) => `
-        <button class="shot-tile" type="button" data-idx="${idx}">
-          ${it.thumb ? `<img src="${it.thumb}" alt="" loading="lazy" />` : '<span class="muted small">?</span>'}
-          <span class="shot-tile-meta">${escapeHtml(new Date(it.takenAt).toLocaleString())}</span>
-        </button>`).join('');
-      return;
-    }
-
-    S.shots.galleryItems = [];
-    S.shots.galleryBefore = null;
-    await loadMoreGallery(true);
-  }
-
-  async function loadMoreGallery(reset) {
-    const grid = q('#shots-grid');
-    const res = await window.sg.gallery.list({ before: S.shots.galleryBefore || undefined });
-    if (!res.ok) {
-      q('#shots-error').textContent = res.error;
-      if (reset) grid.innerHTML = '';
-      return;
-    }
-    const items = res.items || [];
-    S.shots.galleryItems.push(...items);
-    if (items.length) S.shots.galleryBefore = items[items.length - 1].createdAt;
-    q('#btn-shots-more').classList.toggle('hidden', items.length < 60);
-    if (reset && !items.length) {
-      grid.innerHTML = `<div class="mod-empty"><p>${escapeHtml(t('Nobody has shared a screenshot yet.'))}</p><p class="muted small">${escapeHtml(t('Open one of yours and press "Share with the community".'))}</p></div>`;
-      return;
-    }
-    const me = state.profile ? state.profile.name.toLowerCase() : '';
-    const html = items.map((g) => `
-      <div class="shot-tile shot-tile-community" data-gid="${escapeHtml(g.id)}">
-        <img src="${escapeHtml(apiUrl(g.url))}" alt="" loading="lazy" />
-        <span class="shot-tile-meta"><strong>${escapeHtml(g.username)}</strong>${g.instanceName ? ` · ${escapeHtml(g.instanceName)}` : ''}${g.caption ? `<br>${escapeHtml(g.caption)}` : ''}</span>
-        ${g.username.toLowerCase() === me || isAdmin() ? `<button class="icon-btn icon-btn-danger shot-del" type="button" data-del="${escapeHtml(g.id)}" title="${escapeHtml(t('Delete'))}">&times;</button>` : ''}
-      </div>`).join('');
-    if (reset) grid.innerHTML = html;
-    else grid.insertAdjacentHTML('beforeend', html);
-  }
-
-  async function openShot(idx) {
-    const item = S.shots.items[idx];
-    if (!item) return;
-    S.shots.viewing = item;
-    q('#shot-modal-img').src = item.thumb || '';
-    q('#shot-modal-meta').textContent = `${new Date(item.takenAt).toLocaleString()} · ${fmtBytes(item.size)}`;
-    q('#shot-caption').value = '';
-    q('#btn-shot-share').disabled = false;
-    openModal('#shot-modal');
-    const res = await window.sg.screenshots.view(S.shots.instanceId, item.name);
-    if (res.ok && res.image && S.shots.viewing === item) q('#shot-modal-img').src = res.image;
-  }
-
-  async function shareShot() {
-    const item = S.shots.viewing;
-    if (!item) return;
-    const instance = state.instances.find((i) => i.id === S.shots.instanceId);
-    q('#btn-shot-share').disabled = true;
-    const res = await window.sg.screenshots.share(S.shots.instanceId, item.name, {
-      caption: q('#shot-caption').value.trim(),
-      discord: q('#shot-discord').checked,
-      instanceName: instance ? instance.displayName : ''
-    });
-    if (!res.ok) {
-      q('#btn-shot-share').disabled = false;
-      showToast(res.error || t('Could not share the screenshot.'), 'error');
-      return;
-    }
-    showToast(t('Shared with the community!'), 'success');
   }
 
   /* --------------------------------------------------------- Modrinth */
@@ -689,55 +560,6 @@
     renderStorage();
   }
 
-  /* ------------------------------------------------------------ analytics */
-
-  async function openAnalytics() {
-    showView('analytics');
-    await loadAnalytics();
-  }
-
-  async function loadAnalytics() {
-    document.querySelectorAll('#analytics-range button').forEach((b) => b.classList.toggle('active', Number(b.dataset.days) === S.analyticsDays));
-    q('#analytics-error').textContent = '';
-    const res = await window.sg.analytics.get({ days: S.analyticsDays });
-    if (!res.ok) {
-      q('#analytics-error').textContent = res.error;
-      return;
-    }
-    const a = res.analytics;
-    const kpis = [
-      [fmtNum(a.totals.players), t('players')],
-      [fmtNum(a.totals.sessions), t('sessions')],
-      [fmtNum(a.totals.hours), t('hours played')],
-      [`${a.totals.avgSessionMin} min`, t('average session')],
-      [fmtNum(a.totals.playingNow), t('playing now')]
-    ];
-    q('#analytics-kpis').innerHTML = kpis.map(([v, l]) => `<div class="kpi"><span class="kpi-value">${escapeHtml(String(v))}</span><span class="kpi-label">${escapeHtml(l)}</span></div>`).join('');
-
-    // Jugadores por día (barras SVG).
-    const max = Math.max(1, ...a.daily.map((d) => d.players));
-    const w = 100 / a.daily.length;
-    q('#analytics-daily').innerHTML = `<svg viewBox="0 0 100 40" preserveAspectRatio="none" class="daily-svg" role="img" aria-label="${escapeHtml(t('Players per day'))}">
-      ${a.daily.map((d, i) => {
-        const h = (d.players / max) * 36;
-        return `<rect x="${(i * w + w * 0.15).toFixed(3)}" y="${(38 - h).toFixed(3)}" width="${(w * 0.7).toFixed(3)}" height="${Math.max(h, d.players ? 0.6 : 0.15).toFixed(3)}" rx="0.3"><title>${escapeHtml(d.day)}: ${d.players}</title></rect>`;
-      }).join('')}
-    </svg>
-    <div class="daily-axis muted small"><span>${escapeHtml(a.daily[0].day)}</span><span>${escapeHtml(t('max {n}/day', { n: max }))}</span><span>${escapeHtml(a.daily[a.daily.length - 1].day)}</span></div>`;
-
-    // Mapa de calor día x hora.
-    const days = [t('Sun'), t('Mon'), t('Tue'), t('Wed'), t('Thu'), t('Fri'), t('Sat')];
-    const order = [1, 2, 3, 4, 5, 6, 0];
-    const heatMax = Math.max(1, ...a.heatmap.flat());
-    q('#analytics-heatmap').innerHTML = `
-      <div class="heat-row heat-head"><span></span>${Array.from({ length: 24 }, (_, h) => `<span>${h % 3 === 0 ? h : ''}</span>`).join('')}</div>
-      ${order.map((d) => `<div class="heat-row"><span class="heat-day">${escapeHtml(days[d])}</span>${a.heatmap[d].map((m, h) => `<span class="heat-cell" style="--v:${(m / heatMax).toFixed(3)}" title="${escapeHtml(days[d])} ${h}:00 · ${m} min"></span>`).join('')}</div>`).join('')}`;
-
-    q('#analytics-instances').innerHTML = a.instances.length
-      ? a.instances.map((i) => `<tr><td>${escapeHtml(i.name)}</td><td>${fmtNum(i.players)}</td><td>${fmtNum(i.sessions)}</td><td>${fmtNum(i.hours)}</td><td>${i.avgSessionMin} min</td></tr>`).join('')
-      : `<tr><td colspan="5" class="muted">${escapeHtml(t('No sessions yet in this range.'))}</td></tr>`;
-  }
-
   /* ---------------------------------------------------------------- init */
 
   async function importModpack() {
@@ -800,46 +622,6 @@
       S.importing.bar.style.height = `${Math.min(100, Math.round((p.done / p.total) * 100))}%`;
     });
 
-    // Capturas
-    q('#btn-home-screenshots').addEventListener('click', () => openScreenshots(null));
-    q('#btn-play-screenshots').addEventListener('click', () => openScreenshots(S.current ? S.current.id : null));
-    q('#shots-instance').addEventListener('change', () => {
-      S.shots.instanceId = q('#shots-instance').value;
-      renderShotsTab('mine');
-    });
-    document.querySelectorAll('[data-shots-tab]').forEach((b) => b.addEventListener('click', () => renderShotsTab(b.dataset.shotsTab)));
-    q('#btn-shots-folder').addEventListener('click', () => S.shots.instanceId && window.sg.screenshots.openFolder(S.shots.instanceId));
-    q('#btn-shots-more').addEventListener('click', () => loadMoreGallery(false));
-    q('#shots-grid').addEventListener('click', async (event) => {
-      const del = event.target.closest('[data-del]');
-      if (del) {
-        if (!(await showConfirm(t('Delete this screenshot from the community gallery?'), { title: t('Delete screenshot'), confirmText: t('Delete') }))) return;
-        const res = await window.sg.gallery.remove(del.dataset.del);
-        if (!res.ok) showToast(res.error, 'error');
-        else del.closest('.shot-tile').remove();
-        return;
-      }
-      const tile = event.target.closest('[data-idx]');
-      if (tile) openShot(Number(tile.dataset.idx));
-      const community = event.target.closest('[data-gid] img');
-      if (community) window.sg.shell.openExternal(community.src);
-    });
-    q('#btn-shot-close').addEventListener('click', () => closeModal('#shot-modal'));
-    q('#btn-shot-open').addEventListener('click', () => S.shots.viewing && window.sg.screenshots.open(S.shots.instanceId, S.shots.viewing.name));
-    q('#btn-shot-copy').addEventListener('click', async () => {
-      const res = S.shots.viewing && (await window.sg.screenshots.copy(S.shots.instanceId, S.shots.viewing.name));
-      if (res && res.ok) showToast(t('Copied to the clipboard'), 'success');
-    });
-    q('#btn-shot-delete').addEventListener('click', async () => {
-      if (!S.shots.viewing) return;
-      if (!(await showConfirm(t('Move this screenshot to the recycle bin?'), { title: t('Delete screenshot'), confirmText: t('Delete') }))) return;
-      const res = await window.sg.screenshots.remove(S.shots.instanceId, S.shots.viewing.name);
-      if (!res.ok) return showToast(res.error, 'error');
-      closeModal('#shot-modal');
-      renderShotsTab('mine');
-    });
-    q('#btn-shot-share').addEventListener('click', shareShot);
-
     // Modrinth
     q('#btn-lib-modrinth').addEventListener('click', openModrinth);
     q('#btn-lib-updates').addEventListener('click', checkModrinthUpdates);
@@ -885,12 +667,6 @@
       q('#storage-move-text').textContent = `${fmtBytes(copied)} / ${fmtBytes(totalBytes)}`;
     });
 
-    // Analíticas
-    q('#btn-home-analytics').addEventListener('click', openAnalytics);
-    document.querySelectorAll('#analytics-range button').forEach((b) => b.addEventListener('click', () => {
-      S.analyticsDays = Number(b.dataset.days);
-      loadAnalytics();
-    }));
   }
 
   window.SGF = {
@@ -910,8 +686,7 @@
     loadSettings,
     collectSettings,
     afterSettingsSaved,
-    openBugModal,
-    openScreenshots
+    openBugModal
   };
 
   init();

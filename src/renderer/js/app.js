@@ -73,7 +73,7 @@ function showToast(message, type = 'success') {
   }, 3200);
 }
 
-const SIDEBAR_VIEWS = new Set(['home', 'instance-play', 'instance-form', 'permissions', 'libraries', 'whitelist', 'instance-permissions', 'settings', 'skins', 'screenshots', 'analytics']);
+const SIDEBAR_VIEWS = new Set(['home', 'instance-play', 'instance-form', 'permissions', 'libraries', 'whitelist', 'instance-permissions', 'settings', 'skins']);
 
 function showView(name) {
   document.querySelectorAll('.view').forEach((el) => el.classList.remove('active'));
@@ -93,6 +93,7 @@ function showView(name) {
     document.querySelectorAll('.sidebar-instance-icon.active').forEach((el) => el.classList.remove('active'));
   }
   if (window.SGF) window.SGF.onView(name);
+  document.dispatchEvent(new CustomEvent('sg:view-change',{detail:name}));
 
   // The download/launch card only makes sense inside the Play screen of the
   // instance that triggered it.
@@ -124,8 +125,7 @@ function renderUserChrome(profile) {
   $('#sidebar-avatar').style.visibility = 'visible';
   $('#sidebar-avatar').dataset.faceFb = '';
   $('#ws-profile-name').textContent = profile.name;
-  $('#ws-play-account').textContent = profile.name;
-  const sel=$('#ws-launch-account');if(sel){sel.replaceChildren(new Option(profile.name,profile.id.toLowerCase()));}
+
 }
 
 function showBannedView(result) {
@@ -338,7 +338,7 @@ async function openPlayView(id) {
   state.playingInstance = instance;
 
   $('#play-name').textContent = instance.displayName;
-  $('#play-description').textContent = instance.description || '';
+  $('#play-description').textContent = instance.description && instance.description.trim()!==instance.displayName.trim() ? instance.description : '';
   $('#play-hero').style.backgroundImage = cssUrl(instanceThumbUrl(instance));
   $('#play-icon').style.backgroundImage = cssUrl(instanceIconUrl(instance));
   $('#play-version').textContent = [`Minecraft ${instance.mcVersion || '?'}`, instanceLoaderVersion(instance) ? `${instanceLoaderName(instance)} ${instanceLoaderVersion(instance)}` : null].filter(Boolean).join(' with ');
@@ -452,7 +452,7 @@ function initPlayView() {
     showPreparingState();
     showProgressCard(instance);
 
-    const result = await window.sg.instances.play(instance.id, { join: window.SGF ? window.SGF.joinServerFor(instance) : true, accountId: $('#ws-launch-account').value || state.profile?.id?.toLowerCase() });
+    const result = await window.sg.instances.play(instance.id, { join: window.SGF ? window.SGF.joinServerFor(instance) : true, accountId: state.profile?.id?.toLowerCase() });
 
     if (!result.ok) {
       if(state.playingInstance?.id===instance.id){updateProgressCard({ phase: 'error', message: result.error });showIdlePlayState();}
@@ -516,7 +516,7 @@ function applyPermissionVisibility() {
   // Accesos del Inicio (ya no son íconos del sidebar).
   $('#btn-home-import').classList.toggle('hidden', !hasPermission('Create Instance'));
   $('#btn-home-permissions').classList.toggle('hidden', !hasPermission());
-  $('#btn-home-analytics').classList.toggle('hidden', !state.permissions.includes('Admin'));
+
 }
 
 function initHomeSearch() {

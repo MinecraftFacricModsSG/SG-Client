@@ -64,3 +64,40 @@
 @media(max-width:850px){#view-home .content{padding:22px 22px 24px}#view-home .content-header{flex-wrap:wrap}#view-home .user-chip{justify-content:flex-start}.sg-library-header{flex-wrap:wrap}.sg-library-header .home-search-row{width:100%}#view-home .instances-grid{grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr))}}
 @media(max-height:650px){.ws-avatar-frame{width:38px!important;height:38px!important}}
 @media(prefers-reduced-motion:reduce){.instance-card,.home-tool,.btn,.ws-title-btn{transition:none!important}}
+
+/* Focused profile menu and tidy, left-aligned workspace dialogs. */
+.ws-profile-menu{position:fixed;bottom:16px;left:92px;z-index:110;width:238px;padding:8px;background:#1a1624;border:1px solid #443653;border-radius:12px;box-shadow:0 12px 30px #0007}
+.ws-menu-head{display:flex;align-items:center;gap:10px;padding:10px 8px 12px;border-bottom:1px solid #342a42;margin-bottom:5px;font-size:13px}
+.ws-menu-head img{width:36px;height:36px;border-radius:7px;image-rendering:pixelated}
+.ws-menu-item{display:block;width:100%;padding:10px 12px;text-align:left;background:transparent;color:var(--text);border:0;border-radius:7px;font:600 12px var(--font-ui);cursor:pointer}
+.ws-menu-item:hover,.ws-menu-item:focus-visible{background:#332443;color:#e8d8ff}
+.ws-menu-item:last-child{color:#ec9d9d}
+.ws-modal{width:520px;text-align:left!important;border:1px solid #443653;background:#191523;box-shadow:0 18px 60px #0008}
+.ws-modal header{padding:19px 22px;align-items:center;text-align:left!important}.ws-modal header>div{text-align:left!important}
+.ws-modal h2{font-size:23px;font-family:var(--font-ui);letter-spacing:-.03em}
+.ws-modal .ws-close{width:32px;height:32px;display:grid;place-items:center;border-radius:8px;background:#252033;font-size:21px;padding:0}
+.ws-modal .ws-close:focus:not(:focus-visible){outline:none}
+.ws-modal #ws-modal-body{padding:18px 22px 22px;gap:10px;text-align:left}
+.ws-modal .ws-intro{font-size:12px;color:var(--text-muted);text-align:left;margin:0 0 3px}
+.ws-support-row{display:grid!important;grid-template-columns:minmax(0,1fr) auto;gap:14px;border:1px solid #372e45!important;border-radius:10px;padding:12px!important;background:#1e1929;text-align:left!important}
+.ws-support-copy,.ws-support-copy p,.ws-support-copy strong{text-align:left!important}
+.ws-support-copy p{margin-top:4px;font-size:12px;line-height:1.5}
+.ws-diagnostics:empty{display:none}
+.ws-modal .ws-account-row{padding:12px;gap:12px;border-radius:10px;text-align:left}
+.ws-modal .ws-account-row img{width:48px;height:48px;object-fit:contain;object-position:center;border:0;border-radius:8px}
+.ws-modal .ws-row-main{display:flex;flex-direction:column;align-items:flex-start;text-align:left!important;gap:4px}
+.ws-modal .ws-account-row.active{background:#251d35;border-color:#674c8b}
+.ws-modal .ws-account-row.active .ws-row-main small{color:#bda3eb}
+.ws-about-brand{display:flex;align-items:center;gap:15px;padding:15px 0;border-bottom:1px solid #352b43}
+.ws-about-brand img{width:58px;height:58px;border-radius:11px}
+.ws-about-brand strong{font-size:20px}.ws-about-brand small{font-size:12px;color:var(--text-muted)}
+.ws-about-links{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
+#view-instance-play .play-hero-content{padding:clamp(24px,4vw,54px);max-width:760px}
+#view-instance-play .play-hero-title{font-family:var(--font-ui);font-weight:760;font-size:clamp(30px,4.3vw,56px);letter-spacing:-.045em;line-height:1.12;margin:15px 0 10px}
+#view-instance-play .play-hero-desc:empty{display:none}
+#view-instance-play .play-hero::after{background:linear-gradient(90deg,#100e19f5 0%,#100e19bb 38%,#100e1933 100%),linear-gradient(0deg,#100e19 0%,#100e1900 65%)}
+#view-instance-play .play-actions{display:flex;align-items:center;gap:10px;margin-top:24px;flex-wrap:wrap}
+#view-instance-play .btn-play-big{min-width:200px;max-width:280px;border-radius:10px}
+#view-instance-play .play-meta{margin-top:14px;font-size:12px}
+#view-instance-play .play-hero-links{margin-top:16px;gap:8px}
+@media(max-width:600px){.ws-modal .ws-account-row{flex-wrap:wrap}.ws-support-row{grid-template-columns:1fr}.ws-about-links{grid-template-columns:1fr}}

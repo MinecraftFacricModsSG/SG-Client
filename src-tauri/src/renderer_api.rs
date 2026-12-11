@@ -67,24 +67,6 @@ pub async fn renderer_diagnostics()->Result<Value,String>{
 mod tests{use super::*;#[test]fn routes_are_allowlisted(){assert_eq!(route("instance",Some("abc-1"),None).unwrap(),"/api/instances/abc-1");assert!(route("instance",Some("../auth/session"),None).is_err());assert!(route("https://evil.example",None,None).is_err());assert!(route("config-content",Some("abc"),Some("a/b")).is_err());}}
 
 #[tauri::command]
-pub async fn renderer_analytics(state:tauri::State<'_,AuthState>,days:Option<u32>,tz:Option<i32>)->Result<Value,String>{
- let days=days.unwrap_or(30).clamp(1,365);let tz=tz.unwrap_or(0).clamp(-840,840);
- let token=auth::token(&state).await?;let c=auth::http()?;
- auth::json_response(auth::backend(&c,&format!("/api/admin/analytics?days={days}&tz={tz}"),Some(&token)),"Analíticas").await
-}
-#[tauri::command]
-pub async fn renderer_gallery(state:tauri::State<'_,AuthState>,before:Option<Value>)->Result<Value,String>{
- let token=auth::token(&state).await?;let c=auth::http()?;
- let mut u=reqwest::Url::parse(&format!("{API}/api/gallery")).map_err(|_|"URL inválida.")?;
- u.query_pairs_mut().append_pair("limit","60");
- if let Some(v)=before{
-  let s=match v{Value::String(s)=>s,Value::Number(n)=>n.to_string(),_=>return Err("Cursor inválido.".into())};
-  if s.len()>80||s.chars().any(char::is_control){return Err("Cursor inválido.".into());}
-  u.query_pairs_mut().append_pair("before",&s);
- }
- auth::json_response(c.get(u).bearer_auth(token).header("X-SG-Multi-Loader","1"),"Galería").await
-}
-#[tauri::command]
 pub async fn renderer_bug_report(state:tauri::State<'_,AuthState>,id:Option<String>,description:String,include_logs:bool)->Result<Value,String>{
  let description=description.trim();if description.is_empty()||description.chars().count()>4000{return Err("La descripción debe tener entre 1 y 4000 caracteres.".into());}
  if include_logs{return Err("La exportación segura de logs todavía no está disponible. Desmarca incluir logs para enviar el reporte de prueba.".into());}
@@ -92,6 +74,6 @@ pub async fn renderer_bug_report(state:tauri::State<'_,AuthState>,id:Option<Stri
  let instance=if let Some(id)=id.as_deref(){let id=checked(Some(id))?;auth::json_response(auth::backend(&c,&format!("/api/instances/{id}"),Some(&token)),"Instancia").await?}else{Value::Null};
  let sys=crate::settings::native_system_info().unwrap_or(Value::Null);
  let settings=crate::settings::native_settings_get()?;
- let body=json!({"type":"bug","instanceId":id.unwrap_or_default(),"instanceName":instance["displayName"].as_str().unwrap_or(""),"mcVersion":instance["mcVersion"].as_str().unwrap_or(""),"loader":instance["loader"].as_str().unwrap_or(""),"loaderVersion":instance["loaderVersion"].as_str().unwrap_or(""),"launcherVersion":"2.0.0-alpha.5","os":"Windows x64","ramMb":sys["totalMemoryMb"].as_u64().unwrap_or(0),"allocatedMb":settings["maxMemoryMb"].as_u64().unwrap_or(0),"description":description,"reason":"","crashReport":"","gameLog":"","launcherLog":"","gpu":"","java":""});
+ let body=json!({"type":"bug","instanceId":id.unwrap_or_default(),"instanceName":instance["displayName"].as_str().unwrap_or(""),"mcVersion":instance["mcVersion"].as_str().unwrap_or(""),"loader":instance["loader"].as_str().unwrap_or(""),"loaderVersion":instance["loaderVersion"].as_str().unwrap_or(""),"launcherVersion":"2.0.0-alpha.6","os":"Windows x64","ramMb":sys["totalMemoryMb"].as_u64().unwrap_or(0),"allocatedMb":settings["maxMemoryMb"].as_u64().unwrap_or(0),"description":description,"reason":"","crashReport":"","gameLog":"","launcherLog":"","gpu":"","java":""});
  auth::json_response(c.post(format!("{API}/api/reports")).header("X-SG-Multi-Loader","1").bearer_auth(token).json(&body),"Reporte").await
 }

@@ -31,7 +31,7 @@ async fn api_health() -> Probe {
             .timeout(Duration::from_secs(12))
             .redirect(reqwest::redirect::Policy::none())
             .https_only(true)
-            .user_agent("SG-Client-Native-Preview/2.0.0-alpha.5")
+            .user_agent("SG-Client-Native-Preview/2.0.0-alpha.6")
             .build().map_err(|_| "No se pudo inicializar HTTPS")?;
         let response = client.get(format!("{API}/api/health")).send().await
             .map_err(|_| "No se pudo conectar a la API")?;
@@ -90,7 +90,7 @@ fn main() {
         .manage(auth::AuthState::default())
         .manage(game_launch::GameState::default())
         .on_window_event(|window,event|{if let tauri::WindowEvent::CloseRequested{api,..}=event{if window.state::<game_launch::GameState>().has_jobs(){api.prevent_close();let _=window.hide();}}})
-        .invoke_handler(tauri::generate_handler![api_health, legacy_status, auth::account_status, auth::account_login, auth::account_cancel, auth::account_switch, auth::account_remove, instances::list_instances, instances::manifest_summary, cache_sync::prepare_cache, renderer_api::renderer_read, renderer_api::renderer_settings, renderer_api::renderer_window, renderer_api::renderer_external, renderer_api::renderer_diagnostics, game_prepare::game_prepare, game_prepare::game_versions, admin::renderer_mutate, settings::native_settings_get, settings::native_settings_save, settings::native_system_info, game_launch::game_play, game_launch::game_running, game_launch::game_stop, game_launch::game_open_folder, game_launch::game_playtime, renderer_api::renderer_analytics, renderer_api::renderer_gallery, renderer_api::renderer_bug_report])
+        .invoke_handler(tauri::generate_handler![api_health, legacy_status, auth::account_status, auth::account_login, auth::account_cancel, auth::account_switch, auth::account_remove, instances::list_instances, instances::manifest_summary, cache_sync::prepare_cache, renderer_api::renderer_read, renderer_api::renderer_settings, renderer_api::renderer_window, renderer_api::renderer_external, renderer_api::renderer_diagnostics, game_prepare::game_prepare, game_prepare::game_versions, admin::renderer_mutate, settings::native_settings_get, settings::native_settings_save, settings::native_system_info, game_launch::game_play, game_launch::game_running, game_launch::game_stop, game_launch::game_open_folder, game_launch::game_playtime, renderer_api::renderer_bug_report])
         .run(tauri::generate_context!())
         .expect("SG-Client Native Preview failed to start");
 }
