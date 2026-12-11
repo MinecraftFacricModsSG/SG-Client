@@ -10,7 +10,9 @@ const MAX:u64=128*1024*1024;
 #[derive(Clone)]
 struct Selected{path:PathBuf,name:String,size:u64,at:Instant}
 #[derive(Clone,Default)]
-pub struct Selection{items:Arc<Mutex<HashMap<String,Selected>>>}
+pub struct Selection{items:Arc<Mutex<HashMap<String,Selected>>>,folders:Arc<Mutex<HashMap<String,FolderZip>>>}
+#[derive(Clone)]
+struct FolderZip{bytes:Arc<Vec<u8>>,name:String,at:Instant}
 fn id(v:&str)->Result<&str,String>{if instances::valid_id(v){Ok(v)}else{Err("Identificador inválido.".into())}}
 pub fn library_path(scope:Option<&str>,lib:Option<&str>)->Result<String,String>{
  let p=if let Some(s)=scope{format!("/api/instances/{}/libraries",id(s)?)}else{"/api/libraries".into()};
@@ -21,7 +23,7 @@ fn selected(store:&Selection,key:&str)->Result<Selected,String>{
  let items=store.items.lock().map_err(|_|"Selector no disponible.")?;
  let s=items.get(key).filter(|s|s.at.elapsed()<Duration::from_secs(7200)).cloned().ok_or("Selecciona nuevamente el archivo.")?;
  let m=std::fs::symlink_metadata(&s.path).map_err(|_|"Archivo no disponible.")?;
- if !m.file_type().is_file()||m.len()!=s.size||m.len()>MAX{return Err("El archivo seleccionado cambió.".into());}Ok(s)
+ if !plain(&m)||!m.file_type().is_file()||m.len()!=s.size||m.len()>MAX{return Err("El archivo seleccionado cambió.".into());}Ok(s)
 }
 #[tauri::command]
 pub async fn upload_pick(app:AppHandle,store:tauri::State<'_,Selection>,kind:String,multiple:bool)->Result<Value,String>{
@@ -37,7 +39,7 @@ pub async fn upload_pick(app:AppHandle,store:tauri::State<'_,Selection>,kind:Str
   if items.len()+paths.len()>1000{return Err("Demasiados archivos seleccionados. Reinicia el launcher.".into());}
   for p in paths{
    let path=p.into_path().map_err(|_|"Ruta inválida.")?;let m=std::fs::symlink_metadata(&path).map_err(|_|"Archivo no disponible.")?;
-   if !m.file_type().is_file()||m.len()>MAX{return Err("Solo archivos de hasta 128 MiB.".into());}
+   if !plain(&m)||!m.file_type().is_file()||m.len()>MAX{return Err("Solo archivos de hasta 128 MiB.".into());}
    let filename=name(path.file_name().and_then(|s|s.to_str()).ok_or("Nombre inválido.")?)?;
    let key=format!("picked-{:032x}",rand::random::<u128>());
    items.insert(key.clone(),Selected{path,name:filename.clone(),size:m.len(),at:Instant::now()});
@@ -80,7 +82,13 @@ pub async fn send(c:&reqwest::Client,token:&str,path:&str,method:reqwest::Method
 pub async fn upload_file(state:tauri::State<'_,AuthState>,store:tauri::State<'_,Selection>,kind:String,scope:Option<String>,library:Option<String>,payload:Value)->Result<Value,String>{
  if !payload.is_object(){return Err("Datos inválidos.".into());}
  let _g=state.operation.try_lock().map_err(|_|"Otra operación en curso.")?;let token=auth::token(&state).await?;let c=auth::http()?;
- let file=if let Some(k)=payload["filePath"].as_str(){let s=selected(&store,k)?;let b=tokio::fs::read(s.path).await.map_err(|_|"Archivo no disponible.")?;if b.len() as u64!=s.size{return Err("Archivo modificado.".into());}Some((b,s.name))}else{None};
+ let file=if let Some(k)=payload["filePath"].as_str(){
+  if k.starts_with("folder-"){
+   if kind!="library"||library.is_some()||payload["isFolder"]!=true||!["resourcepack","shaderpack"].contains(&payload["category"].as_str().unwrap_or("")){return Err("Solo se admiten carpetas nuevas de resource packs o shaders.".into());}
+   let selected=store.folders.lock().map_err(|_|"Selector no disponible.")?.get(k).filter(|s|s.at.elapsed()<Duration::from_secs(7200)).cloned().ok_or("Selecciona nuevamente la carpeta.")?;
+   Some((selected.bytes.as_ref().clone(),selected.name))
+  }else{if payload["isFolder"]==true{return Err("Selecciona una carpeta válida.".into());}let s=selected(&store,k)?;let b=tokio::fs::read(s.path).await.map_err(|_|"Archivo no disponible.")?;if b.len() as u64!=s.size{return Err("Archivo modificado.".into());}Some((b,s.name))}
+ }else{None};
  match kind.as_str(){
  "library"=>{let path=library_path(scope.as_deref(),library.as_deref())?;let create=library.is_none();let form=library_form(&payload,file,create)?;send(&c,&token,&path,if create{reqwest::Method::POST}else{reqwest::Method::PUT},form).await},
  "config"=>{let id=id(scope.as_deref().ok_or("Instancia requerida.")?)?;let (b,n)=file.ok_or("Selecciona archivo.")?;
@@ -173,3 +181,38 @@ pub async fn whitelist_pick_csv(app:AppHandle)->Result<Value,String>{
 }
 #[cfg(test)]
 mod csv_tests{use super::*;#[test]fn removes_headers_and_duplicates(){assert_eq!(csv_names("\u{feff}username\nPlayerOne,playerone;PlayerTwo").unwrap(),vec!["PlayerOne","PlayerTwo"]);}}
+
+fn pack_folder(root:&std::path::Path)->Result<Vec<u8>,String>{
+ use std::io::{Read,Write};
+ let mut rows=Vec::new();let mut total=0;walk_folder(root,root,&mut rows,0,&mut total)?;
+ if rows.is_empty(){return Err("La carpeta está vacía.".into());}
+ let mut zip=zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+ let options=zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+ for (path,rel,size) in rows{
+  let m=std::fs::symlink_metadata(&path).map_err(|_|"Archivo no disponible.")?;
+  if !plain(&m)||!m.is_file()||m.len()!=size{return Err("La carpeta cambió.".into());}
+  let mut b=Vec::new();std::fs::File::open(path).map_err(|_|"Archivo no disponible.")?.take(size+1).read_to_end(&mut b).map_err(|_|"No se pudo leer archivo.")?;
+  if b.len() as u64!=size{return Err("La carpeta cambió.".into());}
+  zip.start_file(rel,options).map_err(|_|"No se pudo crear ZIP.")?;zip.write_all(&b).map_err(|_|"No se pudo crear ZIP.")?;
+ }
+ let bytes=zip.finish().map_err(|_|"No se pudo cerrar ZIP.")?.into_inner();
+ if bytes.len() as u64>MAX{return Err("ZIP supera 128 MiB.".into());}Ok(bytes)
+}
+#[tauri::command]
+pub async fn library_pick_folder(app:AppHandle,store:tauri::State<'_,Selection>)->Result<Value,String>{
+ let store=store.inner().clone();
+ tokio::task::spawn_blocking(move||{
+  let Some(p)=app.dialog().file().blocking_pick_folder()else{return Ok(Value::Null);};
+  let root=p.into_path().map_err(|_|"Ruta inválida.")?;let folder=name(root.file_name().and_then(|s|s.to_str()).ok_or("Nombre inválido.")?)?;
+  let filename=name(&format!("{folder}.zip"))?;
+  let bytes=pack_folder(&root)?;let size=bytes.len();let sha=hex::encode(Sha1::digest(&bytes));
+  let mut items=store.folders.lock().map_err(|_|"Selector no disponible.")?;
+  items.retain(|_,s|s.at.elapsed()<Duration::from_secs(7200));
+  if items.len()>=8||items.values().map(|s|s.bytes.len()).sum::<usize>()+size>MAX as usize{return Err("Demasiadas carpetas seleccionadas. Reinicia el launcher.".into());}
+  let key=format!("folder-{:032x}",rand::random::<u128>());
+  items.insert(key.clone(),FolderZip{bytes:Arc::new(bytes),name:filename.clone(),at:Instant::now()});
+  Ok(json!({"filePath":key,"fileName":filename,"folderName":folder,"isFolder":true,"size":size,"sha1":sha}))
+ }).await.map_err(|_|"Selección interrumpida.")?
+}
+#[cfg(test)]
+mod folder_tests{use super::*;#[test]fn packs_relative_files(){let p=std::env::temp_dir().join(format!("sg-folder-{:032x}",rand::random::<u128>()));std::fs::create_dir_all(p.join("assets")).unwrap();std::fs::write(p.join("assets/test.txt"),b"ok").unwrap();let b=pack_folder(&p).unwrap();let mut z=zip::ZipArchive::new(std::io::Cursor::new(b)).unwrap();assert_eq!(z.by_name("assets/test.txt").unwrap().size(),2);std::fs::remove_dir_all(p).unwrap();}}

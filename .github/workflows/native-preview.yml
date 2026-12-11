@@ -17,9 +17,11 @@ jobs:
       - run: npx --yes --package @tauri-apps/cli@2 tauri icon assets/icon.png
       - run: node --test test/nativeBridge.test.js test/nativeMigrationBridge.test.js
       - run: cargo test --manifest-path src-tauri/Cargo.toml
-      - run: npx --yes --package @tauri-apps/cli@2 tauri build --no-bundle
+      - run: npx --yes --package @tauri-apps/cli@2 tauri build --bundles nsis
       - uses: actions/upload-artifact@v4
         with:
           name: sg-client-native-preview-windows
-          path: src-tauri/target/release/sg-client-native-preview.exe
+          path: |
+            src-tauri/target/release/sg-client-native-preview.exe
+            src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
