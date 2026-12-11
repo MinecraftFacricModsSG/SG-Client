@@ -45,6 +45,7 @@
     'Finish signing in in your browser…': 'Termina de iniciar sesión en tu navegador…',
     'Cancel sign-in': 'Cancelar inicio de sesión',
     'Retry saved session': 'Reintentar con la sesión guardada',
+    'Retry': 'Reintentar', 'Copy error': 'Copiar error', 'Dismiss': 'Cerrar',
     'Signing in…': 'Iniciando sesión…',
     'Your instances, your mods, one Play button. Sign in with the Microsoft account that owns Minecraft: Java Edition.': 'Tus instancias, tus mods, un solo botón de Jugar. Inicia sesión con la cuenta de Microsoft que tiene Minecraft: Java Edition.',
     'The sign-in page opens in your browser. SG-Client never sees your password.': 'La página de inicio de sesión se abre en tu navegador. SG-Client nunca ve tu contraseña.',

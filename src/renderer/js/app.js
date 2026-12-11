@@ -607,12 +607,16 @@ function renderSidebarInstances() {
         if (instance.canPlay) {
           openPlayView(instance.id);
         } else {
-          openContextMenu(event.clientX, event.clientY, instance.id);
+          event.stopPropagation();
+        const rect=event.currentTarget.getBoundingClientRect();
+        openContextMenu(event.clientX||rect.left+12,event.clientY||rect.top+12,instance.id);
         }
       });
       el.addEventListener('contextmenu', (event) => {
         event.preventDefault();
-        openContextMenu(event.clientX, event.clientY, instance.id);
+        event.stopPropagation();
+        const rect=event.currentTarget.getBoundingClientRect();
+        openContextMenu(event.clientX||rect.left+12,event.clientY||rect.top+12,instance.id);
       });
       container.appendChild(el);
     });
@@ -648,12 +652,16 @@ function buildInstanceCard(instance) {
     } else {
       // No está en whitelist — solo puede gestionar archivos/whitelist,
       // no jugarla. El clic abre directo el menú de opciones.
-      openContextMenu(event.clientX, event.clientY, instance.id);
+      event.stopPropagation();
+        const rect=event.currentTarget.getBoundingClientRect();
+        openContextMenu(event.clientX||rect.left+12,event.clientY||rect.top+12,instance.id);
     }
   });
   card.addEventListener('contextmenu', (event) => {
     event.preventDefault();
-    openContextMenu(event.clientX, event.clientY, instance.id);
+    event.stopPropagation();
+        const rect=event.currentTarget.getBoundingClientRect();
+        openContextMenu(event.clientX||rect.left+12,event.clientY||rect.top+12,instance.id);
   });
 
   return card;
@@ -693,6 +701,16 @@ function escapeHtml(text) {
 
 /* ---------------- Context menu ---------------- */
 
+// The menu lives in the viewport, not inside a scrolling instance card.
+function contextMenuPosition(x,y,width,height,vw,vh,topInset=52){
+  const margin=8, bottom=Math.max(0,vh-margin), top=Math.min(topInset,Math.max(margin,bottom-1));
+  const room=Math.max(1,bottom-top);
+  const maxHeight=Math.min(height,room);
+  const left=Math.max(margin,Math.min(x,vw-margin-width));
+  const below=bottom-y,above=y-top;
+  const preferred=height<=below?y:height<=above?y-height:below>=above?y:y-maxHeight;
+  return {left,top:Math.max(top,Math.min(preferred,bottom-maxHeight)),maxHeight};
+}
 function openContextMenu(x, y, instanceId) {
   state.contextInstanceId = instanceId;
   const menu = $('#instance-context-menu');
@@ -709,9 +727,22 @@ function openContextMenu(x, y, instanceId) {
   menu.querySelector('[data-action="clone"]').classList.toggle('hidden', !hasPermission('Create Instance'));
   menu.querySelector('[data-action="delete"]').classList.toggle('hidden', !hasPermission('Delete Instance'));
 
-  menu.style.left = `${x}px`;
-  menu.style.top = `${y}px`;
+  menu.querySelector('.context-menu-divider').classList.toggle('hidden',menu.querySelector('[data-action="delete"]').classList.contains('hidden'));
+  hideInstanceTooltip();
+  menu.style.visibility='hidden';
+  menu.style.maxHeight='none';
+  menu.style.left='8px';
+  menu.style.top='52px';
   menu.classList.add('active');
+  const rect=menu.getBoundingClientRect();
+  const titlebar=document.querySelector('.titlebar')?.getBoundingClientRect().bottom||0;
+  const pos=contextMenuPosition(x,y,rect.width,rect.height,window.innerWidth,window.innerHeight,Math.max(8,titlebar+8));
+  menu.style.maxHeight=pos.maxHeight+'px';
+  menu.style.left=pos.left+'px';
+  menu.style.top=pos.top+'px';
+  menu.scrollTop=0;
+  menu.style.visibility='';
+  menu.querySelector('button:not(.hidden):not(:disabled)')?.focus({preventScroll:true});
 }
 
 function closeContextMenu() {
@@ -720,6 +751,22 @@ function closeContextMenu() {
 }
 
 function initContextMenu() {
+  const menu=$('#instance-context-menu');
+  document.body.appendChild(menu);
+  window.addEventListener('resize',closeContextMenu);
+  document.addEventListener('sg:view-change',closeContextMenu);
+  window.addEventListener('scroll',event=>{if(!menu.contains(event.target))closeContextMenu();},true);
+  document.addEventListener('keydown',event=>{
+    if(!menu.classList.contains('active'))return;
+    if(event.key==='Escape'){event.preventDefault();closeContextMenu();return;}
+    if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
+    const items=[...menu.querySelectorAll('button:not(.hidden):not(:disabled)')];
+    if(!items.length)return;
+    event.preventDefault();
+    const current=items.indexOf(document.activeElement);
+    const next=event.key==='Home'?0:event.key==='End'?items.length-1:event.key==='ArrowDown'?(current+1)%items.length:(current<=0?items.length-1:current-1);
+    items[next].focus();
+  });
   document.addEventListener('click', (event) => {
     if (!event.target.closest('#instance-context-menu')) closeContextMenu();
   });

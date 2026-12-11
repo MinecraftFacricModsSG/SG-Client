@@ -45,3 +45,12 @@ test('native transfer events preserve real network metrics and cache totals',asy
  events.get('native-cache-progress')({payload:{id:'other',done:1,total:2}});assert.equal(got.length,1);
  finish();await launching;off();
 });
+
+test('instance menu flips up and stays within viewport with internal scroll',()=>{
+ const app=fs.readFileSync(path.join(__dirname,'../src/renderer/js/app.js'),'utf8');
+ const start=app.indexOf('function contextMenuPosition('),end=app.indexOf('function openContextMenu(',start);
+ const place=new Function(app.slice(start,end)+';return contextMenuPosition')();
+ const below=place(100,100,248,300,900,700);assert.equal(below.top,100);
+ const above=place(850,660,248,300,900,700);assert.equal(above.top,360);assert.equal(above.left,644);
+ const scroll=place(100,130,248,500,900,300);assert.equal(scroll.top,52);assert.equal(scroll.maxHeight,240);
+});
