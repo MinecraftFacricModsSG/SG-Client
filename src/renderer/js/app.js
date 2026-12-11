@@ -2058,6 +2058,10 @@ function initSettingsView() {
       return;
     }
 
+    if (settingsState.javaMode === 'custom') {
+      const test=await window.sg.java.test($('#settings-java-path').value.trim());
+      if(!test.ok){$('#settings-error').textContent=test.error||'Invalid Java executable.';return;}
+    }
     $('#btn-settings-save').disabled = true;
     const result = await window.sg.settings.save({
       minMemoryMb,
@@ -2081,6 +2085,7 @@ function initSettingsView() {
 
     $('#settings-error').textContent = '';
     applyReduceMotion(result.settings.reduceMotion);
+    loadJavaStatus();
     if (window.SGF && window.SGF.afterSettingsSaved(result.settings)) return;
     // El backend del launcher puede ajustar valores (rango de RAM, flags).
     $('#settings-min-memory').value = result.settings.minMemoryMb;
