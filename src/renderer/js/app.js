@@ -259,6 +259,8 @@ async function checkSession() {
 function showIdlePlayState() {
   $('#btn-play').classList.remove('hidden');
   $('#btn-play').disabled = false;
+  $('#btn-play').classList.remove('is-preparing');
+  $('#btn-play').removeAttribute('aria-busy');
   $('#btn-play').textContent = 'Play';
   $('#playing-indicator').classList.add('hidden');
   $('#btn-stop').classList.add('hidden');
@@ -266,6 +268,8 @@ function showIdlePlayState() {
 }
 
 function showPlayingState(startedAt) {
+  $('#btn-play').classList.remove('is-preparing');
+  $('#btn-play').removeAttribute('aria-busy');
   $('#btn-play').classList.add('hidden');
   $('#playing-indicator').classList.remove('hidden');
   $('#btn-stop').classList.remove('hidden');
@@ -275,6 +279,8 @@ function showPlayingState(startedAt) {
 function showPreparingState() {
   $('#btn-play').classList.remove('hidden');
   $('#btn-play').disabled = true;
+  $('#btn-play').classList.add('is-preparing');
+  $('#btn-play').setAttribute('aria-busy','true');
   $('#btn-play').textContent = 'Preparing…';
   $('#playing-indicator').classList.add('hidden');
   $('#btn-stop').classList.add('hidden');

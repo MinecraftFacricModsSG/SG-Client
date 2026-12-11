@@ -84,3 +84,80 @@ pub async fn modrinth_install(state:tauri::State<'_,AuthState>,params:Value)->Re
  }
  Ok(json!({"installed":installed,"skipped":skipped,"mcVersion":mc}))
 }
+
+fn sha1_value(v:&Value)->Option<String>{v["sha1"].as_str().filter(|h|h.len()==40&&h.bytes().all(|b|b.is_ascii_hexdigit())).map(str::to_ascii_lowercase)}
+async fn by_hash(c:&reqwest::Client,hashes:&[String])->Result<Value,String>{
+ auth::json_response(c.post(format!("{API}/version_files")).json(&json!({"hashes":hashes,"algorithm":"sha1"})),"Modrinth").await
+}
+fn compatible(v:&Value,cat:&str,loader:&str,mc:Option<&str>)->bool{
+ let loaders=loader_list(cat,loader);
+ v["loaders"].as_array().is_some_and(|a|a.iter().any(|x|x.as_str().is_some_and(|s|loaders.contains(&s))))&&mc.is_none_or(|m|v["game_versions"].as_array().is_some_and(|a|a.iter().any(|x|x==m)))
+}
+fn is_newer(old:&Value,new:&Value)->bool{
+ old["project_id"].as_str().is_some_and(|p|new["project_id"]==p)&&old["id"].is_string()&&new["id"].is_string()&&old["id"]!=new["id"]&&
+ old["date_published"].as_str().zip(new["date_published"].as_str()).is_some_and(|(a,b)|b>a)
+}
+#[tauri::command]
+pub async fn modrinth_check_updates(state:tauri::State<'_,AuthState>,params:Value)->Result<Value,String>{
+ let c=auth::http()?;let t=auth::token(&state).await?;
+ let (scope,mc,loader)=scope(&c,&t,&params).await?;
+ let path=uploads::library_path(scope.as_deref(),None)?;
+ let libs=auth::json_response(auth::backend(&c,&path,Some(&t)),"Librerías").await?;
+ let rows=libs.as_array().ok_or("Librerías inválidas.")?;
+ if rows.len()>10000{return Err("Demasiadas librerías para comprobar.".into());}
+ let mut updates=Vec::new();
+ for cat in ["mod","resourcepack","shaderpack"]{
+  let loaders=loader_list(cat,&loader);if loaders.is_empty(){continue;}
+  let group:Vec<_>=rows.iter().filter(|v|v["category"].as_str().unwrap_or("mod")==cat&&v["isFolder"]!=true).filter_map(|v|sha1_value(v).map(|h|(v,h))).collect();
+  for chunk in group.chunks(100){
+   let hashes:Vec<_>=chunk.iter().map(|(_,h)|h.clone()).collect();
+   let current=by_hash(&c,&hashes).await?;
+   let mut query=json!({"hashes":hashes,"algorithm":"sha1","loaders":loaders});
+   if let Some(m)=&mc{query["game_versions"]=json!([m]);}
+   let latest=auth::json_response(c.post(format!("{API}/version_files/update")).json(&query),"Modrinth").await?;
+   for (lib,h) in chunk{
+    let old=&current[h.as_str()];let new=&latest[h.as_str()];
+    if !is_newer(old,new)||!compatible(new,cat,&loader,mc.as_deref()){continue;}
+    let Some(id)=lib["id"].as_str().filter(|s|instances::valid_id(s))else{continue;};
+    updates.push(json!({"libraryId":id,"name":lib["name"],"category":cat,"projectId":old["project_id"],"from":old["version_number"],"to":new["version_number"],"versionId":new["id"],"changelog":new["changelog"].as_str().unwrap_or("").chars().take(2000).collect::<String>()}));
+   }
+  }
+ }
+ Ok(json!({"updates":updates,"mcVersion":mc,"checked":rows.len()}))
+}
+#[tauri::command]
+pub async fn modrinth_apply_update(state:tauri::State<'_,AuthState>,params:Value)->Result<Value,String>{
+ let _g=state.operation.try_lock().map_err(|_|"Otra operación en curso.")?;
+ let c=auth::http()?;let t=auth::token(&state).await?;
+ let (scope,mc,loader)=scope(&c,&t,&params).await?;
+ let path=uploads::library_path(scope.as_deref(),None)?;
+ let id=params["libraryId"].as_str().filter(|s|instances::valid_id(s)).ok_or("Archivo inválido.")?;
+ let version=project(params["versionId"].as_str().unwrap_or(""))?;
+ let libs=auth::json_response(auth::backend(&c,&path,Some(&t)),"Librerías").await?;
+ let rows=libs.as_array().ok_or("Librerías inválidas.")?;
+ if rows.len()>10000{return Err("Demasiadas librerías.".into());}
+ let lib=rows.iter().find(|v|v["id"]==id&&v["isFolder"]!=true).ok_or("Archivo no encontrado.")?;
+ let hash=sha1_value(lib).ok_or("Archivo sin hash verificable.")?;
+ let cat=lib["category"].as_str().unwrap_or("mod");
+ let current=by_hash(&c,&[hash.clone()]).await?;
+ let next=get(&c,&format!("/version/{version}"),&[]).await?;
+ if !is_newer(&current[hash.as_str()],&next)||!compatible(&next,cat,&loader,mc.as_deref()){return Err("La actualización no pertenece al mismo proyecto o no es compatible.".into());}
+ // Never silently replace a file with a release requiring a dependency that
+ // isn't already installed. Explicit dependency installation remains separate.
+ if let Some(deps)=next["dependencies"].as_array().filter(|a|a.iter().any(|d|d["dependency_type"]=="required")){
+  let hashes:Vec<_>=rows.iter().filter(|v|v["id"]!=id&&v["isFolder"]!=true).filter_map(sha1_value).collect();
+  let mut installed=Vec::new();
+  for chunk in hashes.chunks(100){let v=by_hash(&c,chunk).await?;if let Some(o)=v.as_object(){installed.extend(o.values().cloned());}}
+  for dep in deps.iter().filter(|d|d["dependency_type"]=="required"){
+   let found=installed.iter().any(|v|compatible(v,"mod",&loader,mc.as_deref())&&if let Some(exact)=dep["version_id"].as_str(){v["id"]==exact}else if let Some(p)=dep["project_id"].as_str(){v["project_id"]==p}else{false});
+   if !found{return Err("La actualización requiere una dependencia nueva o diferente. Instálala primero desde Modrinth.".into());}
+  }
+ }
+ let (bytes,name,_)=file(&c,&next).await?;
+ let payload=json!({"version":next["version_number"]});
+ let form=uploads::library_form(&payload,Some((bytes,name)),false)?;
+ uploads::send(&c,&t,&uploads::library_path(scope.as_deref(),Some(id))?,reqwest::Method::PUT,form).await?;
+ Ok(json!({"version":next["version_number"]}))
+}
+#[cfg(test)]
+mod update_tests{use super::*;#[test]fn requires_newer_same_project(){let old=json!({"id":"old","project_id":"p","date_published":"2025-01-01"});assert!(is_newer(&old,&json!({"id":"new","project_id":"p","date_published":"2025-02-01"})));assert!(!is_newer(&old,&json!({"id":"new","project_id":"q","date_published":"2025-02-01"})));}}

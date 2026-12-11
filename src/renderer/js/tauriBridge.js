@@ -87,6 +87,8 @@ async function dispatch(channel,...args){
  case 'mrpack:import':return wrap(()=>invoke('mrpack_import'));
  case 'mrpack:export':return wrap(()=>invoke('mrpack_export',{id:args[0]}));
  case 'modrinth:search':return wrap(()=>invoke('modrinth_search',{params:args[0]||{}}));
+ case 'modrinth:check-updates':return wrap(()=>invoke('modrinth_check_updates',{params:args[0]||{}}));
+ case 'modrinth:apply-update':return wrap(()=>invoke('modrinth_apply_update',{params:args[0]||{}}));
  case 'modrinth:install':return wrap(()=>invoke('modrinth_install',{params:args[0]||{}}));
  case 'libraries:pick-file':case 'libraries:pick-replacement-file':case 'config-files:pick-file':try{return await invoke('upload_pick',{kind:channel.startsWith('libraries:')?'library':'config',multiple:!channel.includes('replacement')});}catch(e){if(typeof showToast==='function')showToast(String(e),'error');return null;}
  case 'libraries:inspect-files':return wrap(()=>invoke('upload_inspect',{handles:args[0]||[]}));

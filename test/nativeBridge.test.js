@@ -30,7 +30,7 @@ test('actual running records and playtime pass through',async()=>{
  assert.equal((await sg.instances.running()).running[0].username,'Player');
  assert.equal((await sg.instances.playtime('abc')).totalMs,3000);
 });
-test('unported operations fail explicitly',async()=>{const {sg}=setup(async()=>{throw Error('unexpected');});assert.equal((await sg.modrinth.checkUpdates({})).ok,false);});
+test('failed update requests fail explicitly',async()=>{const {sg}=setup(async()=>{throw Error('unexpected');});assert.equal((await sg.modrinth.checkUpdates({})).ok,false);});
 
 test('removed screenshot and analytics features are not exposed by native bridge',()=>{const {sg}=setup(()=>{});assert.equal(sg.screenshots,undefined);assert.equal(sg.analytics,undefined);});
 
@@ -54,3 +54,5 @@ test('instance menu flips up and stays within viewport with internal scroll',()=
  const above=place(850,660,248,300,900,700);assert.equal(above.top,360);assert.equal(above.left,644);
  const scroll=place(100,130,248,500,900,300);assert.equal(scroll.top,52);assert.equal(scroll.maxHeight,240);
 });
+
+test('modrinth update commands are connected',async()=>{const {sg,calls}=setup(async()=>({updates:[]}));await sg.modrinth.checkUpdates({scope:'abc'});await sg.modrinth.applyUpdate({scope:'abc',libraryId:'def',versionId:'ghi'});assert.equal(calls[0][0],'modrinth_check_updates');assert.equal(calls[1][0],'modrinth_apply_update');});

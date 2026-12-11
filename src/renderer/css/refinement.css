@@ -205,3 +205,10 @@
 #instance-context-menu .context-menu-divider{margin:5px 3px;border-color:#453650}
 #instance-context-menu .context-menu-danger{color:#eda3b3}
 #instance-context-menu .context-menu-danger:hover,#instance-context-menu .context-menu-danger:focus-visible{background:#422637;color:#ffc3d1}
+
+/* The disabled launch button is a live status, not a greyed-out action. */
+#view-instance-play #btn-play.is-preparing:disabled{display:inline-flex;align-items:center;justify-content:center;gap:10px;background:#241b36!important;border:1px solid #68489b!important;color:#f0e5ff!important;opacity:1!important;box-shadow:none;cursor:progress;transform:none;text-shadow:none;font-weight:650}
+#view-instance-play #btn-play.is-preparing:disabled::before{content:"";width:15px;height:15px;flex:none;box-sizing:border-box;border:2px solid #7455a5;border-top-color:#e4ceff;border-radius:50%;animation:sg-play-spin .85s linear infinite}
+@keyframes sg-play-spin{to{transform:rotate(360deg)}}
+body.sg-light #view-instance-play #btn-play.is-preparing::before,body.reduce-motion #view-instance-play #btn-play.is-preparing::before{animation:none;border-color:#be9bff}
+@media(prefers-reduced-motion:reduce){#view-instance-play #btn-play.is-preparing::before{animation:none;border-color:#be9bff}}
