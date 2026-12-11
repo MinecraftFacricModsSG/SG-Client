@@ -7,9 +7,11 @@ use tokio::process::Command;
 fn executable(path:&Path)->Result<PathBuf,String>{
  if !path.is_absolute(){return Err("Choose an absolute Java executable path.".into());}
  let name=path.file_name().and_then(|x|x.to_str()).unwrap_or("").to_ascii_lowercase();
- if !["java.exe","javaw.exe"].contains(&name.as_str()){return Err("Choose java.exe or javaw.exe.".into());}
- let console=path.with_file_name("java.exe");
- if !console.is_file(){return Err("java.exe was not found next to the selected executable.".into());}
+ let platform=crate::platform::Platform::current().ok_or("Unsupported platform.")?;
+ if cfg!(windows){if !["java.exe","javaw.exe"].contains(&name.as_str()){return Err("Choose java.exe or javaw.exe.".into());}}
+ else if name!="java"{return Err("Choose the Java executable named java.".into());}
+ let console=platform.console_java(path);
+ if !console.is_file(){return Err("Java executable not found.".into());}
  Ok(console)
 }
 pub async fn verify(path:&Path,required:Option<u64>)->Result<Value,String>{
@@ -25,14 +27,14 @@ pub async fn verify(path:&Path,required:Option<u64>)->Result<Value,String>{
  let mut parts=v.split(|c:char|!c.is_ascii_digit());let first=parts.next().and_then(|p|p.parse::<u64>().ok()).ok_or("Invalid Java version.")?;
  let major=if first==1{parts.next().and_then(|p|p.parse().ok()).unwrap_or(1)}else{first};
  if required.is_some_and(|n|n!=major){return Err(format!("This Minecraft version requires Java {}. Selected Java: {major}.",required.unwrap_or(0)));}
- let game=exe.with_file_name("javaw.exe");let game=if game.is_file(){game}else{exe};
+ let game=if cfg!(windows){exe.with_file_name("javaw.exe")}else{exe.clone()};let game=if game.is_file(){game}else{exe};
  Ok(json!({"version":v,"major":major,"path":game.to_string_lossy()}))
 }
 #[tauri::command]
 pub async fn java_test(path:String)->Result<Value,String>{verify(Path::new(&path),None).await}
 #[tauri::command]
 pub async fn java_pick(app:AppHandle)->Result<Value,String>{
- let p=tokio::task::spawn_blocking(move||app.dialog().file().add_filter("Java",&["exe"]).blocking_pick_file()).await.map_err(|_|"Selection interrupted.")?;
+ let p=tokio::task::spawn_blocking(move||{let picker=app.dialog().file();if cfg!(windows){picker.add_filter("Java",&["exe"]).blocking_pick_file()}else{picker.blocking_pick_file()}}).await.map_err(|_|"Selection interrupted.")?;
  let Some(p)=p else{return Ok(json!({"canceled":true}));};let p=p.into_path().map_err(|_|"Invalid path.")?;
  verify(&p,None).await
 }
@@ -41,7 +43,7 @@ pub async fn java_status()->Result<Value,String>{
  let root=crate::storage::data_root()?.join("native-game/runtimes");let mut rows=Vec::new();
  if let Ok(mut d)=tokio::fs::read_dir(root).await{while let Some(e)=d.next_entry().await.map_err(|_|"Java folder unavailable.")?{
   if !e.file_type().await.map_err(|_|"Java folder unavailable.")?.is_dir(){continue;}
-  let exe=e.path().join("bin/java.exe");if !exe.is_file(){continue;}
+  let platform=crate::platform::Platform::current().ok_or("Unsupported platform.")?;let exe=platform.console_java(&platform.runtime_java(&e.path()));if !exe.is_file(){continue;}
   // Do not execute every downloaded binary merely to show Settings.
   let release=tokio::fs::read_to_string(e.path().join("release")).await.unwrap_or_default();
   let v=release.lines().find_map(|l|l.strip_prefix("JAVA_VERSION=").map(|s|s.trim_matches('"'))).unwrap_or("");

@@ -56,16 +56,54 @@ pub fn candidate()->Result<String,String>{
  if host.is_empty()||cpu.is_empty(){return Err("Identidad de equipo incompleta.".into());}
  Ok(fingerprint(&host,&cpu,&mac))
 }
-#[cfg(not(all(windows,target_arch="x86_64")))]
-pub fn candidate()->Result<String,String>{Err("La identidad nativa se está validando en Windows x64.".into())}
+// Match the legacy Node ordering: first non-loopback IPv4/IPv6 interface
+// with a nonzero six-byte MAC. The migration itself imports the existing hash.
+#[cfg(any(target_os="linux",target_os="macos"))]
+pub fn candidate()->Result<String,String>{
+ use std::{ffi::CStr,collections::HashMap};
+ if crate::platform::Platform::current().is_none(){return Err("Arquitectura no admitida.".into());}
+ let host=unsafe{
+  let mut b=[0 as libc::c_char;256];
+  if libc::gethostname(b.as_mut_ptr(),b.len())!=0||b[255]!=0{return Err("No se pudo identificar el equipo.".into());}
+  CStr::from_ptr(b.as_ptr()).to_str().map_err(|_|"Nombre del equipo inválido.")?.to_owned()
+ };
+ #[cfg(target_os="linux")]
+ let cpu=std::fs::read_to_string("/proc/cpuinfo").map_err(|_|"No se pudo identificar el procesador.")?.lines().find_map(|l|{let(k,v)=l.split_once(':')?;(k.trim()=="model name").then(||v.trim().to_owned())}).ok_or("Modelo de procesador no disponible.")?;
+ #[cfg(target_os="macos")]
+ let cpu={let output=std::process::Command::new("/usr/sbin/sysctl").args(["-n","machdep.cpu.brand_string"]).output().map_err(|_|"No se pudo identificar el procesador.")?;
+  if !output.status.success(){return Err("Modelo de procesador no disponible.".into());}String::from_utf8(output.stdout).map_err(|_|"Modelo de procesador inválido.")?.trim().to_owned()};
+ if host.is_empty()||cpu.is_empty(){return Err("Identidad de equipo incompleta.".into());}
+ let mac=unsafe{
+  struct Interfaces(*mut libc::ifaddrs);impl Drop for Interfaces{fn drop(&mut self){unsafe{libc::freeifaddrs(self.0)}}}
+  let mut ptr=std::ptr::null_mut();if libc::getifaddrs(&mut ptr)!=0{return Err("Adaptadores de red no disponibles.".into());}let _guard=Interfaces(ptr);
+  let mut order=Vec::<Vec<u8>>::new();let mut addresses=HashMap::<Vec<u8>,[u8;6]>::new();
+  while !ptr.is_null(){let a=&*ptr;ptr=a.ifa_next;
+   if a.ifa_name.is_null()||a.ifa_addr.is_null(){continue;}let flags=a.ifa_flags;
+   if flags&(libc::IFF_UP as u32)==0||flags&(libc::IFF_RUNNING as u32)==0||flags&(libc::IFF_LOOPBACK as u32)!=0{continue;}
+   let name=CStr::from_ptr(a.ifa_name).to_bytes().to_vec();let family=(*a.ifa_addr).sa_family as i32;
+   if family==libc::AF_INET||family==libc::AF_INET6{if !order.contains(&name){order.push(name.clone());}}
+   #[cfg(target_os="linux")]
+   if family==libc::AF_PACKET{let link=&*a.ifa_addr.cast::<libc::sockaddr_ll>();if link.sll_halen==6{let mut mac=[0;6];mac.copy_from_slice(&link.sll_addr[..6]);addresses.insert(name,mac);}}
+   #[cfg(target_os="macos")]
+   if family==libc::AF_LINK{let link=&*a.ifa_addr.cast::<libc::sockaddr_dl>();let start=link.sdl_nlen as usize;if link.sdl_alen==6&&start+6<=link.sdl_data.len(){let mut mac=[0;6];for (i,b) in mac.iter_mut().enumerate(){*b=link.sdl_data[start+i] as u8;}addresses.insert(name,mac);}}
+  }
+  order.iter().find_map(|n|addresses.get(n).filter(|a|a.iter().any(|b|*b!=0))).map(|a|a.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join(":")).unwrap_or_default()
+ };
+ let os=if cfg!(target_os="macos"){"darwin"}else{"linux"};let arch=if cfg!(target_arch="aarch64"){"arm64"}else{"x64"};
+ Ok(hex::encode(Sha256::digest(format!("{host}|{os}|{arch}|{cpu}|{mac}").as_bytes())))
+}
+#[cfg(not(any(all(windows,target_arch="x86_64"),target_os="macos",target_os="linux")))]
+pub fn candidate()->Result<String,String>{Err("Identidad nativa no disponible.".into())}
 #[tauri::command]
 pub fn hardware_compatibility()->Result<serde_json::Value,String>{
  let v=crate::vault::load()?;let actual=candidate()?;
  // Return only equality, never a fingerprint, host name, MAC or credentials.
- Ok(serde_json::json!({"matches":actual==v.hwid,"algorithm":"electron-compatible-windows-x64"}))
+ Ok(serde_json::json!({"matches":actual==v.hwid,"algorithm":"electron-compatible-candidate"}))
 }
 #[cfg(test)]
 mod tests{
  use super::*;
+ #[cfg(any(target_os="macos",target_os="linux"))]
+ #[test]fn matches_legacy_node_when_requested(){if let Ok(expected)=std::env::var("SG_EXPECTED_HWID"){assert!(candidate().is_ok_and(|h|h==expected),"Native hardware ID differs from legacy Node; do not distribute");}}
  #[test]fn fingerprint_is_deterministic(){assert_eq!(fingerprint("PC","CPU","00:11:22:33:44:55"),hex::encode(Sha256::digest(b"PC|win32|x64|CPU|00:11:22:33:44:55")));}
 }

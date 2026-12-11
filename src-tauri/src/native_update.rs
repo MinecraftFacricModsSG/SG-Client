@@ -10,23 +10,47 @@ pub fn signing_key()->Option<&'static str>{
  if cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-')||key.is_empty(){None}else{Some(key)}
 }
 #[tauri::command]
+pub fn native_version()->&'static str { env!("CARGO_PKG_VERSION") }
+fn note(message:&str){
+ use std::io::Write;
+ if let Ok(root)=vault::root(){
+  if let Ok(mut file)=std::fs::OpenOptions::new().create(true).append(true).open(root.join("native-update.log")){
+   let _=writeln!(file,"{} {}",env!("CARGO_PKG_VERSION"),message);
+  }
+ }
+}
+#[tauri::command]
 pub async fn native_update(app:AppHandle)->Result<Value,String>{
  let Some(key)=signing_key() else{return Ok(json!({"enabled":false,"updated":false}));};
  if std::env::args().any(|s|s.starts_with("--bridge-ready=")){return Ok(json!({"enabled":false,"updated":false}));}
+ // Linux packages installed by a package manager must be upgraded by that
+ // package manager, not overwritten with an AppImage.
+ #[cfg(target_os="linux")]
+ if !std::env::var_os("APPIMAGE").is_some_and(|p|{let p=std::path::PathBuf::from(p);p.is_absolute()&&p.is_file()}){
+  note("Package-manager installation; AppImage self-update disabled");
+  return Ok(json!({"enabled":false,"updated":false,"reason":"package-manager"}));
+ }
  let games=app.state::<GameState>();let auth=app.state::<AuthState>();
- let _guard=auth.operation.try_lock().map_err(|_|"Hay otra operación en curso.")?;
+ note("Waiting for authentication");
+ let _guard=tokio::time::timeout(std::time::Duration::from_secs(60),auth.operation.lock()).await.map_err(|_|{note("Authentication timeout");"Hay otra operación en curso."})?;
+ note("Checking for update");
  if games.has_jobs(){return Err("Cierra Minecraft antes de actualizar.".into());}
  let endpoint=reqwest::Url::parse(ENDPOINT).map_err(|_|"URL inválida.")?;
  let updater=app.updater_builder().pubkey(key).endpoints(vec![endpoint]).map_err(|_|"Configuración de actualizaciones inválida.")?.timeout(std::time::Duration::from_secs(12)).build().map_err(|_|"Actualizador no disponible.")?;
- let Some(update)=updater.check().await.map_err(|_|"No se pudo comprobar la actualización.")? else{return Ok(json!({"enabled":true,"updated":false}));};
+ let Some(update)=updater.check().await.map_err(|_|{note("Update check failed");"No se pudo comprobar la actualización."})? else{note("No update available");return Ok(json!({"enabled":true,"updated":false}));};
  let version=update.version.clone();if version.contains('-'){return Err("No se instalan versiones de prueba en el canal estable.".into());}
  let _=app.emit("native-update-progress",json!({"version":version,"stage":"download"}));
  let mut downloaded=0usize;
  let bytes=update.download(|chunk,total|{downloaded+=chunk;let _=app.emit("native-update-progress",json!({"version":version,"stage":"download","downloaded":downloaded,"total":total}));},||{}).await.map_err(|_|"La descarga o firma de la actualización no es válida.")?;
  if games.has_jobs(){return Err("Minecraft está abierto; vuelve a actualizar después.".into());}
  let _=app.emit("native-update-progress",json!({"version":version,"stage":"install"}));
- update.install(bytes).map_err(|_|"No se pudo instalar la actualización.")?;
- app.restart();
+ note("Verified update; handing off to installer");
+ update.install(bytes).map_err(|_|{note("Installer failed");"No se pudo instalar la actualización."})?;
+ // Windows updater exits the process and asks NSIS to relaunch; do not race it.
+ #[cfg(not(windows))]
+ {app.restart();}
+ #[cfg(windows)]
+ {Ok(json!({"enabled":true,"updated":true}))}
 }
 #[tauri::command]
 pub async fn bridge_ready(app:AppHandle)->Result<(),String>{

@@ -67,7 +67,7 @@ fn unzip(buf:&[u8],dest:&Path,natives:bool)->Result<(),String>{
   if e.unix_mode().is_some_and(|m|m&0o170000==0o120000){return Err("No se admiten enlaces dentro de ZIP.".into());}
   let relative=safe_entry(e.name())?;
   if e.is_dir(){continue;}
-  let relative=if natives{let name=relative.file_name().ok_or("Nombre nativo inválido.")?;if relative.extension().and_then(|x|x.to_str()).map(|x|x.to_ascii_lowercase()).as_deref()!=Some("dll"){continue;}PathBuf::from(name)}else{relative};
+  let relative=if natives{let name=relative.file_name().ok_or("Nombre nativo inválido.")?;if !relative.extension().and_then(|x|x.to_str()).is_some_and(|ext|crate::platform::Platform::current().is_some_and(|p|p.native_extension(ext))){continue;}PathBuf::from(name)}else{relative};
   if !seen.insert(relative.to_string_lossy().to_lowercase()){return Err("Entradas ZIP duplicadas.".into());}
   total=total.checked_add(e.size()).ok_or("ZIP demasiado grande.")?;if total>1024*1024*1024{return Err("ZIP demasiado grande.".into());}
   let mut current=dest.to_owned();
@@ -175,7 +175,7 @@ async fn activate_packs(stage:&Stage,manifest:&Value)->Result<(),String>{
 }
 fn permitted_args(rules:&Value,features:&HashMap<&str,bool>)->bool{
  let Some(rows)=rules.as_array()else{return true};if rows.is_empty(){return true;}let mut allow=false;
- for r in rows{let os=&r["os"];if os["name"].as_str().is_some_and(|s|s!="windows")||os["arch"].as_str().is_some_and(|s|!["x64","x86_64","amd64"].contains(&s))||os.get("version").is_some(){continue;}
+ for r in rows{let os=&r["os"];if !crate::platform::Platform::current().is_some_and(|p|p.matches_rule(os["name"].as_str(),os["arch"].as_str(),os.get("version").is_some())){continue;}
  if r["features"].as_object().is_some_and(|m|m.iter().any(|(k,v)|features.get(k.as_str()).copied().unwrap_or(false)!=v.as_bool().unwrap_or(false))){continue;}allow=r["action"]=="allow";}
  allow
 }
@@ -193,8 +193,9 @@ fn args(raw:&Value,vars:&HashMap<&str,String>,features:&HashMap<&str,bool>)->Res
 fn launch_args(p:&Prepared,stage:&Stage,s:&Session,loader:&str,settings:&Value,server:Option<&str>)->Result<Vec<String>,String>{
  let path=|p:&Path|p.to_string_lossy().into_owned();
  let profile=&p.profile;let width=settings["gameWidth"].as_u64().unwrap_or(0);let height=settings["gameHeight"].as_u64().unwrap_or(0);
- let cp=p.classpath.iter().map(|p|path(p)).collect::<Vec<_>>().join(";");
- let vars=HashMap::from([("natives_directory",path(&stage.root.join("natives"))),("launcher_name","SG-Client".into()),("launcher_version",env!("CARGO_PKG_VERSION").into()),("classpath",cp),("classpath_separator",";".into()),("library_directory",path(&p.root.join("libraries"))),("auth_player_name",s.profile.name.clone()),("version_name",profile["id"].as_str().ok_or("ID de versión inválido.")?.into()),("game_directory",path(&stage.root)),("assets_root",path(&p.root.join("assets"))),("assets_index_name",p.asset_id.clone()),("auth_uuid",s.profile.id.clone()),("auth_access_token",s.mc_token.clone()),("clientid","816bdece-6741-4e5e-aefb-c1153e8df64c".into()),("auth_xuid",s.xuid.clone()),("user_type","msa".into()),("version_type",profile["type"].as_str().unwrap_or("release").into()),("user_properties","{}".into()),("auth_session",s.mc_token.clone()),("resolution_width",width.to_string()),("resolution_height",height.to_string()),("quickPlayPath","".into()),("quick_play_multiplayer",server.unwrap_or("").into())]);
+ let separator=crate::platform::Platform::current().ok_or("Plataforma no admitida.")?.classpath_separator();
+ let cp=p.classpath.iter().map(|p|path(p)).collect::<Vec<_>>().join(separator);
+ let vars=HashMap::from([("natives_directory",path(&stage.root.join("natives"))),("launcher_name","SG-Client".into()),("launcher_version",env!("CARGO_PKG_VERSION").into()),("classpath",cp),("classpath_separator",separator.into()),("library_directory",path(&p.root.join("libraries"))),("auth_player_name",s.profile.name.clone()),("version_name",profile["id"].as_str().ok_or("ID de versión inválido.")?.into()),("game_directory",path(&stage.root)),("assets_root",path(&p.root.join("assets"))),("assets_index_name",p.asset_id.clone()),("auth_uuid",s.profile.id.clone()),("auth_access_token",s.mc_token.clone()),("clientid","816bdece-6741-4e5e-aefb-c1153e8df64c".into()),("auth_xuid",s.xuid.clone()),("user_type","msa".into()),("version_type",profile["type"].as_str().unwrap_or("release").into()),("user_properties","{}".into()),("auth_session",s.mc_token.clone()),("resolution_width",width.to_string()),("resolution_height",height.to_string()),("quickPlayPath","".into()),("quick_play_multiplayer",server.unwrap_or("").into())]);
  let features=HashMap::from([("has_custom_resolution",width>0&&height>0),("is_quick_play_multiplayer",server.is_some())]);
  let mut argv=vec![format!("-Xms{}M",settings["minMemoryMb"].as_u64().unwrap_or(1024)),format!("-Xmx{}M",settings["maxMemoryMb"].as_u64().unwrap_or(4096))];
  if let Some(flags)=settings["jvmArgs"].as_str(){argv.extend(flags.split_whitespace().map(str::to_owned));}
@@ -318,6 +319,8 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  let argv=launch_args(&p,&stage,&s,loader,&prefs,server)?;
  event(app,id,"launching","Iniciando Minecraft nativo…");
  let mut command=Command::new(&p.java);command.args(argv).current_dir(&stage.root).env_remove("JAVA_TOOL_OPTIONS").env_remove("JDK_JAVA_OPTIONS").env_remove("_JAVA_OPTIONS").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+ #[cfg(target_os="linux")]
+ if std::env::var_os("APPIMAGE").is_some(){for k in ["APPIMAGE","APPDIR","OWD","ARGV0","LD_LIBRARY_PATH","LD_PRELOAD"]{command.env_remove(k);}}
  let mut child=command.spawn().map_err(|_|"No se pudo iniciar Java.")?;
  for _ in 0..10{tokio::time::sleep(Duration::from_millis(500)).await;if stop.load(Ordering::Acquire){let _=child.kill().await;return Err("Inicio cancelado.".into());}if child.try_wait().map_err(|_|"No se pudo supervisar Java.")?.is_some(){return Err("Minecraft se cerró durante el arranque. Revisa los logs de la instancia.".into());}}
  let java=p.profile.pointer("/javaVersion/majorVersion").and_then(Value::as_u64);

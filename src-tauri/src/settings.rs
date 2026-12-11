@@ -11,7 +11,29 @@ fn memory()->Option<(u64,u64)>{
  let mut s:MEMORYSTATUSEX=unsafe{std::mem::zeroed()};s.dwLength=std::mem::size_of::<MEMORYSTATUSEX>() as u32;
  if unsafe{GlobalMemoryStatusEx(&mut s)}==0{None}else{Some((s.ullTotalPhys/1048576,s.ullAvailPhys/1048576))}
 }
-#[cfg(not(windows))]
+#[cfg(target_os="linux")]
+fn memory()->Option<(u64,u64)>{
+ let text=fs::read_to_string("/proc/meminfo").ok()?;
+ let kb=|name:&str|text.lines().find_map(|line|{let(k,v)=line.split_once(':')?;if k!=name{return None;}let mut parts=v.split_whitespace();let n=parts.next()?.parse::<u64>().ok()?;if parts.next()!=Some("kB"){return None;}Some(n)});
+ let total=kb("MemTotal")?/1024;let available=kb("MemAvailable")?/1024;
+ Some((total,available.min(total)))
+}
+#[cfg(target_os="macos")]
+fn memory()->Option<(u64,u64)>{
+ let mut total=0u64;let mut size=std::mem::size_of::<u64>();
+ let ok=unsafe{libc::sysctlbyname(b"hw.memsize\0".as_ptr().cast(),(&mut total as *mut u64).cast(),&mut size,std::ptr::null_mut(),0)};
+ if ok!=0||size!=std::mem::size_of::<u64>()||total==0{return None;}
+ let page_size=unsafe{libc::sysconf(libc::_SC_PAGESIZE)};
+ if page_size<=0{return None;}
+ let out=std::process::Command::new("/usr/bin/vm_stat").output().ok()?;
+ if !out.status.success()||out.stdout.len()>65536{return None;}
+ let text=std::str::from_utf8(&out.stdout).ok()?;
+ let pages=|name:&str|text.lines().find_map(|line|{let(k,v)=line.split_once(':')?;if k.trim()!=name{return None;}v.trim().trim_end_matches('.').parse::<u64>().ok()});
+ // Reclaimable estimate; not a measurement of memory pressure.
+ let available=pages("Pages free")?.saturating_add(pages("Pages inactive").unwrap_or(0)).saturating_add(pages("Pages speculative").unwrap_or(0)).saturating_mul(page_size as u64);
+ Some((total/1048576,available.min(total)/1048576))
+}
+#[cfg(not(any(windows,target_os="linux",target_os="macos")))]
 fn memory()->Option<(u64,u64)>{None}
 fn defaults()->Value{
  let max=memory().map(|(n,_)|((n/2)/512*512).clamp(2048,6144)).unwrap_or(4096);
@@ -59,8 +81,10 @@ pub fn native_settings_save(partial:Value)->Result<Value,String>{
 }
 #[tauri::command]
 pub fn native_system_info()->Result<Value,String>{
- let (total,free)=memory().ok_or("Información de memoria no disponible.")?;
- Ok(json!({"totalMemoryMb":total,"freeMemoryMb":free,"cpus":std::thread::available_parallelism().map(|n|n.get()).unwrap_or(1),"platform":"win32","arch":"x64"}))
+ let mem=memory();
+ let platform=match std::env::consts::OS{"windows"=>"win32","macos"=>"darwin",other=>other};
+ let arch=match std::env::consts::ARCH{"x86_64"=>"x64","aarch64"=>"arm64",other=>other};
+ Ok(json!({"totalMemoryMb":mem.map(|m|m.0),"freeMemoryMb":mem.map(|m|m.1),"cpus":std::thread::available_parallelism().map(|n|n.get()).unwrap_or(1),"platform":platform,"arch":arch}))
 }
 #[cfg(test)]
 mod tests{use super::*;#[test]fn settings_validate(){let(s,r)=normalize(&defaults(),&json!({"minMemoryMb":9000,"maxMemoryMb":512,"language":"bad","jvmArgs":"-javaagent:x -XX:+UseG1GC @file"}));assert_eq!(s["minMemoryMb"],512);assert_eq!(s["language"],"auto");assert_eq!(s["jvmArgs"],"-XX:+UseG1GC");assert_eq!(r.len(),2);}}

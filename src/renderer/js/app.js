@@ -2178,13 +2178,25 @@ function initUpdater() {
   // que exista esta ventana). Esto queda solo por si el main process vuelve a
   // avisar un update en curso.
   window.sg.updater.onInstalling((data) => {
-    showToast(`Installing update v${data.version}…`, 'info');
+    if(!window.sg.nativePreview){showToast(`Installing update v${data.version}…`, 'info');return;}
+    let panel=document.getElementById('native-update-banner');
+    if(!panel){
+      panel=document.createElement('div'); panel.id='native-update-banner'; panel.setAttribute('role','status');
+      panel.style.cssText='position:fixed;bottom:20px;right:20px;z-index:10000;padding:16px;background:#211a32;color:#fff;border:1px solid #8b5cf6;border-radius:12px;max-width:340px;box-shadow:0 6px 24px #0008';
+      document.body.appendChild(panel);
+    }
+    const percent=data.total>0?Math.min(100,Math.round(data.downloaded/data.total*100)):null;
+    panel.textContent=data.stage==='install'?`Installing SG-Client ${data.version}. The launcher will reopen after installation.`:`Downloading SG-Client ${data.version}${percent===null?'':` · ${percent}%`}`;
   });
 }
 
 /* ---------------- Bootstrap ---------------- */
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+  if(window.sg.nativePreview){
+    try { window.sg.config.appVersion=await window.sg.nativeVersion(); }
+    catch(e) { window.sg.config.appVersion='unknown'; console.warn('Version unavailable',e); }
+  }
   // Sin esto, soltar un archivo en cualquier parte de la ventana que no sea
   // una zona de drop específica hace que Electron intente "navegar" a ese
   // archivo (lo abre como si fuera una URL) y rompe la app entera.
@@ -2222,5 +2234,13 @@ document.addEventListener('DOMContentLoaded', () => {
   window.sg.instances.running().then((r) => {
     if (r && r.ok) r.running.forEach((x) => {state.runningIds.add(x.id);state.instanceProgress.set(x.id,{phase:'playing',startedAt:x.startedAt});});
   }).catch(() => {});
-  checkSession().then(async()=>{if(window.sg.nativePreview){try { const r=await window.sg.updater.install(); if(r?.ok===false) console.warn('Update check unavailable'); } catch(e) { console.warn('Update check failed',e); } await window.sg.cleanupElectron().catch(e=>console.warn('Electron cleanup deferred',e));}}).catch(e=>showToast(e.message||String(e),'error'));
+  checkSession().then(async()=>{
+    if(!window.sg.nativePreview)return;
+    try {
+      const r=await window.sg.updater.install();
+      if(r?.ok===false){console.warn('Update check unavailable');showToast('Update unavailable. You can continue using the launcher.','info');}
+    } catch(e) {console.warn('Update check failed',e);}
+    finally {document.getElementById('native-update-banner')?.remove();}
+    await window.sg.cleanupElectron().catch(e=>console.warn('Electron cleanup deferred',e));
+  }).catch(e=>showToast(e.message||String(e),'error'));
 });

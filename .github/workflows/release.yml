@@ -1,164 +1,262 @@
-# Compila y publica SG-Client en el repo público SG-Client-Releases al pushear un
-# tag "vX.Y.Z" (el mismo número que "version" en package.json).
-#
-# Windows primero, luego macOS y luego Linux (needs) para que no se pisen
-# creando el mismo release de GitHub a la vez. Cada uno sube su latest*.yml,
-# que es lo que lee el auto-updater.
-#
-# Secrets obligatorios (repo SG-Client -> Settings -> Secrets and variables -> Actions):
-#   RELEASES_REPO_TOKEN   token con permiso para publicar releases en SG-Client-Releases
-# Secrets OPCIONALES para firmar + notarizar en Mac (ver README, "macOS"):
-#   CSC_LINK, CSC_KEY_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID
-# Si no existen, la app Mac se firma "ad-hoc" y todo sigue funcionando.
-
-name: Release
-
+name: SG-Client release validation (no publishing)
 on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to build (all required before official release)
+        type: choice
+        options: [all, windows, mac-intel, mac-arm, linux]
+        default: all
   push:
-    tags:
-      - 'v*'
-
-# El token del propio workflow solo necesita leer el código; para publicar se
-# usa RELEASES_REPO_TOKEN (otro repo).
+    branches: [dev/rust-tauri]
 permissions:
   contents: read
-
 concurrency:
-  group: release-${{ github.ref }}
+  group: native-release-validation-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'active' || contains(github.event.head_commit.message, '[test-native]') && 'active' || github.run_id }}
   cancel-in-progress: false
-
 jobs:
   check:
+    # Ordinary commits do not start paid compilation jobs.
+    if: github.ref == 'refs/heads/dev/rust-tauri' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test-native]'))
     runs-on: ubuntu-latest
+    outputs:
+      windows: ${{ steps.targets.outputs.windows }}
+      unix: ${{ steps.targets.outputs.unix }}
+      matrix: ${{ steps.targets.outputs.matrix }}
+      all: ${{ steps.targets.outputs.all }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
-          cache: npm
-      - name: El tag tiene que coincidir con package.json
-        run: |
-          PKG="v$(node -p "require('./package.json').version")"
-          if [ "$PKG" != "${GITHUB_REF_NAME}" ]; then
-            echo "::error::El tag ${GITHUB_REF_NAME} no coincide con package.json ($PKG). Subí la versión en package.json."
-            exit 1
-          fi
-      - run: npm ci
-      - run: npm run check
-      - run: npm test
-
-  # Crea el release como BORRADOR antes de compilar. Así los tres builds suben
-  # sus archivos al mismo release (antes Windows creaba el release dos veces a
-  # la vez y GitHub respondía 422 "Published releases must have a valid tag"),
-  # y los jugadores no reciben un update a medias mientras compila Mac/Linux.
-  prepare:
-    needs: check
-    runs-on: ubuntu-latest
-    steps:
-      - name: Crear release borrador en SG-Client-Releases
+          node-version: 24
+      - run: node --test test/nativeBridge.test.js test/nativeMigrationBridge.test.js test/nativeReleaseManifests.test.js test/electronCleanup.test.js test/nativeRelease204.test.js test/nativeBridgeRecovery.test.js test/nativeUnixBridge.test.js
+      - name: Check required signing variables and lockfile
         env:
-          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
-          REPO: MinecraftFacricModsSG/SG-Client-Releases
+          SG_NATIVE_UPDATER_PUBLIC_KEY: ${{ vars.SG_NATIVE_UPDATER_PUBLIC_KEY }}
+          SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$REPO" >/dev/null 2>&1; then
-            echo "El release $GITHUB_REF_NAME ya existe, se reutiliza."
-          else
-            gh release create "$GITHUB_REF_NAME" --repo "$REPO" --draft \
-              --title "SG-Client $GITHUB_REF_NAME" --notes "SG-Client $GITHUB_REF_NAME"
-          fi
-
+          test -n "$SG_NATIVE_UPDATER_PUBLIC_KEY" && test -n "$SG_BRIDGE_PUBLIC_KEY"
+          node -e 'const fs=require("fs"),v=require("./src-tauri/tauri.conf.json").version; if(!fs.readFileSync("src-tauri/Cargo.toml","utf8").includes(`version = "${v}"`))process.exit(1);if(!fs.readFileSync("src-tauri/Cargo.lock","utf8").includes("name = \"keyring\""))process.exit(1)'
+      - id: targets
+        env:
+          SELECTED: ${{ inputs.platforms || 'all' }}
+        run: |
+          node scripts/native-ci-targets.js
   windows:
-    needs: prepare
+    needs: check
+    if: needs.check.outputs.windows == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      # Se llama al CLI directo (sin npx) y con bash en todas las plataformas,
-      # y después se verifica que existan los archivos: si electron-builder no
-      # genera nada, el job falla en vez de quedar "verde" sin publicar.
-      - name: Build y publicar
-        shell: bash
-        run: node node_modules/electron-builder/cli.js --win --publish always
+          node-version: 24
+      - run: npx --yes --package @tauri-apps/cli@2 tauri icon assets/icon.png
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Configure signed updater
+        shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
-      - name: Verificar que se generaron los instaladores
-        shell: bash
+          SG_NATIVE_UPDATER_PUBLIC_KEY: ${{ vars.SG_NATIVE_UPDATER_PUBLIC_KEY }}
         run: |
-          ls -la release
-          for f in release/SG-Client-Setup.exe release/latest.yml; do
-            test -f "$f" || { echo "::error::No se generó $f"; exit 1; }
-          done
-
-  macos:
-    needs: windows
-    runs-on: macos-latest
+          if (-not $env:SG_NATIVE_UPDATER_PUBLIC_KEY) { throw 'Missing public updater key' }
+          @{bundle=@{createUpdaterArtifacts=$true};plugins=@{updater=@{pubkey=$env:SG_NATIVE_UPDATER_PUBLIC_KEY;endpoints=@('https://github.com/MinecraftFacricModsSG/SG-Client-Releases/releases/download/native-stable/native-latest.json')}}} | ConvertTo-Json -Depth 8 | Set-Content src-tauri/release-signing.json -Encoding utf8
+      - name: Build signed NSIS installer
+        shell: pwsh
+        env:
+          SG_NATIVE_UPDATER_PUBLIC_KEY: ${{ vars.SG_NATIVE_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw 'Missing Tauri signing secret' }
+          npx --yes --package @tauri-apps/cli@2 tauri build --bundles nsis --config src-tauri/release-signing.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Create authenticated manifests
+        shell: pwsh
+        env:
+          SG_BRIDGE_PRIVATE_KEY: ${{ secrets.SG_BRIDGE_PRIVATE_KEY }}
+          SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
+        run: |
+          if (-not $env:SG_BRIDGE_PRIVATE_KEY -or -not $env:SG_BRIDGE_PUBLIC_KEY) { throw 'Missing bridge keys' }
+          $installers = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter *.exe)
+          if ($installers.Count -ne 1) { throw 'Expected exactly one NSIS installer' }
+          $installer = $installers[0].FullName
+          if (-not (Test-Path "$installer.sig")) { throw 'Missing Tauri signature' }
+          $verifyDir = Join-Path $env:RUNNER_TEMP 'sg-native-verify'
+          $process = Start-Process -FilePath $installer -ArgumentList "/S /D=$verifyDir" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Verification installation failed' }
+          $installedExe = Join-Path $verifyDir 'sg-client.exe'
+          if (-not (Test-Path $installedExe)) { throw 'Installed executable missing' }
+          Get-FileHash $installedExe -Algorithm SHA256
+          node scripts/native-release-manifests.js $installer $installedExe "$installer.sig" native-distribution
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SG-Client-native-signed
+          path: native-distribution/*
+          if-no-files-found: error
+      - run: npm ci
+      - name: Build final Electron bridge (not published)
+        shell: pwsh
+        env:
+          SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
+        run: |
+          if (-not $env:SG_BRIDGE_PUBLIC_KEY) { throw 'Missing bridge public key' }
+          Set-Content src/main/native-bridge-public.pem $env:SG_BRIDGE_PUBLIC_KEY -Encoding ascii
+          node -e "const c=require('crypto');if(c.createPublicKey(require('fs').readFileSync('src/main/native-bridge-public.pem')).asymmetricKeyType!=='ed25519')throw Error('Expected Ed25519')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node node_modules/electron-builder/cli.js --win --x64 --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path release/SG-Client-Setup.exe) -or -not (Test-Path release/latest.yml)) { throw 'Missing bridge installer or update metadata' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SG-Client-electron-migration-bridge
+          path: |
+            release/SG-Client-Setup.exe
+            release/SG-Client-Setup.exe.blockmap
+            release/latest.yml
+          if-no-files-found: error
+  unix:
+    needs: check
+    if: needs.check.outputs.unix == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.check.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust }}
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      # Se llama al CLI directo (sin npx) y con bash en todas las plataformas,
-      # y después se verifica que existan los archivos: si electron-builder no
-      # genera nada, el job falla en vez de quedar "verde" sin publicar.
-      - name: Build y publicar
+          node-version: 24
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential patchelf libfuse2
+      - run: npx --yes --package @tauri-apps/cli@2 tauri icon assets/icon.png
+      - name: Verify HWID parity and Rust tests
         shell: bash
-        run: node node_modules/electron-builder/cli.js --mac --publish always
+        run: |
+          export SG_EXPECTED_HWID="$(node -p 'require("./src/main/utils/hardwareId").getHardwareId()')"
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --target '${{ matrix.rust }}'
+      - name: Configure signed candidates
         env:
-          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
-          # Opcionales (vacíos = sin certificado -> firma ad-hoc):
+          SG_NATIVE_UPDATER_PUBLIC_KEY: ${{ vars.SG_NATIVE_UPDATER_PUBLIC_KEY }}
+        run: node -e 'require("fs").writeFileSync("src-tauri/release-signing.json",JSON.stringify({bundle:{createUpdaterArtifacts:true},plugins:{updater:{pubkey:process.env.SG_NATIVE_UPDATER_PUBLIC_KEY,endpoints:["https://github.com/MinecraftFacricModsSG/SG-Client-Releases/releases/download/native-stable/native-latest.json"]}}}))'
+      - name: Build signed native installer and updater artifacts
+        shell: bash
+        env:
+          SG_NATIVE_UPDATER_PUBLIC_KEY: ${{ vars.SG_NATIVE_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          if [[ "$RUNNER_OS" == macOS && -z "$APPLE_CERTIFICATE" ]]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            export APPLE_SIGNING_IDENTITY=-
+            echo '::warning::macOS candidate has no Developer ID/notarization credentials; do not distribute.'
+          fi
+          npx --yes --package @tauri-apps/cli@2 tauri build --target '${{ matrix.rust }}' --bundles '${{ matrix.bundles }}' --config src-tauri/release-signing.json
+      - name: Create authenticated platform manifests
+        env:
+          SG_BRIDGE_PRIVATE_KEY: ${{ secrets.SG_BRIDGE_PRIVATE_KEY }}
+          SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          b="src-tauri/target/${{ matrix.rust }}/release/bundle"
+          mkdir -p native-distribution
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shopt -s nullglob
+            packages=("$b"/macos/*.app.tar.gz)
+            test "${#packages[@]}" -eq 1
+            pkg="${packages[0]}"; test -f "$pkg.sig"
+            bundle="$b/macos/SG-Client.app"
+            exe="$bundle/Contents/MacOS/sg-client"
+            codesign --verify --deep --strict --verbose=2 "$bundle"
+            case '${{ matrix.target }}' in darwin-x64) test "$(lipo -archs "$exe")" = x86_64;; darwin-arm64) test "$(lipo -archs "$exe")" = arm64;; *) exit 1;; esac
+            if spctl --assess --type execute "$bundle"; then echo 'macOS Gatekeeper assessment passed' > native-distribution/macos-signing-status.txt; else echo 'macOS Gatekeeper assessment not passed; NOT approved for distribution' > native-distribution/macos-signing-status.txt; fi
+            node scripts/native-unix-manifests.js '${{ matrix.target }}' "$pkg" "$exe" "$pkg.sig" native-distribution
+            cp "$b"/dmg/*.dmg native-distribution/
+          else
+            pkg=$(find "$b/appimage" -maxdepth 1 -name '*.AppImage' -type f)
+            test -n "$pkg"; test -f "$pkg.sig"
+            node scripts/native-unix-manifests.js '${{ matrix.target }}' "$pkg" "$pkg" "$pkg.sig" native-distribution
+            cp "$b"/deb/*.deb native-distribution/
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SG-Client-native-${{ matrix.target }}
+          path: native-distribution/*
+          if-no-files-found: error
+      - name: Build Electron migration bridge (never publish)
+        if: runner.os == 'Linux' || matrix.target == 'darwin-arm64' || (matrix.target == 'darwin-x64' && needs.check.outputs.all != 'true')
+        env:
+          SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      - name: Verificar que se generaron los instaladores
         shell: bash
         run: |
-          ls -la release
-          for f in release/latest-mac.yml; do
-            test -f "$f" || { echo "::error::No se generó $f"; exit 1; }
-          done
-
-  linux:
-    needs: macos
+          npm ci
+          printf '%s' "$SG_BRIDGE_PUBLIC_KEY" > src/main/native-bridge-public.pem
+          node -e 'if(require("crypto").createPublicKey(require("fs").readFileSync("src/main/native-bridge-public.pem")).asymmetricKeyType!=="ed25519")throw Error("Expected Ed25519")'
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            if [[ -z "$CSC_LINK" ]]; then unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; fi
+            node node_modules/electron-builder/cli.js --mac --publish never
+            test -f release/latest-mac.yml
+          else
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+            node node_modules/electron-builder/cli.js --linux --x64 --publish never
+            test -f release/latest-linux.yml
+          fi
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' || matrix.target == 'darwin-arm64' || (matrix.target == 'darwin-x64' && needs.check.outputs.all != 'true')
+        with:
+          name: SG-Client-electron-${{ matrix.target }}
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.blockmap
+            release/*.AppImage
+            release/latest-*.yml
+          if-no-files-found: error
+  verify:
+    needs: [check, windows, unix]
+    if: needs.check.outputs.all == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      # Se llama al CLI directo (sin npx) y con bash en todas las plataformas,
-      # y después se verifica que existan los archivos: si electron-builder no
-      # genera nada, el job falla en vez de quedar "verde" sin publicar.
-      - name: Build y publicar
-        shell: bash
-        run: node node_modules/electron-builder/cli.js --linux --publish always
-        env:
-          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
-      - name: Verificar que se generaron los instaladores
-        shell: bash
-        run: |
-          ls -la release
-          for f in release/SG-Client.AppImage release/latest-linux.yml; do
-            test -f "$f" || { echo "::error::No se generó $f"; exit 1; }
-          done
-
-  # Cuando los tres builds subieron todo, se publica el release (recién ahí
-  # el auto-updater de los jugadores lo ve).
-  publish:
-    needs: linux
-    runs-on: ubuntu-latest
-    steps:
-      - name: Publicar release
-        env:
-          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
-          REPO: MinecraftFacricModsSG/SG-Client-Releases
-        run: gh release edit "$GITHUB_REF_NAME" --repo "$REPO" --draft=false --latest
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: SG-Client-native-*
+          path: candidates
+      - env:
+          SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
+        run: node scripts/merge-native-candidates.js candidates verified
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: SG-Client-electron-*
+          path: candidates
+      - run: npm ci --ignore-scripts
+      - run: node scripts/verify-electron-candidate.js candidates verified
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SG-Client-verified-update-manifest-NOT-PUBLISHED
+          path: verified/*
+      - run: |
+          echo '### Candidate builds only' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Nothing has been published. Real 1.2.4 migration, restart, secure storage, Minecraft launch and Apple notarization require approval before release.' >> "$GITHUB_STEP_SUMMARY"

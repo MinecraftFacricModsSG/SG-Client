@@ -40,8 +40,48 @@ fn crypt(bytes:&[u8],protect:bool)->Result<Vec<u8>,String>{
     let result=unsafe{let s=std::slice::from_raw_parts(out.pbData,out.cbData as usize).to_vec();std::ptr::write_bytes(out.pbData,0,out.cbData as usize);LocalFree(out.pbData.cast());s};
     Ok(result)
 }
-#[cfg(not(windows))]
-fn crypt(_bytes:&[u8],_protect:bool)->Result<Vec<u8>,String>{Err("La migración de credenciales de esta alpha es solo para Windows.".into())}
+// Unix: the per-user OS credential store holds only a random AES key. No
+// plaintext token or key is written to disk or passed in process arguments.
+#[cfg(any(target_os="macos",target_os="linux"))]
+fn crypt(bytes:&[u8],protect:bool)->Result<Vec<u8>,String>{
+    use rand::RngCore;
+    let namespace=if cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-'){"preview"}else{"stable"};
+    let entry=keyring::Entry::new("com.carlitossg.sgclient.native",namespace).map_err(|_|"Almacén de credenciales no disponible.")?;
+    let key=match entry.get_secret(){
+        Ok(key) if key.len()==32=>key,
+        Ok(_)=>return Err("Clave de credenciales inválida.".into()),
+        Err(keyring::Error::NoEntry) if protect && !file()?.exists()=>{
+            let mut key=vec![0u8;32];rand::rngs::OsRng.fill_bytes(&mut key);
+            entry.set_secret(&key).map_err(|_|"No se pudo guardar la clave en el almacén del sistema.")?;
+            let stored=entry.get_secret().map_err(|_|"No se pudo comprobar la clave guardada.")?;
+            if stored!=key{return Err("La clave guardada no coincide.".into());}key
+        },
+        Err(_)=>return Err("Desbloquea el almacén de credenciales del sistema; no se han cambiado tus cuentas.".into()),
+    };
+    if protect{crate::cache_crypto::encrypt(bytes,&key)}else{crate::cache_crypto::decrypt(bytes,&key)}
+}
+#[cfg(not(any(windows,target_os="macos",target_os="linux")))]
+fn crypt(_bytes:&[u8],_protect:bool)->Result<Vec<u8>,String>{Err("Almacén de credenciales no compatible.".into())}
+
+// Called by an authenticated installer bridge before starting the UI. Input is
+// bounded and read exclusively from stdin; an existing vault is never replaced.
+#[cfg(any(target_os="macos",target_os="linux"))]
+pub fn import_from_stdin()->Result<(),String>{
+    use std::io::Read;
+    if crate::native_update::signing_key().is_none(){return Err("Se requiere una compilación firmada.".into());}
+    let mut raw=Vec::new();std::io::stdin().take(2*1024*1024+1).read_to_end(&mut raw).map_err(|_|"Importación incompleta.")?;
+    if raw.len()>2*1024*1024{return Err("Importación demasiado grande.".into());}
+    let v:Vault=serde_json::from_slice(&raw).map_err(|_|"Importación inválida.")?;
+    validate(&v)?;
+    if let Some(existing)=load_optional()?{
+        if existing.hwid!=v.hwid||existing.active_id!=v.active_id||existing.accounts.iter().map(|a|&a.profile.id).collect::<std::collections::HashSet<_>>()!=v.accounts.iter().map(|a|&a.profile.id).collect::<std::collections::HashSet<_>>(){return Err("La instalación nativa ya contiene otras cuentas; no se ha cambiado nada.".into());}
+        return Ok(());
+    }
+    save_inner(&v,true)?;
+    let stored=load()?;
+    if stored.hwid!=v.hwid||stored.active_id!=v.active_id||stored.accounts.len()!=v.accounts.len(){return Err("No se pudo comprobar la importación.".into());}
+    Ok(())
+}
 
 // Missing credentials are not the same as inaccessible or corrupted credentials.
 pub fn load_optional()->Result<Option<Vault>,String>{
@@ -91,14 +131,31 @@ pub fn for_login()->Result<Vault,String>{
     let v=Vault{version:1,hwid:crate::hardware::candidate()?,active_id:None,accounts:vec![]};
     validate(&v)?;Ok(v)
 }
-pub fn save(v:&Vault)->Result<(),String>{
+pub fn save(v:&Vault)->Result<(),String>{save_inner(v,false)}
+fn save_inner(v:&Vault,only_new:bool)->Result<(),String>{
     validate(v)?;
+    let path=file()?;
+    let root=root()?;
+    fs::create_dir_all(&root).map_err(|_|"No se pudo crear el directorio de cuentas.")?;
+    #[cfg(unix)]
+    let _lock={
+        use std::os::{fd::AsRawFd,unix::fs::OpenOptionsExt};
+        if !fs::symlink_metadata(&root).map_err(|_|"Directorio de cuentas no disponible.")?.file_type().is_dir(){return Err("Directorio de cuentas no seguro.".into());}
+        let f=fs::OpenOptions::new().read(true).write(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(root.join(".vault.lock")).map_err(|_|"No se pudo bloquear el almacén de cuentas.")?;
+        if unsafe{libc::flock(f.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{return Err("Otra operación de cuentas está en curso.".into());}f
+    };
+    if only_new&&!absent(&path)?{return Err("La cuenta nativa ya existe; no se ha reemplazado.".into());}
     let bytes=serde_json::to_vec(v).map_err(|_|"No se pudo guardar la sesión.")?;
     let encrypted=crypt(&bytes,true)?;
-    let path=file()?;let tmp=path.with_extension("tmp");
-    fs::create_dir_all(root()?).map_err(|_|"No se pudo crear el directorio de cuentas.")?;
-    fs::write(&tmp,encrypted).map_err(|_|"No se pudo escribir la sesión protegida.")?;
-    if fs::rename(&tmp,&path).is_err(){let _=fs::remove_file(&tmp);return Err("No se pudo reemplazar el almacén protegido.".into());}
+    let tmp=path.with_extension(format!("{:016x}.tmp",rand::random::<u64>()));
+    #[cfg(unix)] {
+        use std::{io::Write,os::unix::fs::OpenOptionsExt};
+        let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|_|"No se pudo crear el archivo temporal protegido.")?;
+        if f.write_all(&encrypted).and_then(|_|f.sync_all()).is_err(){let _=fs::remove_file(&tmp);return Err("No se pudo escribir la sesión protegida.".into());}
+    }
+    #[cfg(not(unix))] fs::write(&tmp,encrypted).map_err(|_|"No se pudo escribir la sesión protegida.")?;
+    let result=if only_new{let result=fs::hard_link(&tmp,&path);let _=fs::remove_file(&tmp);result}else{fs::rename(&tmp,&path)};
+    if result.is_err(){let _=fs::remove_file(&tmp);return Err("No se pudo reemplazar el almacén protegido.".into());}
     Ok(())
 }
 

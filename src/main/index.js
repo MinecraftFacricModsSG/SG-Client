@@ -289,7 +289,11 @@ if (!gotLock) {
       return;
     }
 
-    if(await require('./nativeBridge').runNativeBridge(app,log)){app.quit();return;}
+    const migrationSplash=require('./updateSplash').createSplashController();
+    let migrated=false;
+    try { migrated=await require('./nativeBridge').runNativeBridge(app,log,text=>migrationSplash.show(text)); }
+    finally {migrationSplash.close();}
+    if(migrated){app.quit();return;}
     createWindow();
     bootstrapping = false;
     hideElectronCacheFolders(app.getPath('userData'));

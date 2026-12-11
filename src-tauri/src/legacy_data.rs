@@ -18,6 +18,17 @@ fn copy(src:&Path,dst:&Path)->io::Result<()>{
  else{let expected=hash_file(src)?;let n=fs::copy(src,dst)?;let after=fs::symlink_metadata(src)?;if !safe(&after)||n!=m.len()||after.len()!=m.len()||after.modified()?!=m.modified()?||hash_file(dst)?!=expected{return Err(io::Error::new(io::ErrorKind::InvalidData,"source changed or copy verification failed"));}}
  Ok(())
 }
+#[cfg(unix)]
+fn lock_world_unix(path:&Path)->io::Result<fs::File>{
+ use std::os::{fd::AsRawFd,unix::fs::OpenOptionsExt};
+ let f=fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOFOLLOW).open(path)?;
+ if !f.metadata()?.is_file(){return Err(io::Error::new(io::ErrorKind::InvalidData,"unsafe session lock"));}
+ // Java FileChannel uses POSIX record locks. flock alone would not exclude it.
+ let mut lock:libc::flock=unsafe{std::mem::zeroed()};
+ lock.l_type=libc::F_WRLCK as _;lock.l_whence=libc::SEEK_SET as _;lock.l_start=0;lock.l_len=0;
+ if unsafe{libc::fcntl(f.as_raw_fd(),libc::F_SETLK,&lock)}==-1{return Err(io::Error::last_os_error());}
+ Ok(f)
+}
 fn migrate(src:&Path,dst:&Path)->io::Result<()>{
  if !exists(src)?{return Ok(());}
  if exists(dst)?{
@@ -29,12 +40,12 @@ fn migrate(src:&Path,dst:&Path)->io::Result<()>{
  let stage=parent.join(format!(".migration-{:016x}",rand::random::<u64>()));fs::create_dir(&stage)?;
  let result=(||{
   // Keep open exclusive locks while copying; if a legacy world is running, abort.
-  #[cfg(windows)]
-  let mut locks=Vec::new();
+  let mut locks:Vec<fs::File>=Vec::new();
   let saves=src.join("saves");
   if exists(&saves)?{
    for world in fs::read_dir(&saves)?{let world=world?;if !safe(&fs::symlink_metadata(world.path())?){return Err(io::Error::new(io::ErrorKind::InvalidData,"unsafe world"));}let lock=world.path().join("session.lock");
     #[cfg(windows)] if exists(&lock)?{use std::os::windows::fs::OpenOptionsExt;locks.push(fs::OpenOptions::new().read(true).share_mode(0).open(lock)?);}
+    #[cfg(unix)] if exists(&lock)?{locks.push(lock_world_unix(&lock)?);}
    }
   }
   for name in ["saves","config","screenshots","options.txt","optionsof.txt","servers.dat","servers.dat_old","journeymap","XaeroWorldMap","XaeroWaypoints","defaultconfigs","kubejs","local","patchouli_books"]{let p=src.join(name);if exists(&p)?{copy(&p,&stage.join(name))?;}}
@@ -46,11 +57,20 @@ fn migrate(src:&Path,dst:&Path)->io::Result<()>{
  if result.is_err(){let _=fs::remove_dir_all(&stage);}
  result
 }
-pub fn migrate_instance(id:&str,dst:&Path)->Result<(),String>{
- if cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-'){return Ok(());}
+pub(crate) fn legacy_data_root()->Result<PathBuf,String>{
  let old=dirs::config_dir().ok_or("No se encontró AppData.")?.join("SG-Client");
  let file=old.join("location.json");
  let data:PathBuf=match fs::read(&file){Ok(b)if b.len()<=16384=>{let l:serde_json::Value=serde_json::from_slice(&b).map_err(|_|"Ubicación anterior inválida.")?;match l["dataDir"].as_str(){Some(p)if Path::new(p).is_absolute()=>PathBuf::from(p),_=>return Err("Ubicación anterior inválida.".into())}},Err(e)if e.kind()==io::ErrorKind::NotFound=>old,_=>return Err("No se pudo leer la ubicación anterior.".into())};
+ Ok(data)
+}
+pub(crate) fn legacy_game_root()->Option<PathBuf>{
+ if cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-'){return None;}
+ let root=legacy_data_root().ok()?.join("game");
+ let m=fs::symlink_metadata(&root).ok()?;if !safe(&m)||!m.is_dir(){return None;}Some(root)
+}
+pub fn migrate_instance(id:&str,dst:&Path)->Result<(),String>{
+ if cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-'){return Ok(());}
+ let data=legacy_data_root()?;
  if !crate::instances::valid_id(id){return Err("Instancia inválida.".into());}
  migrate(&data.join("instances").join(id),dst).map_err(|_|"No se pudieron copiar los mundos y ajustes anteriores de forma segura. Cierra Minecraft y conserva la instalación antigua.".into())
 }

@@ -80,12 +80,39 @@ async fn valid_file(path:&Path,h:&str,size:Option<u64>)->bool{
  loop{match file.read(&mut b).await{Ok(0)=>break,Ok(n)=>digest.update(&b[..n]),Err(_)=>return false}}
  hex::encode(digest.finalize())==h
 }
-async fn one(c:Client,root:PathBuf,d:Download,counter:crate::transfer::Counter)->Result<bool,String>{
+// Only reuse official files whose bytes match the same size/SHA-1 required by
+// the download. No hard links: native updates must never modify the old game.
+async fn copy_legacy_file(root:&Path,relative:&Path,tmp:&Path,hash:&str,size:Option<u64>)->Result<(),String>{
+ use std::path::Component;
+ let mut source=root.to_owned();
+ let m=fs::symlink_metadata(&source).await.map_err(|_|"Legacy cache unavailable")?;
+ if !plain_dir(&m){return Err("Unsafe legacy cache".into());}
+ if !matches!(relative.components().next(),Some(Component::Normal(n)) if ["assets","libraries","versions","runtimes"].iter().any(|s|n==std::ffi::OsStr::new(*s))){return Err("Unsupported legacy file".into());}
+ for part in relative.parent().unwrap_or(Path::new("")).components(){
+  let Component::Normal(part)=part else{return Err("Unsafe legacy path".into());};source.push(part);
+  let m=fs::symlink_metadata(&source).await.map_err(|_|"Legacy cache unavailable")?;if !plain_dir(&m){return Err("Unsafe legacy path".into());}
+ }
+ source.push(relative.file_name().ok_or("Invalid legacy filename")?);
+ let m=fs::symlink_metadata(&source).await.map_err(|_|"Legacy cache unavailable")?;
+ if !m.file_type().is_file()||m.len()>MAX_FILE||size.is_some_and(|n|n!=m.len()){return Err("Legacy file does not match".into());}
+ #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err("Unsafe legacy file".into());}}
+ let mut input=fs::File::open(&source).await.map_err(|_|"Legacy cache unavailable")?;
+ let mut out=fs::OpenOptions::new().write(true).create_new(true).open(tmp).await.map_err(|_|"Cannot stage legacy file")?;
+ let mut digest=Sha1::new();let mut n=0u64;let mut b=vec![0;65536];
+ loop{let count=input.read(&mut b).await.map_err(|_|"Legacy read failed")?;if count==0{break;}n+=count as u64;if n>MAX_FILE||size.is_some_and(|s|n>s){return Err("Legacy file changed".into());}digest.update(&b[..count]);out.write_all(&b[..count]).await.map_err(|_|"Legacy copy failed")?;}
+ if n!=m.len()||size.is_some_and(|s|s!=n)||hex::encode(digest.finalize())!=hash{return Err("Legacy file hash mismatch".into());}
+ out.sync_all().await.map_err(|_|"Legacy copy failed")?;Ok(())
+}
+async fn one(c:Client,root:PathBuf,legacy:Option<PathBuf>,d:Download,counter:crate::transfer::Counter)->Result<bool,String>{
  let h=match d.sha{Some(h)=>h,None=>{let b=bytes(&c,&format!("{}.sha1",d.url),4096).await?;let s=std::str::from_utf8(&b).map_err(|_|"Checksum inválido.")?;hash(s.split_whitespace().next().unwrap_or(""))?}};
  let dest=parent(&root,&d.relative).await?;
  if valid_file(&dest,&h,d.size).await{return Ok(true);}
  if let Ok(m)=fs::symlink_metadata(&dest).await{if !m.file_type().is_file(){return Err("Destino local no seguro.".into());}}
  let tmp=dest.with_extension(format!("sg-{:016x}.part",rand::random::<u64>()));
+ if let Some(old)=legacy{
+  if copy_legacy_file(&old,&d.relative,&tmp,&h,d.size).await.is_ok()&&fs::rename(&tmp,&dest).await.is_ok(){return Ok(true);}
+  let _=fs::remove_file(&tmp).await;
+ }
  let rate=crate::download_limit::rate();
  let result=async{
   let mut r=c.get(trusted(&d.url)?).timeout(crate::download_limit::timeout(rate,240,MAX_FILE)).send().await.map_err(|_|"No se pudo descargar archivo.")?;
@@ -111,8 +138,8 @@ async fn batch(app:&AppHandle,c:&Client,root:&Path,id:&str,stage:&str,list:Vec<D
  let mut meter=crate::transfer::Meter::new();let mut reused_bytes=0u64;let mut verified_bytes=0u64;
  let mut iter=unique.into_values();let mut jobs=JoinSet::new();let mut p=Progress{id:id.into(),stage:stage.into(),done:0,total,reused:0,transfer:meter.sample(total_bytes,0,0,false)};
  let _=app.emit("native-game-progress",p.clone());
- let shared_counter=meter.counter.clone();
- let spawn=|jobs:&mut JoinSet<(Result<bool,String>,u64)>,d:Download|{let c=c.clone();let root=root.to_owned();let counter=shared_counter.clone();let size=d.size.unwrap_or(0);jobs.spawn(async move{(one(c,root,d,counter).await,size)});};
+ let shared_counter=meter.counter.clone();let legacy=crate::legacy_data::legacy_game_root();
+ let spawn=|jobs:&mut JoinSet<(Result<bool,String>,u64)>,d:Download|{let c=c.clone();let root=root.to_owned();let legacy=legacy.clone();let counter=shared_counter.clone();let size=d.size.unwrap_or(0);jobs.spawn(async move{(one(c,root,legacy,d,counter).await,size)});};
  // Clone the counter outside the closure so the meter can be sampled independently.
  let mut tick=tokio::time::interval(Duration::from_millis(500));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
  for _ in 0..WORKERS{if let Some(d)=iter.next(){spawn(&mut jobs,d);}}
@@ -133,8 +160,8 @@ fn allowed(v:&Value)->bool{
  let Some(rules)=v.as_array() else{return true};if rules.is_empty(){return true;}
  let mut yes=false;
  for r in rules{
-  let os=&r["os"];let name=os["name"].as_str().unwrap_or("windows");let arch=os["arch"].as_str().unwrap_or("x64");
-  if name!="windows"||!["x64","x86_64","amd64"].contains(&arch)||os.get("version").is_some(){continue;}
+  let os=&r["os"];
+  if !crate::platform::Platform::current().is_some_and(|p|p.matches_rule(os["name"].as_str(),os["arch"].as_str(),os.get("version").is_some())){continue;}
   if r["features"].as_object().is_some_and(|m|m.values().any(|x|x.as_bool()!=Some(false))){continue;}
   yes=r["action"]=="allow";
  }
@@ -154,7 +181,7 @@ fn libraries(profile:&Value)->Result<Vec<Download>,String>{
    let sha=lib["sha1"].as_str().map(hash).transpose()?;
    list.push(Download{url,relative:PathBuf::from("libraries").join(safe_relative(&relative)?),sha,size:lib["size"].as_u64()});
   }
-  if let Some(classifier)=lib.pointer("/natives/windows").and_then(Value::as_str){
+  if let Some(classifier)=crate::platform::Platform::current().and_then(|p|lib["natives"][p.minecraft_os()].as_str()){
    let key=classifier.replace("${arch}","64");let a=lib["downloads"]["classifiers"].get(&key).ok_or("Librería nativa no encontrada.")?;
    list.push(download(a,PathBuf::from("libraries").join(safe_relative(field(a,"path")?)?))?);
   }
@@ -208,7 +235,8 @@ async fn install_loader(app:&AppHandle,c:&Client,root:&Path,id:&str,loader:&str,
  let _=app.emit("native-game-progress",Progress{id:id.into(),stage:format!("Instalando {loader}"),done:0,total:1,reused:0,transfer:Default::default()});
  // Run only the hash-verified official installer, not a renderer-supplied command.
  let run=|flag:&str|{
-  let mut command=tokio::process::Command::new(java.with_file_name("java.exe"));
+  let executable=crate::platform::Platform::current().map(|p|p.console_java(java)).unwrap_or_else(||java.to_owned());
+  let mut command=tokio::process::Command::new(executable);
   command.arg("-Djava.awt.headless=true").arg("-jar").arg(&jar).arg(flag).arg(root).current_dir(jar.parent().unwrap_or(root))
    .env_remove("JAVA_TOOL_OPTIONS").env_remove("JDK_JAVA_OPTIONS").env_remove("_JAVA_OPTIONS")
    .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
@@ -237,14 +265,45 @@ async fn vanilla(c:&Client,mc:&str)->Result<Value,String>{
 async fn runtime(app:&AppHandle,c:&Client,root:&Path,id:&str,v:&Value)->Result<(usize,usize),String>{
  let component=version(v.pointer("/javaVersion/component").and_then(Value::as_str).unwrap_or("jre-legacy"))?;
  let index=metadata(c,RUNTIMES,None).await?;
- let m=index["windows-x64"][component].get(0).and_then(|x|x.get("manifest")).ok_or("Java oficial no disponible.")?;
+ let platform=crate::platform::Platform::current().ok_or("Plataforma no admitida.")?;
+ let m=index[platform.runtime_key()][component].get(0).and_then(|x|x.get("manifest")).ok_or("Java oficial no disponible.")?;
  let manifest=metadata(c,field(m,"url")?,Some(field(m,"sha1")?)).await?;
  let entries=manifest["files"].as_object().ok_or("Manifiesto Java inválido.")?;
- let mut list=Vec::new();for (rel,entry) in entries{
-  match entry["type"].as_str(){Some("directory")=>{},Some("file")=>{let a=entry.pointer("/downloads/raw").ok_or("Archivo Java sin descarga.")?;list.push(download(a,PathBuf::from("runtimes").join(component).join(safe_relative(rel)?))?);},_=>return Err("Tipo de archivo Java no admitido en Windows.".into())}
+ let prefix=PathBuf::from("runtimes").join(component);
+ let mut list=Vec::new();let mut directories=Vec::new();let mut executables=Vec::new();let mut links=Vec::new();
+ for (rel,entry) in entries{
+  let relative=prefix.join(safe_relative(rel)?);
+  match entry["type"].as_str(){
+   Some("directory")=>directories.push(relative),
+   Some("file")=>{let a=entry.pointer("/downloads/raw").ok_or("Archivo Java sin descarga.")?;if entry["executable"].as_bool()==Some(true){executables.push(relative.clone());}list.push(download(a,relative)?);},
+   Some("link") if cfg!(unix)=>links.push((relative,field(entry,"target")?.to_owned())),
+   _=>return Err("Tipo de archivo Java no admitido.".into())
+  }
  }
+ for dir in directories{let dest=parent(root,&dir.join(".sg-directory" )).await?;let _=dest;}
  let n=batch(app,c,root,id,"Java",list).await?;
- if !root.join("runtimes").join(component).join("bin/javaw.exe").is_file(){return Err("Java incompleto.".into());}Ok(n)
+ #[cfg(unix)]{
+  use std::os::unix::fs::PermissionsExt;
+  for rel in executables{let dest=parent(root,&rel).await?;let m=fs::symlink_metadata(&dest).await.map_err(|_|"Archivo Java no disponible.")?;if !m.is_file()||m.file_type().is_symlink(){return Err("Archivo Java no seguro.".into());}fs::set_permissions(&dest,std::fs::Permissions::from_mode(0o755)).await.map_err(|_|"No se pudo hacer ejecutable Java.")?;}
+  // Runtime links must remain inside this component. Resolve existing targets
+  // first; reject dangling, absolute or external paths rather than
+  // installing an unverified link.
+  let base=fs::canonicalize(root.join(&prefix)).await.map_err(|_|"Runtime no disponible.")?;
+  for (rel,target) in links{
+   let target_path=Path::new(&target);
+   if target_path.is_absolute()||target.contains('\\')||target.contains(':'){return Err("Enlace Java no seguro.".into());}
+   let dest=parent(root,&rel).await?;let target_full=dest.parent().ok_or("Ruta Java no válida.")?.join(target_path);
+   let resolved=fs::canonicalize(&target_full).await.map_err(|_|"Destino de enlace Java no disponible.")?;
+   if !resolved.starts_with(&base){return Err("Enlace Java fuera del runtime.".into());}
+   match fs::symlink_metadata(&dest).await{
+    Ok(m) if m.file_type().is_symlink()&&fs::read_link(&dest).await.map_err(|_|"Enlace Java inválido.")?==target_path=>{},
+    Ok(_)=>return Err("Enlace Java existente no seguro.".into()),
+    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>std::os::unix::fs::symlink(target_path,&dest).map_err(|_|"No se pudo instalar enlace Java.")?,
+    Err(_)=>return Err("No se pudo comprobar enlace Java.".into()),
+   }
+  }
+ }
+ if !platform.runtime_java(&root.join("runtimes").join(component)).is_file(){return Err("Java incompleto.".into());}Ok(n)
 }
 fn forge_url(loader:&str,mc:&str,lv:&str)->Result<String,String>{
  version(mc)?;version(lv)?;
@@ -256,7 +315,7 @@ fn forge_url(loader:&str,mc:&str,lv:&str)->Result<String,String>{
 }
 #[tauri::command]
 pub async fn game_prepare(app:AppHandle,state:tauri::State<'_,AuthState>,id:String)->Result<Value,String>{
- if !cfg!(all(target_os="windows",target_arch="x86_64")){return Err("Esta preparación está limitada a Windows x64.".into());}
+ if crate::platform::Platform::current().is_none(){return Err("Plataforma no admitida.".into());}
  if !instances::valid_id(&id){return Err("Instancia inválida.".into());}
  let _guard=state.operation.try_lock().map_err(|_|"Otra operación está en curso.")?;
  let token=auth::token(&state).await?;let c=auth::http()?;
@@ -280,12 +339,12 @@ fn merge(v:&Value,child:&Value)->Result<Value,String>{
 fn native_archives(profile:&Value)->Result<Vec<PathBuf>,String>{
  let mut out=Vec::new();for lib in profile["libraries"].as_array().ok_or("Librerías inválidas.")?{
   if !allowed(&lib["rules"]){continue;}
-  if let Some(classifier)=lib.pointer("/natives/windows").and_then(Value::as_str){let k=classifier.replace("${arch}","64");let a=lib["downloads"]["classifiers"].get(&k).ok_or("Librería nativa no encontrada.")?;out.push(PathBuf::from("libraries").join(safe_relative(field(a,"path")?)?));}
+  if let Some(classifier)=crate::platform::Platform::current().and_then(|p|lib["natives"][p.minecraft_os()].as_str()){let k=classifier.replace("${arch}","64");let a=lib["downloads"]["classifiers"].get(&k).ok_or("Librería nativa no encontrada.")?;out.push(PathBuf::from("libraries").join(safe_relative(field(a,"path")?)?));}
  }Ok(out)
 }
 fn vanilla_on_classpath(loader:&str)->bool{loader!="neoforge"}
 pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prepared,String>{
- if !cfg!(all(target_os="windows",target_arch="x86_64")){return Err("Windows x64 requerido.".into());}
+ if crate::platform::Platform::current().is_none(){return Err("Plataforma no admitida.".into());}
  let mc=version(field(i,"mcVersion")?)?;
  let loader=i["loader"].as_str().unwrap_or(if i["fabricVersion"].as_str().is_some_and(|s|!s.is_empty()){"fabric"}else{"vanilla"});
  let lv=i["loaderVersion"].as_str().or_else(||i["fabricVersion"].as_str()).unwrap_or("");
@@ -304,7 +363,8 @@ pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prep
   profile=merge(&v,&child)?;
  }
  let component=version(v.pointer("/javaVersion/component").and_then(Value::as_str).unwrap_or("jre-legacy"))?;
- let java=custom.unwrap_or_else(||root.join("runtimes").join(component).join("bin/javaw.exe"));
+ let platform=crate::platform::Platform::current().ok_or("Plataforma no admitida.")?;
+ let java=custom.unwrap_or_else(||platform.runtime_java(&root.join("runtimes").join(component)));
  let client_path=PathBuf::from("versions").join(mc).join(format!("{mc}.jar"));
  let client_download=download(v.pointer("/downloads/client").ok_or("Cliente de Minecraft no disponible.")?,client_path.clone())?;
  if loader=="forge"||loader=="neoforge"{
@@ -345,6 +405,17 @@ pub async fn game_versions(loader:Option<String>,mc:Option<String>)->Result<Vec<
 }
 #[cfg(test)]
 mod tests{
+ #[tokio::test]async fn legacy_copy_reuses_verified_bytes_and_refuses_corruption(){
+  use super::*;
+  let root=std::env::temp_dir().join(format!("sg-legacy-assets-{:016x}",rand::random::<u64>()));
+  let old=root.join("old");let rel=Path::new("assets/objects/a/file");let source=old.join(rel);std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+  std::fs::write(&source,b"verified").unwrap();let expected=hex::encode(Sha1::digest(b"verified"));let tmp=root.join("candidate.part");
+  copy_legacy_file(&old,rel,&tmp,&expected,Some(8)).await.unwrap();assert_eq!(std::fs::read(&tmp).unwrap(),b"verified");
+  std::fs::write(&tmp,b"changed").unwrap();assert_eq!(std::fs::read(&source).unwrap(),b"verified");std::fs::remove_file(&tmp).unwrap();
+  std::fs::write(&source,b"modified").unwrap();assert!(copy_legacy_file(&old,rel,&tmp,&expected,Some(8)).await.is_err());
+  std::fs::remove_dir_all(root).unwrap();
+ }
+
  use super::*;
  #[test]fn rejects_unsafe_paths(){for p in ["../x","C:/x","a\\b","a/CON.txt","a/../b","a//b","a/x."]{assert!(safe_relative(p).is_err(),"{p}");}assert!(safe_relative("a/b.jar").is_ok());}
  #[test]fn trusted_origins(){assert!(trusted(MANIFEST).is_ok());assert!(trusted("https://piston-meta.mojang.com.evil.example/a").is_err());assert!(trusted("http://piston-meta.mojang.com/a").is_err());}

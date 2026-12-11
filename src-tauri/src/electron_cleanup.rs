@@ -15,7 +15,20 @@ fn note(root:&std::path::Path, message:&str){
 
 #[tauri::command]
 pub async fn cleanup_electron(app:AppHandle)->Result<bool,String>{
-    #[cfg(not(windows))]
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    {
+        use crate::{auth::AuthState,game_launch::GameState,vault};
+        use tauri::Manager;
+        if crate::native_update::signing_key().is_none() || std::env::args().any(|s|s.starts_with("--bridge-ready=")){return Ok(false);}
+        let auth=app.state::<AuthState>();
+        let Ok(_guard)=tokio::time::timeout(std::time::Duration::from_secs(60),auth.operation.lock()).await else{return Ok(false);};
+        if app.state::<GameState>().has_jobs(){return Ok(false);}
+        let v=vault::load()?;let Some(id)=v.active_id.as_ref() else{return Ok(false);};
+        if !auth.session.lock().await.as_ref().is_some_and(|s|&s.profile.id==id){return Ok(false);}
+        let root=vault::root()?;
+        tauri::async_runtime::spawn_blocking(move || crate::unix_cleanup::cleanup(&root)).await.map_err(|_|"Unix cleanup worker failed".to_string())?
+    }
+    #[cfg(not(any(windows,target_os="macos",target_os="linux")))]
     { let _=app; Ok(false) }
     #[cfg(windows)]
     {

@@ -1,0 +1,168 @@
+# Compila y publica SG-Client en el repo público SG-Client-Releases al pushear un
+# tag "vX.Y.Z" (el mismo número que "version" en package.json).
+#
+# Windows primero, luego macOS y luego Linux (needs) para que no se pisen
+# creando el mismo release de GitHub a la vez. Cada uno sube su latest*.yml,
+# que es lo que lee el auto-updater.
+#
+# Secrets obligatorios (repo SG-Client -> Settings -> Secrets and variables -> Actions):
+#   RELEASES_REPO_TOKEN   token con permiso para publicar releases en SG-Client-Releases
+# Secrets OPCIONALES para firmar + notarizar en Mac (ver README, "macOS"):
+#   CSC_LINK, CSC_KEY_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID
+# Si no existen, la app Mac se firma "ad-hoc" y todo sigue funcionando.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+# El token del propio workflow solo necesita leer el código; para publicar se
+# usa RELEASES_REPO_TOKEN (otro repo).
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: El tag tiene que coincidir con package.json
+        run: |
+          PKG="v$(node -p "require('./package.json').version")"
+          if [ "$PKG" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::El tag ${GITHUB_REF_NAME} no coincide con package.json ($PKG). Subí la versión en package.json."
+            exit 1
+          fi
+      - name: Block unvalidated migration bridge releases
+        run: |
+          echo 'Public Electron bridge publication is blocked until the end-to-end Windows, macOS and Linux migration tests are approved.' >&2
+          exit 1
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
+  # Crea el release como BORRADOR antes de compilar. Así los tres builds suben
+  # sus archivos al mismo release (antes Windows creaba el release dos veces a
+  # la vez y GitHub respondía 422 "Published releases must have a valid tag"),
+  # y los jugadores no reciben un update a medias mientras compila Mac/Linux.
+  prepare:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Crear release borrador en SG-Client-Releases
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          REPO: MinecraftFacricModsSG/SG-Client-Releases
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$REPO" >/dev/null 2>&1; then
+            echo "El release $GITHUB_REF_NAME ya existe, se reutiliza."
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$REPO" --draft \
+              --title "SG-Client $GITHUB_REF_NAME" --notes "SG-Client $GITHUB_REF_NAME"
+          fi
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Se llama al CLI directo (sin npx) y con bash en todas las plataformas,
+      # y después se verifica que existan los archivos: si electron-builder no
+      # genera nada, el job falla en vez de quedar "verde" sin publicar.
+      - name: Build y publicar
+        shell: bash
+        run: node node_modules/electron-builder/cli.js --win --publish always
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+      - name: Verificar que se generaron los instaladores
+        shell: bash
+        run: |
+          ls -la release
+          for f in release/SG-Client-Setup.exe release/latest.yml; do
+            test -f "$f" || { echo "::error::No se generó $f"; exit 1; }
+          done
+
+  macos:
+    needs: windows
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Se llama al CLI directo (sin npx) y con bash en todas las plataformas,
+      # y después se verifica que existan los archivos: si electron-builder no
+      # genera nada, el job falla en vez de quedar "verde" sin publicar.
+      - name: Build y publicar
+        shell: bash
+        run: node node_modules/electron-builder/cli.js --mac --publish always
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          # Opcionales (vacíos = sin certificado -> firma ad-hoc):
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Verificar que se generaron los instaladores
+        shell: bash
+        run: |
+          ls -la release
+          for f in release/latest-mac.yml; do
+            test -f "$f" || { echo "::error::No se generó $f"; exit 1; }
+          done
+
+  linux:
+    needs: macos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Se llama al CLI directo (sin npx) y con bash en todas las plataformas,
+      # y después se verifica que existan los archivos: si electron-builder no
+      # genera nada, el job falla en vez de quedar "verde" sin publicar.
+      - name: Build y publicar
+        shell: bash
+        run: node node_modules/electron-builder/cli.js --linux --publish always
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+      - name: Verificar que se generaron los instaladores
+        shell: bash
+        run: |
+          ls -la release
+          for f in release/SG-Client.AppImage release/latest-linux.yml; do
+            test -f "$f" || { echo "::error::No se generó $f"; exit 1; }
+          done
+
+  # Cuando los tres builds subieron todo, se publica el release (recién ahí
+  # el auto-updater de los jugadores lo ve).
+  publish:
+    needs: linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publicar release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          REPO: MinecraftFacricModsSG/SG-Client-Releases
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$REPO" --draft=false --latest

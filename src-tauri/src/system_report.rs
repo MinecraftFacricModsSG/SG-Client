@@ -52,7 +52,7 @@ async fn hardware()->Value{
 async fn hardware()->Value{Value::Null}
 fn format_report(hw:&Value,sys:&Value,prefs:&Value,window:Option<(u32,u32,f64)>,last:&Value)->String{
  let mut lines=vec![format!("### SG-Client {}",env!("CARGO_PKG_VERSION"))];
- let os=hw["os"]["Caption"].as_str().map(clean).filter(|s|!s.is_empty()).unwrap_or_else(||"Windows".into());
+ let os=hw["os"]["Caption"].as_str().map(clean).filter(|s|!s.is_empty()).unwrap_or_else(||match std::env::consts::OS{"windows"=>"Windows","macos"=>"macOS","linux"=>"Linux",other=>other}.into());
  let build=hw["os"]["BuildNumber"].as_str().map(clean).unwrap_or_else(||"unknown".into());
  lines.push(format!("**OS:** {os}, build {build} · {}",std::env::consts::ARCH));
  if let Some(cpus)=hw["cpu"].as_array().filter(|a|!a.is_empty()){

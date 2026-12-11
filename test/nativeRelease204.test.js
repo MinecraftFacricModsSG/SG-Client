@@ -1,0 +1,35 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
+const {manifestFor}=require('../scripts/native-release-manifests');
+const {verify}=require('../scripts/verify-native-candidate');
+const read=f=>fs.readFileSync(path.join(__dirname,'..',f),'utf8');
+test('native version comes from Rust, not a renderer literal',()=>{
+ assert.match(read('src-tauri/src/native_update.rs'),/fn native_version\(\).*env!\("CARGO_PKG_VERSION"\)/);
+ assert.match(read('src/renderer/js/app.js'),/await window.sg.nativeVersion\(\)/);
+ assert.match(read('src-tauri/src/main.rs'),/native_update::native_version/);
+ assert.doesNotMatch(read('src/renderer/js/tauriBridge.js'),/appVersion:'2\./);
+});
+test('updater waits for authentication and does not explicitly relaunch on Windows',()=>{
+ const s=read('src-tauri/src/native_update.rs');
+ assert.match(s,/timeout\(std::time::Duration::from_secs\(60\),auth.operation.lock\(\)\)/);
+ assert.match(s,/#\[cfg\(not\(windows\)\)\]\s*\{app.restart\(\);\}/);
+ assert.match(s,/update.install\(bytes\)/);
+});
+test('candidate gate refuses altered installer or metadata',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'sg-stage-'));
+ try{
+  const {privateKey,publicKey}=crypto.generateKeyPairSync('ed25519');
+  const installer=Buffer.from('installer'),exe=Buffer.from('exe'),signature='example signature',version='2.0.4';
+  const {bridge,latest}=manifestFor({version,installer,exe,signature,privateKey:privateKey.export({format:'pem',type:'pkcs8'}),publicKey:publicKey.export({format:'pem',type:'spki'})});
+  const key=publicKey.export({format:'pem',type:'spki'});
+  for(const [name,data] of Object.entries({'SG-Client-Native-Setup.exe':installer,'SG-Client-Native-Setup.exe.sig':signature,'native-bridge.json':JSON.stringify(bridge),'native-latest.json':JSON.stringify(latest)}))fs.writeFileSync(path.join(dir,name),data);
+  verify(dir,key,version);
+  fs.writeFileSync(path.join(dir,'SG-Client-Native-Setup.exe'),Buffer.from('altered!'));
+  assert.throws(()=>verify(dir,key,version));
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('bridge repairs known shortcuts without forwarding the handoff nonce',()=>{
+ const s=read('src/main/nativeBridge.js');
+ assert.match(s,/shell\.writeShortcutLink\(link,'create',\{target:exe,cwd:path\.dirname\(exe\),args:''/);
+ assert.match(s,/Unexpected shortcut target/);
+ assert.ok(s.indexOf('repairNativeShortcuts(app,exe);')<s.indexOf("await fsp.writeFile(path.join(data,'bridge-complete.json')"));
+});
