@@ -14,6 +14,7 @@ async function account(command,args){try{const s=await invoke(command,args);cons
 function subscribe(channel,cb){return()=>{};}
 
 const reads={'permissions:list':['permissions','permissions'],'bans:list':['bans','bans'],'audit:list':['audit','entries'],'launcher:stats':['stats','stats'],'instance-permissions:list':['instance-permissions','permissions'],'whitelist:list':['whitelist','entries'],'libraries:list':['libraries','libraries'],'config-files:list':['config-files','files'],'instances:stats':['instance-stats','stats'],'live:status':['live','live']};
+async function mutate(op,first,second,body,key){const v=await invoke('renderer_mutate',{op,first:first??null,second:second??null,body:body??null});return key?{ok:true,[key]:v}:{ok:true,...v};}
 async function dispatch(channel,...args){
  if(reads[channel]){const [op,key]=reads[channel];return wrap(()=>read(op,args[0]),key);}
  switch(channel){
@@ -32,7 +33,29 @@ async function dispatch(channel,...args){
  case 'meta:mc-versions':return wrap(()=>invoke('game_versions',{loader:null,mc:null}),'versions');
  case 'meta:fabric-versions':return wrap(()=>invoke('game_versions',{loader:'fabric',mc:null}),'versions');
  case 'meta:loader-versions':return wrap(()=>invoke('game_versions',{loader:args[0],mc:args[1]||null}),'versions');
- case 'settings:get':return wrap(()=>invoke('renderer_settings'),'settings');
+ case 'settings:get':return wrap(()=>invoke('native_settings_get'),'settings');
+ case 'settings:save':return wrap(()=>invoke('native_settings_save',{partial:args[0]}));
+ case 'system:info':return wrap(()=>invoke('native_system_info'));
+ case 'instances:create':return wrap(()=>mutate('instance-create',null,null,args[0],'instance'));
+ case 'instances:update':return wrap(()=>mutate('instance-update',args[0],null,args[1],'instance'));
+ case 'instances:delete':return mutate('instance-delete',args[0]);
+ case 'instances:clone':return wrap(()=>mutate('instance-clone',args[0],null,null,'instance'));
+ case 'instances:copy-libraries-from':return wrap(()=>mutate('copy-libraries',args[0],args[1]));
+ case 'permissions:create':return wrap(()=>mutate('permission-create',null,null,args[0],'permission'));
+ case 'permissions:delete':return mutate('permission-delete',args[0]);
+ case 'bans:create':return wrap(()=>mutate('ban-create',null,null,args[0],'ban'));
+ case 'bans:delete':return mutate('ban-delete',args[0]);
+ case 'instance-permissions:create':return wrap(()=>mutate('instance-permission-create',args[0],null,args[1],'permission'));
+ case 'instance-permissions:delete':return mutate('instance-permission-delete',args[0],args[1]);
+ case 'whitelist:add':return wrap(()=>mutate('whitelist-add',args[0],null,{username:args[1]},'entry'));
+ case 'whitelist:bulk-add':return wrap(()=>mutate('whitelist-bulk',args[0],null,{usernames:args[1]}));
+ case 'whitelist:remove':return mutate('whitelist-delete',args[0],args[1]);
+ case 'libraries:delete':return wrap(()=>mutate('library-delete',args[0],args[1]));
+ case 'libraries:bulk-delete':return wrap(()=>mutate('library-bulk',args[0],null,{ids:args[1]}));
+ case 'config-files:update-content':return wrap(()=>mutate('config-update',args[0],args[1],{content:args[2]}));
+ case 'config-files:delete':return wrap(()=>mutate('config-delete',args[0],args[1]));
+ case 'config-files:delete-folder':return wrap(()=>mutate('config-folder-delete',args[0],null,{folderPath:args[1],category:args[2]}));
+ case 'gallery:delete':return wrap(()=>mutate('gallery-delete',args[0]));
  case 'support:test':return wrap(()=>invoke('renderer_diagnostics'),'results');
  case 'shell:open-external':try{await invoke('renderer_external',{url:args[0]});return {ok:true};}catch(e){if(typeof showToast==='function')showToast(String(e),'error');return fail(e);}
  case 'window:minimize':case 'window:maximize':case 'window:close':return wrap(()=>invoke('renderer_window',{action:channel.split(':')[1]}));
@@ -248,7 +271,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  if(play){const b=document.createElement('button');b.type='button';b.className='btn btn-ghost btn-small';b.textContent='Preparar archivos (prueba)';play.after(b);const hint=document.createElement('p');hint.className='native-cache-hint';hint.textContent='Alpha: para jugar, utiliza el launcher actual con Electron.';b.after(hint);b.addEventListener('click',async()=>{if(b.disabled||!state.playingInstance)return;b.disabled=true;let off;const id=state.playingInstance.id;try{off=await window.__TAURI__.event.listen('native-cache-progress',event=>{const p=event.payload;if(p.id===id)b.textContent='Preparando '+p.done+'/'+p.total;});const r=await invoke('prepare_cache',{id});showToast(r.files+' archivos preparados · '+r.reused+' reutilizados','success');}catch(e){showToast(String(e),'error');}finally{off?.();b.textContent='Preparar archivos (prueba)';b.disabled=false;}});}
  const prepare=document.createElement('button');prepare.type='button';prepare.className='btn btn-ghost btn-small';prepare.textContent='Preparar Java y Minecraft (prueba)';if(play){play.after(prepare);prepare.addEventListener('click',async()=>{if(prepare.disabled||!state.playingInstance)return;const id=state.playingInstance.id;prepare.disabled=true;let off;try{off=await window.__TAURI__.event.listen('native-game-progress',e=>{const p=e.payload;if(p.id===id)prepare.textContent=p.stage+' · '+p.done+'/'+p.total;});const r=await invoke('game_prepare',{id});showToast(r.files+' archivos verificados · '+r.reused+' reutilizados'+(r.installerDownloaded?' · Instalador descargado (sin ejecutar)':''),'success');}catch(e){showToast(String(e),'error');}finally{off?.();prepare.textContent='Preparar Java y Minecraft (prueba)';prepare.disabled=false;}});}
  // Keep familiar controls, explicitly prevent actions that are not native yet.
- const disabled=['btn-play','btn-settings-save','btn-form-submit','btn-form-delete','btn-config-file-upload','btn-config-file-save','btn-config-file-delete','btn-lib-delete-selected','btn-perm-submit','btn-ban-submit','btn-lib-edit-submit','btn-lib-submit','btn-config-upload-confirm','btn-home-import'];
- document.addEventListener('click',e=>{const target=e.target.closest('button,[data-action]');if(!target)return;if(disabled.includes(target.id)||['repair','clone'].includes(target.dataset.action)){e.preventDefault();e.stopImmediatePropagation();if(typeof showToast==='function')showToast(pending,'error');}},true);
+ const disabled=['btn-play','btn-config-file-upload','btn-lib-edit-submit','btn-lib-submit','btn-config-upload-confirm','btn-home-import'];
+ document.addEventListener('click',e=>{const target=e.target.closest('button,[data-action]');if(!target)return;if(disabled.includes(target.id)||['repair'].includes(target.dataset.action)){e.preventDefault();e.stopImmediatePropagation();if(typeof showToast==='function')showToast(pending,'error');}},true);
 });
 })();
