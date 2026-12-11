@@ -27,7 +27,7 @@ async function localTestArtifact(url,limit,root){
  if(!stat.isFile()||stat.isSymbolicLink()||stat.size>limit)throw Error('Invalid test artifact');
  const bytes=await fsp.readFile(file);if(bytes.length>limit)throw Error('Invalid test artifact size');return bytes;
 }
-async function download(url,limit){
+async function downloadOnce(url,limit,onProgress=()=>{}){
  const testFeed=process.env.SG_NATIVE_TEST_FEED;
  if(testFeed)return localTestArtifact(url,limit,testFeed);
  const signal=AbortSignal.timeout(180000);
@@ -38,10 +38,13 @@ async function download(url,limit){
   if([301,302,303,307,308].includes(response.status)){const next=response.headers.get('location');await response.body?.cancel();if(!next)throw Error('Invalid bridge redirect');url=new URL(next,u).href;continue;}
   if(!response.ok||!response.body)throw Error('Bridge unavailable');
   const parts=[];let size=0;
-  for await(const chunk of response.body){size+=chunk.length;if(size>limit)throw Error('Bridge download too large');parts.push(Buffer.from(chunk));}
+  for await(const chunk of response.body){size+=chunk.length;if(size>limit)throw Error('Bridge download too large');parts.push(Buffer.from(chunk));onProgress(size,limit);}
   return Buffer.concat(parts,size);
  }
  throw Error('Too many redirects');
+}
+async function download(url,limit,onProgress=()=>{},attempts=1){
+ for(let attempt=1;;attempt++){try{return await downloadOnce(url,limit,onProgress);}catch(e){if(attempt>=attempts||process.env.SG_NATIVE_TEST_FEED)throw e;onProgress(0,limit);await new Promise(r=>setTimeout(r,500*attempt));}}
 }
 function digest(data){return crypto.createHash('sha256').update(data).digest('hex');}
 async function matches(file,sha){try{const stat=await fsp.lstat(file);if(!stat.isFile()||stat.size>MAX)return false;const h=crypto.createHash('sha256');for await(const chunk of fs.createReadStream(file))h.update(chunk);return h.digest('hex')===sha.toLowerCase();}catch{return false;}}
@@ -57,12 +60,12 @@ function runInstaller(exe,dir){
 }
 async function handoff(exe,m,dir){
  const nonce=crypto.randomBytes(16).toString('hex'),ack=path.join(dir,'handoff-'+nonce+'.json');
- const child=spawn(exe,['--bridge-ready='+nonce],{cwd:path.dirname(exe),stdio:'ignore',windowsHide:false});
+ const child=spawn(exe,['--bridge-ready='+nonce],{cwd:path.dirname(exe),stdio:'ignore',windowsHide:false,detached:true});
  let exited=false;child.once('error',()=>{exited=true;});child.once('exit',()=>{exited=true;});
  try{
   for(let i=0;i<480&&!exited;i++){
    await new Promise(r=>setTimeout(r,250));
-   try{const v=JSON.parse(await fsp.readFile(ack,'utf8'));if(v.nonce===nonce&&v.version===m.version){child.unref();return true;}}catch{}
+   try{const v=JSON.parse(await fsp.readFile(ack,'utf8'));if(v.nonce===nonce&&v.version===m.version){await new Promise(r=>setTimeout(r,1000));if(exited)return false;child.unref();return true;}}catch{}
   }
   // If it did not confirm startup, keep the old launcher available.
   if(!exited)child.kill();return false;
@@ -101,7 +104,7 @@ async function runNativeBridge(app,log=()=>{},progress=()=>{}){
    // Never reinstall an older bridge over a newer recorded native installation.
    try{const prev=JSON.parse(await fsp.readFile(path.join(data,'bridge-complete.json'),'utf8'));const cmp=(a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++)if(x[i]!==y[i])return x[i]-y[i];return 0;};if(cmp(prev.version,m.version)>0)throw Error('Native manifest is older than installed version');}catch(e){if(e.code!=='ENOENT')throw e;}
    progress('Downloading new launcher…');
-   const bytes=await download(m.url,m.size);if(bytes.length!==m.size||digest(bytes)!==m.sha256.toLowerCase())throw Error('Native installer checksum mismatch');
+   const bytes=await download(m.url,m.size,(n,total)=>progress('Downloading new launcher…',Math.floor(n/total*100)),3);if(bytes.length!==m.size||digest(bytes)!==m.sha256.toLowerCase())throw Error('Native installer checksum mismatch');
    tmp=await fsp.mkdtemp(path.join(os.tmpdir(),'sg-native-bridge-'));
    const installer=path.join(tmp,'SG-Client-Native-Setup.exe');await fsp.writeFile(installer,bytes,{flag:'wx'});
    progress('Installing new launcher…');

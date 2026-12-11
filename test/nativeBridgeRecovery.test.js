@@ -27,13 +27,13 @@ async function scenario(mode){
     installs++;setImmediate(async()=>{if(mode==='installer-failure'){child.emit('exit',1);return;}
      await fsp.mkdir(path.dirname(bin),{recursive:true});await fsp.writeFile(bin,mode==='wrong-executable'?'wrong bytes':exe);child.emit('exit',0);});
    }else{
-    launches++;if(mode==='handoff-failure'){setImmediate(()=>child.emit('exit',1));}else{const nonce=args[0].split('=')[1];fs.writeFileSync(path.join(data,'handoff-'+nonce+'.json'),JSON.stringify({nonce,version:manifest.version}));}
+    launches++;if(mode==='handoff-failure'){setImmediate(()=>child.emit('exit',1));}else{const nonce=args[0].split('=')[1];fs.writeFileSync(path.join(data,'handoff-'+nonce+'.json'),JSON.stringify({nonce,version:manifest.version}));if(mode==='exit-after-ack')setTimeout(()=>child.emit('exit',1),1);}
    }return child;
   }
   const module={exports:{}};
   const customRequire=n=>n==='node:fs'?fakeFs:n==='node:os'?{...os,tmpdir:()=>temp}:n==='node:child_process'?{spawn}:n==='./nativeMigration'?{exportVault:async()=>{exported++;if(mode==='vault-failure')throw Error('Synthetic unavailable vault');}}:n==='electron'?{shell:{}}:require(n);
   const fakeFetch=async url=>{if(mode==='offline')throw Error('Synthetic network unavailable');if(String(url).endsWith('native-bridge.json'))return new Response(JSON.stringify(envelope));if(mode==='interrupted-download')return new Response(new ReadableStream({start(c){c.enqueue(installer.subarray(0,2));c.error(Error('Synthetic interruption'));}}));return new Response(mode==='bad-package'?Buffer.alloc(installer.length):installer);};
-  vm.runInNewContext(source,{require:customRequire,module,exports:module.exports,__dirname:temp,process:{platform:'win32',arch:'x64',argv:[],env:{LOCALAPPDATA:local}},Buffer,URL,AbortSignal,fetch:fakeFetch,setTimeout:(fn,ms)=>setTimeout(fn,ms===250?1:ms),clearTimeout});
+  vm.runInNewContext(source,{require:customRequire,module,exports:module.exports,__dirname:temp,process:{platform:'win32',arch:'x64',argv:[],env:{LOCALAPPDATA:local}},Buffer,URL,AbortSignal,fetch:fakeFetch,setTimeout:(fn,ms)=>setTimeout(fn,ms===250||ms===1000?1:ms),clearTimeout});
   const result=await module.exports.runNativeBridge(fakeApp,x=>logs.push(x));
   assert.equal(await fsp.readFile(old,'utf8'),'synthetic legacy data');
   assert.equal(fs.existsSync(path.join(data,'bridge-complete.json')),result);
@@ -41,7 +41,7 @@ async function scenario(mode){
   return {result,installs,launches,exported,logs};
  }finally{await fsp.rm(temp,{recursive:true,force:true});}
 }
-for(const [mode,installs,launches,exported] of [['offline',0,0,0],['bad-signature',0,0,0],['vault-failure',0,0,1],['interrupted-download',0,0,1],['bad-package',0,0,1],['installer-failure',1,0,1],['wrong-executable',1,0,1],['handoff-failure',1,1,1]]){
+for(const [mode,installs,launches,exported] of [['offline',0,0,0],['bad-signature',0,0,0],['vault-failure',0,0,1],['interrupted-download',0,0,1],['bad-package',0,0,1],['installer-failure',1,0,1],['wrong-executable',1,0,1],['handoff-failure',1,1,1],['exit-after-ack',1,1,1]]){
  test('bridge preserves Electron fallback: '+mode,async()=>{const r=await scenario(mode);assert.equal(r.result,false);assert.equal(r.installs,installs);assert.equal(r.launches,launches);assert.equal(r.exported,exported);assert.ok(r.logs.some(x=>x.includes('preserving Electron fallback')));});
 }
 test('bridge commits only after matching installer, executable and handoff',async()=>{const r=await scenario('success');assert.equal(r.result,true);assert.equal(r.installs,1);assert.equal(r.launches,1);});

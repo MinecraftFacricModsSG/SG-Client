@@ -40,8 +40,13 @@ pub async fn native_update(app:AppHandle)->Result<Value,String>{
  let Some(update)=updater.check().await.map_err(|_|{note("Update check failed");"No se pudo comprobar la actualización."})? else{note("No update available");return Ok(json!({"enabled":true,"updated":false}));};
  let version=update.version.clone();if version.contains('-'){return Err("No se instalan versiones de prueba en el canal estable.".into());}
  let _=app.emit("native-update-progress",json!({"version":version,"stage":"download"}));
+ let mut attempt=0;
+ let bytes=loop {
+ attempt+=1;
  let mut downloaded=0usize;
- let bytes=update.download(|chunk,total|{downloaded+=chunk;let _=app.emit("native-update-progress",json!({"version":version,"stage":"download","downloaded":downloaded,"total":total}));},||{}).await.map_err(|_|"La descarga o firma de la actualización no es válida.")?;
+ let result=update.download(|chunk,total|{downloaded+=chunk;let _=app.emit("native-update-progress",json!({"version":version,"stage":"download","downloaded":downloaded,"total":total}));},||{}).await;
+ match result { Ok(bytes)=>break bytes, Err(_) if attempt<3=>{note("Download failed; retrying");let _=app.emit("native-update-progress",json!({"version":version,"stage":"retry","attempt":attempt+1}));tokio::time::sleep(std::time::Duration::from_secs(attempt)).await;},Err(_)=>return Err("La descarga o firma de la actualización no es válida.".into()) }
+ };
  if games.has_jobs(){return Err("Minecraft está abierto; vuelve a actualizar después.".into());}
  let _=app.emit("native-update-progress",json!({"version":version,"stage":"install"}));
  note("Verified update; handing off to installer");
@@ -61,6 +66,10 @@ pub async fn bridge_ready(app:AppHandle)->Result<(),String>{
  let v=vault::load()?;
  let auth=app.state::<AuthState>();
  if let Some(id)=v.active_id.as_ref(){let session=auth.session.lock().await;if !session.as_ref().is_some_and(|s|&s.profile.id==id){return Err("La cuenta migrada aún no se ha validado.".into());}}
+ let window=app.get_webview_window("main").ok_or("Ventana principal no disponible.")?;
+ window.show().map_err(|_|"No se pudo mostrar el launcher.")?;
+ let _=window.set_focus();
+ if !window.is_visible().unwrap_or(false){return Err("Launcher no visible.".into());}
  let dir=vault::root()?;let p=dir.join(format!("handoff-{nonce}.json"));
  let body=json!({"nonce":nonce,"version":env!("CARGO_PKG_VERSION")});
  let tmp=p.with_extension("part");

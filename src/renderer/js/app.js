@@ -2186,7 +2186,7 @@ function initUpdater() {
       document.body.appendChild(panel);
     }
     const percent=data.total>0?Math.min(100,Math.round(data.downloaded/data.total*100)):null;
-    panel.textContent=data.stage==='install'?`Installing SG-Client ${data.version}. The launcher will reopen after installation.`:`Downloading SG-Client ${data.version}${percent===null?'':` · ${percent}%`}`;
+    panel.textContent=data.stage==='retry'?`Retrying download (${data.attempt}/3)…`:data.stage==='install'?`Installing SG-Client ${data.version}. The launcher will reopen after installation.`:`Downloading SG-Client ${data.version}${percent===null?'':` · ${percent}%`}`;
   });
 }
 

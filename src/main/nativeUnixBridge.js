@@ -109,7 +109,7 @@ async function runUnixBridge(app,log,progress,{download}){
   const exe=process.platform==='darwin'?path.join(final,'Contents','MacOS','sg-client'):final;
   if(!await matches(exe,m.exeSha256)){
    if(await exists(final))throw Error('Existing native installation preserved; use its updater');
-   progress('Downloading new launcher…');const pkg=await download(m.url,m.size);if(pkg.length!==m.size||sha(pkg)!==m.sha256.toLowerCase())throw Error('Native package checksum mismatch');
+   progress('Downloading new launcher…');const pkg=await download(m.url,m.size,(n,total)=>progress('Downloading new launcher…',Math.floor(n/total*100)),3);if(pkg.length!==m.size||sha(pkg)!==m.sha256.toLowerCase())throw Error('Native package checksum mismatch');
    progress('Installing new launcher…');await installCandidate(pkg,dir,target,m.exeSha256);
   }
   if(!await matches(exe,m.exeSha256))throw Error('Native executable verification failed');
