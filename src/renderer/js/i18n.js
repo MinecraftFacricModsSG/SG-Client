@@ -44,6 +44,7 @@
     'Sign in with Microsoft': 'Iniciar sesión con Microsoft',
     'Finish signing in in your browser…': 'Termina de iniciar sesión en tu navegador…',
     'Cancel sign-in': 'Cancelar inicio de sesión',
+    'Hardware compatibility':'Compatibilidad del equipo','Compares the original and native hardware identity without displaying it.':'Compara la identidad anterior y la nativa sin mostrarla.','Check compatibility':'Comprobar compatibilidad','Hardware identity matches.':'La identidad del equipo coincide.','Hardware identity differs. Original identity is preserved.':'La identidad no coincide. Se conserva la identidad anterior.',
     'Retry saved session': 'Reintentar con la sesión guardada',
     'Retry': 'Reintentar', 'Copy error': 'Copiar error', 'Dismiss': 'Cerrar',
     'Signing in…': 'Iniciando sesión…',

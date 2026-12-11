@@ -98,6 +98,7 @@ async function dispatch(channel,...args){
  case 'instances:pick-image':try{return await invoke('image_pick');}catch(e){return {error:String(e)};}
  case 'instances:upload-image':try{return await invoke('image_upload',{dataUrl:args[0]});}catch(e){return {error:String(e)};}
  case 'update:install':return wrap(()=>invoke('native_update'));
+ case 'support:hardware':return wrap(()=>invoke('hardware_compatibility'));
  case 'support:system':return wrap(()=>invoke('support_copy_system'));
  case 'support:save-logs':return wrap(()=>invoke('support_save_logs',{id:args[0]??null}));
  case 'app:open-logs':return wrap(()=>invoke('support_open_logs'));
@@ -156,7 +157,7 @@ window.sg = {
     export: (instanceId) => dispatch('mrpack:export', instanceId),
     onProgress: (cb) => subscribe('mrpack:progress', cb)
   },
-  support: { test:()=>dispatch('support:test'), system:()=>dispatch('support:system'), saveLogs:id=>dispatch('support:save-logs',id) },
+  support: { hardware:()=>dispatch('support:hardware'), test:()=>dispatch('support:test'), system:()=>dispatch('support:system'), saveLogs:id=>dispatch('support:save-logs',id) },
   reports: {
     sendBug: (params) => dispatch('reports:send-bug', params)
   },
