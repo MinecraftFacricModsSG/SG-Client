@@ -36,7 +36,20 @@ test('one CI execution selects all platforms without duplicate Windows/Unix buil
  assert.equal(targets('all').matrix.include.length,3);assert.equal(targets('all').windows,true);
  assert.deepEqual(targets('windows').matrix.include,[]);assert.equal(targets('linux').matrix.include.length,1);assert.equal(targets('linux').windows,false);assert.throws(()=>targets('other'));
  const active=fs.readdirSync(path.join(__dirname,'../.github/workflows')).filter(x=>/\.ya?ml$/.test(x));assert.deepEqual(active,['release.yml']);
- const workflow=fs.readFileSync(path.join(__dirname,'../.github/workflows/release.yml'),'utf8');assert.match(workflow,/\[test-native\]/);assert.doesNotMatch(workflow,/gh release (?:create|upload|edit)|--publish always|RELEASES_REPO_TOKEN/);
+ const workflow=fs.readFileSync(path.join(__dirname,'../.github/workflows/release.yml'),'utf8');assert.match(workflow,/\[test-native\]/);const boundary=workflow.indexOf('\n  publish:');assert.ok(boundary>0,'Dedicated publication job required');
+ const validation=workflow.slice(0,boundary),publication=workflow.slice(boundary);
+ assert.doesNotMatch(validation,/gh release (?:create|upload|edit)|--publish always|RELEASES_REPO_TOKEN/);
+ assert.doesNotMatch(workflow,/--publish always/);
+ assert.match(validation,/publish:\s*\n[^\n]*\n\s*type: boolean\s*\n\s*default: false/);
+ assert.match(publication,/needs: \[check, windows, unix, verify\]/);
+ assert.match(publication,/if: github\.event_name == 'workflow_dispatch' && inputs\.publish == true && needs\.verify\.result == 'success'/);
+ assert.match(publication,/environment: production-release/);
+ assert.match(publication,/GH_TOKEN: \$\{\{ secrets\.RELEASES_REPO_TOKEN \}\}/);
+ assert.equal((workflow.match(/RELEASES_REPO_TOKEN/g)||[]).length,1);
+ const publisher=fs.readFileSync(path.join(__dirname,'../scripts/publish-approved-release.js'),'utf8');
+ assert.match(publisher,/assert\.equal\(process\.env\.SG_RELEASE_APPROVED,native/);
+ assert.match(publisher,/macOS Gatekeeper assessment passed/);
+ assert.match(publisher,/assert\.deepEqual\(inv,original/);
 });
 test('native AppImage child does not inherit the old AppImage runtime',()=>{
  const old=process.env.APPIMAGE;try{process.env.APPIMAGE='/old/app';assert.equal(nativeEnv().APPIMAGE,undefined);assert.equal(process.env.APPIMAGE,'/old/app');}finally{if(old===undefined)delete process.env.APPIMAGE;else process.env.APPIMAGE=old;}
