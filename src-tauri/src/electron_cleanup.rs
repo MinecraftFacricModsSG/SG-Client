@@ -1,9 +1,17 @@
-//! Windows-only cleanup after a successful handoff and authenticated normal startup.
+//! Schedule Windows cleanup only after an authenticated normal startup.
 #[cfg(windows)]
 use crate::{auth::AuthState,game_launch::GameState,vault};
 use tauri::AppHandle;
 #[cfg(windows)]
 use tauri::Manager;
+
+#[cfg(windows)]
+fn note(root:&std::path::Path, message:&str){
+    use std::io::Write;
+    if let Ok(mut f)=std::fs::OpenOptions::new().create(true).append(true).open(root.join("electron-cleanup.log")){
+        let _=writeln!(f,"{}",message);
+    }
+}
 
 #[tauri::command]
 pub async fn cleanup_electron(app:AppHandle)->Result<bool,String>{
@@ -11,34 +19,37 @@ pub async fn cleanup_electron(app:AppHandle)->Result<bool,String>{
     { let _=app; Ok(false) }
     #[cfg(windows)]
     {
-        if crate::native_update::signing_key().is_none() || std::env::args().any(|s|s.starts_with("--bridge-ready=")){return Ok(false);}
         let root=vault::root()?;
-        let marker=root.join("electron-cleanup-complete.json");
-        if marker.is_file(){return Ok(false);}
-        let Ok(raw)=std::fs::read(root.join("bridge-complete.json")) else{return Ok(false);};
-        let record:serde_json::Value=serde_json::from_slice(&raw).map_err(|_|"Registro de migración inválido.")?;
-        if !record["version"].as_str().is_some_and(|s|s.starts_with("2.")) || record["completedAt"].as_u64().unwrap_or(0)==0{return Ok(false);}
+        note(&root,"Cleanup check started");
+        macro_rules! defer { ($reason:expr) => {{note(&root,$reason);return Ok(false);}}; }
+        if crate::native_update::signing_key().is_none(){defer!("Deferred: unsigned build");}
+        if std::env::args().any(|s|s.starts_with("--bridge-ready=")){defer!("Deferred: migration handoff");}
+        if root.join("electron-cleanup-complete.json").is_file(){defer!("Already completed");}
+        let Ok(raw)=std::fs::read(root.join("bridge-complete.json")) else{defer!("Deferred: missing migration marker");};
+        let record:serde_json::Value=serde_json::from_slice(&raw).map_err(|_|{note(&root,"Deferred: invalid migration marker");"Registro de migración inválido."})?;
+        if !record["version"].as_str().is_some_and(|s|s.starts_with("2.")) || record["completedAt"].as_u64().unwrap_or(0)==0{defer!("Deferred: invalid migration record");}
         let local=std::env::var_os("LOCALAPPDATA").ok_or("LocalAppData no disponible.")?;
         let expected=std::path::PathBuf::from(local).join("SG-Client Native").join("sg-client.exe");
         let current=std::env::current_exe().map_err(|_|"Ejecutable no disponible.")?;
-        if !current.to_string_lossy().eq_ignore_ascii_case(&expected.to_string_lossy()){return Ok(false);}
+        let expected=dunce::canonicalize(expected).map_err(|_|{note(&root,"Deferred: expected executable unavailable");"Ruta nativa inválida."})?;
+        let current=dunce::canonicalize(current).map_err(|_|{note(&root,"Deferred: current executable unavailable");"Ruta nativa inválida."})?;
+        if !current.to_string_lossy().eq_ignore_ascii_case(&expected.to_string_lossy()){defer!("Deferred: executable path mismatch");}
         let auth=app.state::<AuthState>();
-        let _guard=auth.operation.try_lock().map_err(|_|"Otra operación en curso.")?;
-        if app.state::<GameState>().has_jobs(){return Ok(false);}
-        let v=vault::load()?;
-        let Some(id)=v.active_id.as_ref() else{return Ok(false);};
-        if !auth.session.lock().await.as_ref().is_some_and(|s|&s.profile.id==id){return Ok(false);}
+        let Ok(_guard)=auth.operation.try_lock() else{defer!("Deferred: authentication busy");};
+        if app.state::<GameState>().has_jobs(){defer!("Deferred: Minecraft active");}
+        let v=vault::load().map_err(|e|{note(&root,"Deferred: vault unavailable");e})?;
+        let Some(id)=v.active_id.as_ref() else{defer!("Deferred: no active account");};
+        if !auth.session.lock().await.as_ref().is_some_and(|s|&s.profile.id==id){defer!("Deferred: account not validated");}
         let system=std::env::var_os("SystemRoot").ok_or("SystemRoot no disponible.")?;
         let ps=std::path::PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let output=tauri::async_runtime::spawn_blocking(move || {
-            use std::os::windows::process::CommandExt;
-            std::process::Command::new(ps).args(["-NoProfile","-NonInteractive","-Command",include_str!("electron_cleanup.ps1")]).creation_flags(0x08000000).output()
-        }).await.map_err(|_|"No se pudo iniciar la limpieza.")?.map_err(|_|"No se pudo ejecutar la limpieza.")?;
-        let ok=output.status.success();
-        let log=if ok{"Electron cleanup completed"}else{"Electron cleanup deferred; see Windows installation and shortcuts"};
-        let _=std::fs::write(root.join("electron-cleanup.log"),log);
-        if !ok{return Err("Limpieza aplazada; los datos originales se conservan.".into());}
-        std::fs::write(marker,serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"completed":true}).to_string()).map_err(|_|"No se pudo registrar la limpieza.")?;
-        Ok(true)
+        use std::os::windows::process::CommandExt;
+        let script=format!("$nativePid = {};\n$cleanupVersion = '{}';\n{}",std::process::id(),env!("CARGO_PKG_VERSION"),include_str!("electron_cleanup.ps1"));
+        // Detached worker waits for this process to exit before invoking the old uninstaller.
+        let child=std::process::Command::new(ps).args(["-NoProfile","-NonInteractive","-Command",&script])
+            .creation_flags(0x08000200).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        match child{
+            Ok(_)=>{note(&root,"Cleanup worker scheduled for normal exit");Ok(true)},
+            Err(_)=>{note(&root,"Deferred: worker could not start");Err("No se pudo iniciar la limpieza.".into())}
+        }
     }
 }

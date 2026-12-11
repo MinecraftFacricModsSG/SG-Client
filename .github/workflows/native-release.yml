@@ -19,7 +19,7 @@ jobs:
         with:
           node-version: 24
       - run: npx --yes --package @tauri-apps/cli@2 tauri icon assets/icon.png
-      - run: node --test test/nativeBridge.test.js test/nativeMigrationBridge.test.js test/nativeReleaseManifests.test.js
+      - run: node --test test/nativeBridge.test.js test/nativeMigrationBridge.test.js test/nativeReleaseManifests.test.js test/electronCleanup.test.js
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       - name: Configure signed updater
         shell: pwsh
