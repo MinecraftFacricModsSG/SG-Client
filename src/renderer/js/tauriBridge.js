@@ -90,6 +90,9 @@ async function dispatch(channel,...args){
  case 'modrinth:check-updates':return wrap(()=>invoke('modrinth_check_updates',{params:args[0]||{}}));
  case 'modrinth:apply-update':return wrap(()=>invoke('modrinth_apply_update',{params:args[0]||{}}));
  case 'modrinth:install':return wrap(()=>invoke('modrinth_install',{params:args[0]||{}}));
+ case 'whitelist:pick-csv':try{return await invoke('whitelist_pick_csv');}catch(e){return {error:String(e)};}
+ case 'config-files:pick-folder':try{return await invoke('config_pick_folder');}catch(e){if(typeof showToast==='function')showToast(String(e),'error');return null;}
+ case 'account:apply-wardrobe-skin':return wrap(()=>invoke('wardrobe_apply',{id:args[0]?.id,model:args[0]?.variant??null}));
  case 'libraries:pick-file':case 'libraries:pick-replacement-file':case 'config-files:pick-file':try{return await invoke('upload_pick',{kind:channel.startsWith('libraries:')?'library':'config',multiple:!channel.includes('replacement')});}catch(e){if(typeof showToast==='function')showToast(String(e),'error');return null;}
  case 'libraries:inspect-files':return wrap(()=>invoke('upload_inspect',{handles:args[0]||[]}));
  case 'libraries:upload':return wrap(()=>invoke('upload_file',{kind:'library',scope:args[0]||null,library:null,payload:args[1]}),'library');

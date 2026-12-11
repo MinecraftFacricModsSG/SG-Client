@@ -99,3 +99,13 @@ pub async fn skin_import_player(username:String)->Result<Value,String>{
  let skin=&t["textures"]["SKIN"];let d=texture(&c,skin["url"].as_str().ok_or("El jugador no tiene skin personalizada.")?,true).await?;
  add(d,p["name"].as_str().unwrap_or(name),skin["metadata"]["model"].as_str().unwrap_or("classic"),"player")
 }
+
+#[tauri::command]
+pub async fn wardrobe_apply(state:tauri::State<'_,AuthState>,id:String,model:Option<String>)->Result<(),String>{
+ let (data,variant)={
+  let _g=LOCK.lock().map_err(|_|"Guardarropa no disponible.")?;
+  let rows=load()?;let item=rows.iter().find(|r|r["id"]==id).ok_or("Skin no encontrada.")?;
+  (item["dataUrl"].as_str().ok_or("PNG inválido.")?.to_owned(),model.unwrap_or_else(||item["variant"].as_str().unwrap_or("classic").to_owned()))
+ };
+ skin_change(state,data,variant).await
+}

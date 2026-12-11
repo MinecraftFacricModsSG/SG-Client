@@ -109,3 +109,67 @@ pub async fn image_upload(state:tauri::State<'_,AuthState>,data_url:String)->Res
  let part=reqwest::multipart::Part::bytes(bytes).file_name(format!("instance.{mime}")).mime_str(&format!("image/{mime}")).map_err(|_|"Imagen inválida.")?;
  send(&c,&t,"/api/instance-images",reqwest::Method::POST,reqwest::multipart::Form::new().part("file",part)).await
 }
+
+fn plain(m:&std::fs::Metadata)->bool{
+ #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return false;}}
+ !m.file_type().is_symlink()
+}
+fn walk_folder(root:&std::path::Path,dir:&std::path::Path,rows:&mut Vec<(PathBuf,String,u64)>,depth:usize,total:&mut u64)->Result<(),String>{
+ if depth>24{return Err("Carpeta demasiado profunda.".into());}
+ let meta=std::fs::symlink_metadata(dir).map_err(|_|"Carpeta no disponible.")?;
+ if !plain(&meta)||!meta.is_dir(){return Err("No se permiten enlaces en la carpeta.".into());}
+ for entry in std::fs::read_dir(dir).map_err(|_|"Carpeta no disponible.")?{
+  let entry=entry.map_err(|_|"Archivo no disponible.")?;let path=entry.path();let m=std::fs::symlink_metadata(&path).map_err(|_|"Archivo no disponible.")?;
+  if !plain(&m){return Err("No se permiten enlaces en la carpeta.".into());}
+  if m.is_dir(){walk_folder(root,&path,rows,depth+1,total)?;continue;}
+  if !m.is_file()||rows.len()>=200||m.len()>MAX{return Err("Carpeta supera el límite de 200 archivos o 128 MiB.".into());}
+  let rel=path.strip_prefix(root).map_err(|_|"Ruta inválida.")?.components().map(|c|c.as_os_str().to_str().ok_or("Nombre inválido.")).collect::<Result<Vec<_>,_>>()?.join("/");
+  crate::game_prepare::safe_relative(&rel)?;
+  *total=total.checked_add(m.len()).filter(|n|*n<=MAX).ok_or("Carpeta supera 128 MiB.")?;
+  rows.push((path,rel,m.len()));
+ }
+ Ok(())
+}
+#[tauri::command]
+pub async fn config_pick_folder(app:AppHandle,store:tauri::State<'_,Selection>)->Result<Value,String>{
+ let store=store.inner().clone();
+ tokio::task::spawn_blocking(move||{
+  let Some(p)=app.dialog().file().blocking_pick_folder()else{return Ok(Value::Null);};
+  let root=p.into_path().map_err(|_|"Ruta inválida.")?;let prefix=name(root.file_name().and_then(|s|s.to_str()).ok_or("Nombre inválido.")?)?;
+  let mut rows=Vec::new();let mut total=0;walk_folder(&root,&root,&mut rows,0,&mut total)?;
+  let mut items=store.items.lock().map_err(|_|"Selector no disponible.")?;
+  items.retain(|_,s|s.at.elapsed()<Duration::from_secs(7200));
+  if items.len()+rows.len()>1000{return Err("Demasiados archivos seleccionados.".into());}
+  let mut result=Vec::new();
+  for (path,rel,size) in rows{
+   let filename=name(path.file_name().and_then(|s|s.to_str()).ok_or("Nombre inválido.")?)?;
+   let folder=rel.rsplit_once('/').map(|(p,_)|format!("{prefix}/{p}")).unwrap_or_else(||prefix.clone());
+   let key=format!("picked-{:032x}",rand::random::<u128>());
+   items.insert(key.clone(),Selected{path,name:filename.clone(),size,at:Instant::now()});
+   result.push(json!({"filePath":key,"fileName":filename,"relativeFolder":folder,"isFolder":false}));
+  }
+  Ok(json!(result))
+ }).await.map_err(|_|"Selección interrumpida.")?
+}
+fn csv_names(text:&str)->Result<Vec<String>,String>{
+ let mut names=Vec::new();let mut seen=std::collections::HashSet::new();
+ for part in text.trim_start_matches('\u{feff}').split(['\r','\n',',',';']){
+  let s=part.trim();let lower=s.to_ascii_lowercase();
+  if s.is_empty()||["username","usuario","nick","nickname","player","jugador"].contains(&lower.as_str()){continue;}
+  if seen.insert(lower){if names.len()>=10000{return Err("CSV demasiado grande.".into());}names.push(s.to_owned());}
+ }
+ Ok(names)
+}
+#[tauri::command]
+pub async fn whitelist_pick_csv(app:AppHandle)->Result<Value,String>{
+ tokio::task::spawn_blocking(move||{
+  let Some(p)=app.dialog().file().add_filter("CSV",&["csv","txt"]).blocking_pick_file()else{return Ok(Value::Null);};
+  let p=p.into_path().map_err(|_|"Ruta inválida.")?;
+  let m=std::fs::symlink_metadata(&p).map_err(|_|"CSV no disponible.")?;
+  if !plain(&m)||!m.is_file()||m.len()>1024*1024{return Err("CSV inválido o superior a 1 MiB.".into());}
+  let text=std::fs::read_to_string(p).map_err(|_|"No se pudo leer CSV UTF-8.")?;
+  Ok(json!({"usernames":csv_names(&text)?}))
+ }).await.map_err(|_|"Selección interrumpida.")?
+}
+#[cfg(test)]
+mod csv_tests{use super::*;#[test]fn removes_headers_and_duplicates(){assert_eq!(csv_names("\u{feff}username\nPlayerOne,playerone;PlayerTwo").unwrap(),vec!["PlayerOne","PlayerTwo"]);}}

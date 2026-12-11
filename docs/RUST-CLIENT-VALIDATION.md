@@ -1,0 +1,15 @@
+# Client release checklist (Windows x64)
+## Confirmed by the user's runtime tests
+- Vanilla, Fabric, Forge and NeoForge all reached Minecraft.
+- Native UI, migrated account and authenticated backend access.
+## Implemented but still needs real runtime verification
+- Preparation button polish, running panel, context menu and 429 backoff.
+- Modrinth search/install/update, supported .mrpack imports/exports, wardrobe, CSV whitelist import, configuration folder picker, storage, logs and Discord.
+- Hardware identity parity check (Help & feedback). Compares against the existing migrated identity; does not expose or change it. Fresh installations remain gated until parity and migration tests are complete.
+## Release blockers
+- Verify native hardware identity on multiple Windows machines; enable independent first login without changing existing identifiers or bypassing bans.
+- Complete library folder ZIP upload, drag/drop authorization, config folder updates and full pack compatibility; review banned-mod and integrity parity with original client.
+- Confirm simultaneous games and account lifecycle, failure logs, runtime and migration from clean and existing installations.
+- Provision Tauri signing keys and the separate Ed25519 Electron bridge key; build a stable signed installer and signed manifest in a test channel, verify fallback and existing saves/settings. Do not publish production tags from the alpha branch.
+- Windows GPU selection is still controlled by Windows. LAN sharing and automatic crash uploads are disabled. macOS/Linux are not yet supported.
+No backend modifications or public release were made.
