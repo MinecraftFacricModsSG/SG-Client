@@ -13,6 +13,7 @@ const launchedHere=new Set();
 async function account(command,args){try{const s=await invoke(command,args);const profile=s.accounts.find(a=>a.id===s.activeId);return s.signedIn&&profile?{ok:true,profile,permissions:s.permissions}:{ok:false,error:s.prepared?'No hay una sesión activa.':'Importa las cuentas desde Electron antes de usar esta alpha.'};}catch(e){const msg=String(e);return {ok:false,error:msg,banned:msg.includes('bloqueados por SG-Client'),offline:!msg.includes('bloqueados por SG-Client')};}}
 // No Minecraft process events are emitted by this alpha. Cache progress is separate.
 function subscribe(channel,cb){
+ if(channel==='mrpack:progress'){let off,done=false;window.__TAURI__.event.listen('native-mrpack-progress',e=>cb(e.payload)).then(f=>{if(done)f();else off=f;}).catch(()=>{});return()=>{done=true;off?.();};}
  if(channel==='update:installing'){let off,done=false;window.__TAURI__.event.listen('native-update-progress',e=>cb(e.payload)).then(f=>{if(done)f();else off=f;}).catch(()=>{});return()=>{done=true;off?.();};}
  if(channel!=='launch:progress')return()=>{};
  let offs=[],done=false;
@@ -70,6 +71,8 @@ async function dispatch(channel,...args){
 
 
  case 'reports:send-bug':return wrap(()=>invoke('renderer_bug_report',{id:args[0]?.instanceId||null,description:args[0]?.description||'',includeLogs:args[0]?.includeLogs!==false}));
+ case 'mrpack:import':return wrap(()=>invoke('mrpack_import'));
+ case 'mrpack:export':return wrap(()=>invoke('mrpack_export',{id:args[0]}));
  case 'modrinth:search':return wrap(()=>invoke('modrinth_search',{params:args[0]||{}}));
  case 'modrinth:install':return wrap(()=>invoke('modrinth_install',{params:args[0]||{}}));
  case 'libraries:pick-file':case 'libraries:pick-replacement-file':case 'config-files:pick-file':try{return await invoke('upload_pick',{kind:channel.startsWith('libraries:')?'library':'config',multiple:!channel.includes('replacement')});}catch(e){if(typeof showToast==='function')showToast(String(e),'error');return null;}
@@ -294,7 +297,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  const tag=document.createElement('span');tag.className='native-alpha-label';tag.textContent='RUST · ALPHA';document.querySelector('.titlebar-drag')?.append(tag);
  document.querySelector('.titlebar-drag')?.addEventListener('mousedown',e=>{if(e.button===0)invoke('renderer_window',{action:'drag'}).catch(()=>{});});
  // Keep familiar controls, explicitly prevent actions that are not native yet.
- const disabled=['btn-home-import'];
+ const disabled=[];
  document.addEventListener('click',e=>{const target=e.target.closest('button,[data-action]');if(!target)return;if(disabled.includes(target.id)||['repair'].includes(target.dataset.action)){e.preventDefault();e.stopImmediatePropagation();if(typeof showToast==='function')showToast(pending,'error');}},true);
 });
 })();

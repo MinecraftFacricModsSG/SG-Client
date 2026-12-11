@@ -19,6 +19,7 @@ mod skins;
 mod uploads;
 mod modrinth;
 mod native_update;
+mod mrpack;
 const API: &str = "https://api-sgclient.carlitossg.com";
 
 #[derive(Serialize)]
@@ -99,7 +100,7 @@ fn main() {
         .manage(game_launch::GameState::default())
         .manage(uploads::Selection::default())
         .on_window_event(|window,event|{if let tauri::WindowEvent::CloseRequested{api,..}=event{if window.state::<game_launch::GameState>().has_jobs(){api.prevent_close();let _=window.hide();}}})
-        .invoke_handler(tauri::generate_handler![api_health, legacy_status, auth::account_status, auth::account_login, auth::account_cancel, auth::account_switch, auth::account_remove, instances::list_instances, instances::manifest_summary, cache_sync::prepare_cache, renderer_api::renderer_read, renderer_api::renderer_settings, renderer_api::renderer_window, renderer_api::renderer_external, renderer_api::renderer_diagnostics, game_prepare::game_prepare, game_prepare::game_versions, admin::renderer_mutate, settings::native_settings_get, settings::native_settings_save, settings::native_system_info, game_launch::game_play, game_launch::game_running, game_launch::game_stop, game_launch::game_open_folder, game_launch::game_playtime, renderer_api::renderer_bug_report, support::support_open_logs, support::support_copy_system, support::support_save_logs, skins::skin_profile, skins::skin_change, skins::skin_reset, skins::skin_cape, skins::wardrobe_list, skins::wardrobe_edit, skins::skin_pick, skins::skin_export, skins::skin_import_player, uploads::upload_pick, uploads::upload_inspect, uploads::upload_file, uploads::image_pick, uploads::image_upload, modrinth::modrinth_search, modrinth::modrinth_install, native_update::native_update, native_update::bridge_ready])
+        .invoke_handler(tauri::generate_handler![api_health, legacy_status, auth::account_status, auth::account_login, auth::account_cancel, auth::account_switch, auth::account_remove, instances::list_instances, instances::manifest_summary, cache_sync::prepare_cache, renderer_api::renderer_read, renderer_api::renderer_settings, renderer_api::renderer_window, renderer_api::renderer_external, renderer_api::renderer_diagnostics, game_prepare::game_prepare, game_prepare::game_versions, admin::renderer_mutate, settings::native_settings_get, settings::native_settings_save, settings::native_system_info, game_launch::game_play, game_launch::game_running, game_launch::game_stop, game_launch::game_open_folder, game_launch::game_playtime, renderer_api::renderer_bug_report, support::support_open_logs, support::support_copy_system, support::support_save_logs, skins::skin_profile, skins::skin_change, skins::skin_reset, skins::skin_cape, skins::wardrobe_list, skins::wardrobe_edit, skins::skin_pick, skins::skin_export, skins::skin_import_player, uploads::upload_pick, uploads::upload_inspect, uploads::upload_file, uploads::image_pick, uploads::image_upload, modrinth::modrinth_search, modrinth::modrinth_install, native_update::native_update, native_update::bridge_ready, mrpack::mrpack_import, mrpack::mrpack_export])
         .run(tauri::generate_context!())
         .expect("SG-Client Native Preview failed to start");
 }
