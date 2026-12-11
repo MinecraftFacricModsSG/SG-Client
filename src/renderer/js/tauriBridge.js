@@ -67,6 +67,9 @@ async function dispatch(channel,...args){
  case 'config-files:delete':return wrap(()=>mutate('config-delete',args[0],args[1]));
  case 'config-files:delete-folder':return wrap(()=>mutate('config-folder-delete',args[0],null,{folderPath:args[1],category:args[2]}));
  case 'gallery:delete':return wrap(()=>mutate('gallery-delete',args[0]));
+ case 'analytics:get':return wrap(()=>invoke('renderer_analytics',{days:args[0]?.days||30,tz:new Date().getTimezoneOffset()}),'analytics');
+ case 'gallery:list':return wrap(()=>invoke('renderer_gallery',{before:args[0]?.before??null}),'items');
+ case 'reports:send-bug':return wrap(()=>invoke('renderer_bug_report',{id:args[0]?.instanceId||null,description:args[0]?.description||'',includeLogs:args[0]?.includeLogs!==false}));
  case 'support:test':return wrap(()=>invoke('renderer_diagnostics'),'results');
  case 'shell:open-external':try{await invoke('renderer_external',{url:args[0]});return {ok:true};}catch(e){if(typeof showToast==='function')showToast(String(e),'error');return fail(e);}
  case 'window:minimize':case 'window:maximize':case 'window:close':return wrap(()=>invoke('renderer_window',{action:channel.split(':')[1]}));
