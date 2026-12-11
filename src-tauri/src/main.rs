@@ -10,6 +10,7 @@ mod instances;
 mod cache_crypto;
 mod cache_sync;
 mod renderer_api;
+mod game_prepare;
 const API: &str = "https://api-sgclient.carlitossg.com";
 
 #[derive(Serialize)]
@@ -27,7 +28,7 @@ async fn api_health() -> Probe {
             .timeout(Duration::from_secs(12))
             .redirect(reqwest::redirect::Policy::none())
             .https_only(true)
-            .user_agent("SG-Client-Native-Preview/2.0.0-alpha.3")
+            .user_agent("SG-Client-Native-Preview/2.0.0-alpha.4")
             .build().map_err(|_| "No se pudo inicializar HTTPS")?;
         let response = client.get(format!("{API}/api/health")).send().await
             .map_err(|_| "No se pudo conectar a la API")?;
@@ -84,7 +85,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| { if let Some(w)=app.get_webview_window("main"){let _=w.show();let _=w.set_focus();} }))
         .manage(auth::AuthState::default())
-        .invoke_handler(tauri::generate_handler![api_health, legacy_status, auth::account_status, auth::account_login, auth::account_cancel, auth::account_switch, auth::account_remove, instances::list_instances, instances::manifest_summary, cache_sync::prepare_cache, renderer_api::renderer_read, renderer_api::renderer_settings, renderer_api::renderer_window, renderer_api::renderer_external, renderer_api::renderer_diagnostics])
+        .invoke_handler(tauri::generate_handler![api_health, legacy_status, auth::account_status, auth::account_login, auth::account_cancel, auth::account_switch, auth::account_remove, instances::list_instances, instances::manifest_summary, cache_sync::prepare_cache, renderer_api::renderer_read, renderer_api::renderer_settings, renderer_api::renderer_window, renderer_api::renderer_external, renderer_api::renderer_diagnostics, game_prepare::game_prepare, game_prepare::game_versions])
         .run(tauri::generate_context!())
         .expect("SG-Client Native Preview failed to start");
 }

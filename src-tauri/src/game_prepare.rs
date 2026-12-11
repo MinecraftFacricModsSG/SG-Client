@@ -1,0 +1,231 @@
+//! Isolated, hash-verified game preparation. Never starts a game or installer.
+use crate::{auth::{self,AuthState},instances,vault};
+use reqwest::{Client,Url};
+use serde::Serialize;
+use serde_json::{Value,json};
+use sha1::{Digest,Sha1};
+use std::{collections::HashMap,path::{Path,PathBuf},time::Duration};
+use tokio::{fs,io::{AsyncReadExt,AsyncWriteExt},task::JoinSet};
+use tauri::{AppHandle,Emitter};
+
+const MANIFEST:&str="https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+const RUNTIMES:&str="https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+const MAX_FILE:u64=512*1024*1024;
+const MAX_META:u64=32*1024*1024;
+const WORKERS:usize=8;
+const FORGE:&str="https://maven.minecraftforge.net/net/minecraftforge/forge";
+const NEO:&str="https://maven.neoforged.net/releases/net/neoforged/neoforge";
+
+fn valid_version(s:&str)->bool{!s.is_empty()&&s.len()<=80&&!s.contains("..")&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+-".contains(&b))&&s.as_bytes()[0].is_ascii_alphanumeric()}
+fn version(s:&str)->Result<&str,String>{if valid_version(s){Ok(s)}else{Err("Versión inválida.".into())}}
+fn hash(s:&str)->Result<String,String>{if s.len()==40&&s.bytes().all(|b|b.is_ascii_hexdigit()){Ok(s.to_ascii_lowercase())}else{Err("SHA-1 inválido.".into())}}
+fn field<'a>(v:&'a Value,k:&str)->Result<&'a str,String>{v[k].as_str().filter(|s|!s.is_empty()).ok_or_else(||format!("Metadatos incompletos: {k}."))}
+fn trusted(raw:&str)->Result<Url,String>{
+ let u=Url::parse(raw).map_err(|_|"URL de descarga inválida.")?;
+ let hosts=["piston-meta.mojang.com","piston-data.mojang.com","launchermeta.mojang.com","launcher.mojang.com","libraries.minecraft.net","resources.download.minecraft.net","meta.fabricmc.net","maven.fabricmc.net","maven.minecraftforge.net","maven.neoforged.net","repo.maven.apache.org","repo1.maven.org"];
+ if u.scheme()!="https"||u.port_or_known_default()!=Some(443)||!u.username().is_empty()||u.password().is_some()||!u.host_str().is_some_and(|h|hosts.contains(&h)){return Err("Origen de descarga no autorizado.".into());}
+ Ok(u)
+}
+fn safe_relative(s:&str)->Result<PathBuf,String>{
+ if s.is_empty()||s.len()>1024||s.contains('\\')||s.contains(':')||s.contains('\0'){return Err("Ruta de archivo inválida.".into());}
+ let mut p=PathBuf::new();
+ for part in s.split('/'){
+  let base=part.split('.').next().unwrap_or("").to_ascii_uppercase();
+  if part.is_empty()||part=="."||part==".."||part.ends_with('.')||part.ends_with(' ')||part.chars().any(|c|c.is_control()||"<>\"|?*".contains(c))||["CON","PRN","AUX","NUL","COM1","COM2","COM3","COM4","COM5","COM6","COM7","COM8","COM9","LPT1","LPT2","LPT3","LPT4","LPT5","LPT6","LPT7","LPT8","LPT9"].contains(&base.as_str()){return Err("Ruta de archivo inválida.".into());}
+  p.push(part);
+ }
+ Ok(p)
+}
+async fn parent(root:&Path,rel:&Path)->Result<PathBuf,String>{
+ let mut current=root.to_owned();
+ for c in rel.parent().unwrap_or(Path::new("")).components(){
+  current.push(c.as_os_str());
+  match fs::symlink_metadata(&current).await{
+   Ok(m) if !m.file_type().is_symlink()&&m.is_dir()=>{},
+   Ok(_)=>return Err("Ruta local no segura.".into()),
+   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{fs::create_dir(&current).await.or_else(|e|if e.kind()==std::io::ErrorKind::AlreadyExists{Ok(())}else{Err(e)}).map_err(|_|"No se pudo crear directorio.")?;let m=fs::symlink_metadata(&current).await.map_err(|_|"Directorio no disponible.")?;if m.file_type().is_symlink()||!m.is_dir(){return Err("Ruta local no segura.".into());}},
+   Err(_)=>return Err("No se pudo comprobar la ruta.".into())
+  }
+ }
+ Ok(root.join(rel))
+}
+async fn bytes(c:&Client,url:&str,limit:u64)->Result<Vec<u8>,String>{
+ let mut r=c.get(trusted(url)?).timeout(Duration::from_secs(60)).send().await.map_err(|_|"No se pudo descargar metadatos.")?;
+ if !r.status().is_success(){return Err(format!("Metadatos: HTTP {}.",r.status().as_u16()));}
+ let mut v=Vec::new();while let Some(chunk)=r.chunk().await.map_err(|_|"Metadatos incompletos.")?{if v.len() as u64+chunk.len() as u64>limit{return Err("Metadatos demasiado grandes.".into());}v.extend_from_slice(&chunk);}
+ Ok(v)
+}
+async fn metadata(c:&Client,url:&str,expected:Option<&str>)->Result<Value,String>{
+ let b=bytes(c,url,MAX_META).await?;
+ if let Some(h)=expected{if hex::encode(Sha1::digest(&b))!=hash(h)?{return Err("Hash de metadatos incorrecto.".into());}}
+ serde_json::from_slice(&b).map_err(|_|"Metadatos JSON inválidos.".into())
+}
+#[derive(Clone)]
+struct Download{url:String,relative:PathBuf,sha:Option<String>,size:Option<u64>}
+fn download(v:&Value,relative:PathBuf)->Result<Download,String>{
+ let url=field(v,"url")?.to_owned();trusted(&url)?;
+ let sha=Some(hash(field(v,"sha1")?)?);let size=v["size"].as_u64();
+ if size.is_some_and(|n|n>MAX_FILE){return Err("Archivo demasiado grande.".into());}
+ Ok(Download{url,relative,sha,size})
+}
+async fn valid_file(path:&Path,h:&str,size:Option<u64>)->bool{
+ let Ok(m)=fs::symlink_metadata(path).await else{return false};
+ if !m.file_type().is_file()||m.len()>MAX_FILE||size.is_some_and(|n|n!=m.len()){return false;}
+ let Ok(mut file)=fs::File::open(path).await else{return false};
+ let mut digest=Sha1::new();let mut b=vec![0;65536];
+ loop{match file.read(&mut b).await{Ok(0)=>break,Ok(n)=>digest.update(&b[..n]),Err(_)=>return false}}
+ hex::encode(digest.finalize())==h
+}
+async fn one(c:Client,root:PathBuf,d:Download)->Result<bool,String>{
+ let h=match d.sha{Some(h)=>h,None=>{let b=bytes(&c,&format!("{}.sha1",d.url),4096).await?;let s=std::str::from_utf8(&b).map_err(|_|"Checksum inválido.")?;hash(s.split_whitespace().next().unwrap_or(""))?}};
+ let dest=parent(&root,&d.relative).await?;
+ if valid_file(&dest,&h,d.size).await{return Ok(true);}
+ if let Ok(m)=fs::symlink_metadata(&dest).await{if !m.file_type().is_file(){return Err("Destino local no seguro.".into());}}
+ let tmp=dest.with_extension(format!("sg-{:016x}.part",rand::random::<u64>()));
+ let result=async{
+  let mut r=c.get(trusted(&d.url)?).timeout(Duration::from_secs(240)).send().await.map_err(|_|"No se pudo descargar archivo.")?;
+  if !r.status().is_success(){return Err(format!("Descarga: HTTP {}.",r.status().as_u16()));}
+  let mut out=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).await.map_err(|_|"No se pudo crear archivo temporal.")?;
+  let mut digest=Sha1::new();let mut n=0u64;
+  while let Some(chunk)=r.chunk().await.map_err(|_|"Descarga incompleta.")?{n+=chunk.len() as u64;if n>MAX_FILE||d.size.is_some_and(|s|n>s){return Err("Tamaño de descarga inválido.".into());}digest.update(&chunk);out.write_all(&chunk).await.map_err(|_|"Error escribiendo archivo.")?;}
+  if hex::encode(digest.finalize())!=h||d.size.is_some_and(|s|s!=n){return Err("Archivo descargado no coincide con SHA-1 o tamaño.".into());}
+  out.sync_all().await.map_err(|_|"No se pudo guardar archivo.")?;drop(out);
+  fs::rename(&tmp,&dest).await.map_err(|_|"No se pudo instalar archivo verificado.")?;
+  Ok(false)
+ }.await;
+ if result.is_err(){let _=fs::remove_file(&tmp).await;}
+ result
+}
+#[derive(Clone,Serialize)]
+#[serde(rename_all="camelCase")]
+struct Progress{ id:String,stage:String,done:usize,total:usize,reused:usize }
+async fn batch(app:&AppHandle,c:&Client,root:&Path,id:&str,stage:&str,list:Vec<Download>)->Result<(usize,usize),String>{
+ let mut unique=HashMap::<PathBuf,Download>::new();
+ for d in list{if let Some(old)=unique.get(&d.relative){if old.sha!=d.sha||old.url!=d.url{return Err("Destinos de descarga incompatibles.".into());}}else{unique.insert(d.relative.clone(),d);}}
+ let total=unique.len();let mut iter=unique.into_values();let mut jobs=JoinSet::new();let mut p=Progress{id:id.into(),stage:stage.into(),done:0,total,reused:0};
+ let _=app.emit("native-game-progress",p.clone());
+ for _ in 0..WORKERS{if let Some(d)=iter.next(){jobs.spawn(one(c.clone(),root.to_owned(),d));}}
+ let mut error=None;
+ while let Some(result)=jobs.join_next().await{
+  match result{Ok(Ok(reused))=>{p.done+=1;p.reused+=usize::from(reused);let _=app.emit("native-game-progress",p.clone());},Ok(Err(e))=>{error=Some(e);},Err(_)=>{error=Some("Descarga interrumpida.".into());}}
+  if error.is_none(){if let Some(d)=iter.next(){jobs.spawn(one(c.clone(),root.to_owned(),d));}}
+ }
+ if let Some(e)=error{return Err(e);}
+ Ok((total,p.reused))
+}
+fn allowed(v:&Value)->bool{
+ let Some(rules)=v.as_array() else{return true};if rules.is_empty(){return true;}
+ let mut yes=false;
+ for r in rules{
+  let os=&r["os"];let name=os["name"].as_str().unwrap_or("windows");let arch=os["arch"].as_str().unwrap_or("x64");
+  if name!="windows"||!["x64","x86_64","amd64"].contains(&arch)||os.get("version").is_some(){continue;}
+  if r["features"].as_object().is_some_and(|m|m.values().any(|x|x.as_bool()!=Some(false))){continue;}
+  yes=r["action"]=="allow";
+ }
+ yes
+}
+fn libraries(profile:&Value)->Result<Vec<Download>,String>{
+ let mut list=Vec::new();
+ let libs=profile["libraries"].as_array().ok_or("Librerías inválidas.")?;
+ for lib in libs{
+  if !allowed(&lib["rules"]){continue;}
+  if let Some(a)=lib.pointer("/downloads/artifact"){let rel=PathBuf::from("libraries").join(safe_relative(field(a,"path")?)?);list.push(download(a,rel)?);}
+  else if let (Some(name),Some(base))=(lib["name"].as_str(),lib["url"].as_str()){
+   let parts:Vec<_>=name.split(':').collect();if !(3..=4).contains(&parts.len())||parts.iter().any(|x|!valid_version(x)){return Err("Coordenada Maven inválida.".into());}
+   let filename=format!("{}-{}{}.jar",parts[1],parts[2],parts.get(3).map(|s|format!("-{s}")).unwrap_or_default());
+   let relative=format!("{}/{}/{}/{}",parts[0].replace('.',"/"),parts[1],parts[2],filename);
+   let url=format!("{}/{}",base.trim_end_matches('/'),relative);trusted(&url)?;
+   let sha=lib["sha1"].as_str().map(hash).transpose()?;
+   list.push(Download{url,relative:PathBuf::from("libraries").join(safe_relative(&relative)?),sha,size:lib["size"].as_u64()});
+  }
+  if let Some(classifier)=lib.pointer("/natives/windows").and_then(Value::as_str){
+   let key=classifier.replace("${arch}","64");let a=lib["downloads"]["classifiers"].get(&key).ok_or("Librería nativa no encontrada.")?;
+   list.push(download(a,PathBuf::from("libraries").join(safe_relative(field(a,"path")?)?))?);
+  }
+ }
+ Ok(list)
+}
+async fn vanilla(c:&Client,mc:&str)->Result<Value,String>{
+ let m=metadata(c,MANIFEST,None).await?;
+ let e=m["versions"].as_array().and_then(|a|a.iter().find(|v|v["id"]==mc)).ok_or("Minecraft no encontrado.")?;
+ let v=metadata(c,field(e,"url")?,Some(field(e,"sha1")?)).await?;
+ if v["id"]!=mc{return Err("Versión de Minecraft incorrecta.".into());}Ok(v)
+}
+async fn runtime(app:&AppHandle,c:&Client,root:&Path,id:&str,v:&Value)->Result<(usize,usize),String>{
+ let component=version(v.pointer("/javaVersion/component").and_then(Value::as_str).unwrap_or("jre-legacy"))?;
+ let index=metadata(c,RUNTIMES,None).await?;
+ let m=index["windows-x64"][component].get(0).and_then(|x|x.get("manifest")).ok_or("Java oficial no disponible.")?;
+ let manifest=metadata(c,field(m,"url")?,Some(field(m,"sha1")?)).await?;
+ let entries=manifest["files"].as_object().ok_or("Manifiesto Java inválido.")?;
+ let mut list=Vec::new();for (rel,entry) in entries{
+  match entry["type"].as_str(){Some("directory")=>{},Some("file")=>{let a=entry.pointer("/downloads/raw").ok_or("Archivo Java sin descarga.")?;list.push(download(a,PathBuf::from("runtimes").join(component).join(safe_relative(rel)?))?);},_=>return Err("Tipo de archivo Java no admitido en Windows.".into())}
+ }
+ let n=batch(app,c,root,id,"Java",list).await?;
+ if !root.join("runtimes").join(component).join("bin/javaw.exe").is_file(){return Err("Java incompleto.".into());}Ok(n)
+}
+fn forge_url(loader:&str,mc:&str,lv:&str)->Result<String,String>{
+ version(mc)?;version(lv)?;
+ let parts:Vec<_>=mc.split('.').collect();if parts.len()<2||parts[0]!="1"{return Err("Versión Forge/NeoForge no admitida.".into());}
+ let minor=parts[1].parse::<u32>().map_err(|_|"Minecraft inválido.")?;let patch=parts.get(2).unwrap_or(&"0").parse::<u32>().map_err(|_|"Minecraft inválido.")?;
+ if minor<20||(minor==20&&patch<if loader=="forge"{1}else{2}){return Err("Versión de Minecraft demasiado antigua.".into());}
+ let (base,full)=match loader{"forge"=>(FORGE,format!("{mc}-{lv}")),"neoforge"=>{if !lv.starts_with(&format!("{minor}.{patch}.")){return Err("NeoForge no coincide con Minecraft.".into());}(NEO,lv.into())},_=>return Err("Loader inválido.".into())};
+ Ok(format!("{base}/{full}/{loader}-{full}-installer.jar"))
+}
+#[tauri::command]
+pub async fn game_prepare(app:AppHandle,state:tauri::State<'_,AuthState>,id:String)->Result<Value,String>{
+ if !cfg!(all(target_os="windows",target_arch="x86_64")){return Err("Esta preparación está limitada a Windows x64.".into());}
+ if !instances::valid_id(&id){return Err("Instancia inválida.".into());}
+ let _guard=state.operation.try_lock().map_err(|_|"Otra operación está en curso.")?;
+ let token=auth::token(&state).await?;let c=auth::http()?;
+ let i=auth::json_response(auth::backend(&c,&format!("/api/instances/{id}"),Some(&token)),"Instancia").await?;
+ if i["canPlay"].as_bool()!=Some(true)||i["archived"].as_bool()==Some(true){return Err("La cuenta no tiene permiso para jugar esta instancia.".into());}
+ let mc=version(field(&i,"mcVersion")?)?;
+ let loader=i["loader"].as_str().unwrap_or(if i["fabricVersion"].as_str().is_some_and(|s|!s.is_empty()){"fabric"}else{"vanilla"});
+ let lv=i["loaderVersion"].as_str().or_else(||i["fabricVersion"].as_str()).unwrap_or("");
+ if !["vanilla","fabric","forge","neoforge"].contains(&loader){return Err("Loader no admitido.".into());}
+ if loader!="vanilla"{version(lv)?;}
+ let root=vault::root()?.join("native-game");fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear directorio de juego.")?;
+ if !fs::symlink_metadata(&root).await.map_err(|_|"Directorio no disponible.")?.file_type().is_dir(){return Err("Directorio de juego no seguro.".into());}
+ let v=vanilla(&c,mc).await?;
+ let mut sums=runtime(&app,&c,&root,&id,&v).await?;
+ let mut libs=libraries(&v)?;
+ let mut installer=false;
+ if loader=="fabric"{
+  let profile=metadata(&c,&format!("https://meta.fabricmc.net/v2/versions/loader/{mc}/{lv}/profile/json"),None).await?;
+  if profile["inheritsFrom"]!=mc{return Err("Perfil Fabric incompatible.".into());}
+  libs.extend(libraries(&profile)?);
+ }else if loader=="forge"||loader=="neoforge"{
+  let url=forge_url(loader,mc,lv)?;
+  libs.push(Download{url,relative:PathBuf::from("installers").join(loader).join(mc).join(lv).join("installer.jar"),sha:None,size:None});installer=true;
+ }
+ libs.push(download(v.pointer("/downloads/client").ok_or("Cliente de Minecraft no disponible.")?,PathBuf::from("versions").join(mc).join(format!("{mc}.jar")))?);
+ let a=batch(&app,&c,&root,&id,"Librerías y cliente",libs).await?;sums.0+=a.0;sums.1+=a.1;
+ let idx=v.get("assetIndex").ok_or("Índice de assets no disponible.")?;
+ let asset_id=version(field(idx,"id")?)?;
+ let index=metadata(&c,field(idx,"url")?,Some(field(idx,"sha1")?)).await?;
+ let mut assets=vec![download(idx,PathBuf::from("assets/indexes").join(format!("{asset_id}.json")))?];
+ let objs=index["objects"].as_object().ok_or("Índice de assets inválido.")?;
+ if objs.len()>100000{return Err("Demasiados assets.".into());}
+ for o in objs.values(){let h=hash(field(o,"hash")?)?;let rel=format!("assets/objects/{}/{}",&h[..2],h);assets.push(Download{url:format!("https://resources.download.minecraft.net/{}/{}",&h[..2],h),relative:PathBuf::from(rel),sha:Some(h),size:o["size"].as_u64()});}
+ let a=batch(&app,&c,&root,&id,"Assets",assets).await?;sums.0+=a.0;sums.1+=a.1;
+ Ok(json!({"files":sums.0,"reused":sums.1,"loader":loader,"installerDownloaded":installer,"launchReady":false}))
+}
+#[tauri::command]
+pub async fn game_versions(loader:Option<String>,mc:Option<String>)->Result<Vec<String>,String>{
+ let c=auth::http()?;let loader=loader.as_deref().unwrap_or("minecraft");
+ match loader{
+ "minecraft"=>{let m=metadata(&c,MANIFEST,None).await?;Ok(m["versions"].as_array().ok_or("Versiones inválidas.")?.iter().filter(|v|v["type"]=="release").filter_map(|v|v["id"].as_str().map(str::to_owned)).collect())},
+ "vanilla"=>Ok(vec![]),
+ "fabric"=>{let m=metadata(&c,"https://meta.fabricmc.net/v2/versions/loader",None).await?;Ok(m.as_array().ok_or("Versiones Fabric inválidas.")?.iter().filter_map(|v|v["version"].as_str().filter(|s|valid_version(s)).map(str::to_owned)).collect())},
+ "forge"|"neoforge"=>{let mc=version(mc.as_deref().unwrap_or(""))?;let base=if loader=="forge"{FORGE}else{NEO};let xml=bytes(&c,&format!("{base}/maven-metadata.xml"),MAX_META).await?;let xml=std::str::from_utf8(&xml).map_err(|_|"Versiones inválidas.")?;
+ let mut rows=Vec::new();for part in xml.split("<version>").skip(1){if let Some((v,_))=part.split_once("</version>"){if !valid_version(v){continue;}let lv=if loader=="forge"{v.strip_prefix(&format!("{mc}-")).unwrap_or("")}else{v};if forge_url(loader,mc,lv).is_ok(){rows.push(lv.to_owned());}}}rows.reverse();Ok(rows)},
+ _=>Err("Loader inválido.".into())
+ }
+}
+#[cfg(test)]
+mod tests{
+ use super::*;
+ #[test]fn rejects_unsafe_paths(){for p in ["../x","C:/x","a\\b","a/CON.txt","a/../b","a//b","a/x."]{assert!(safe_relative(p).is_err(),"{p}");}assert!(safe_relative("a/b.jar").is_ok());}
+ #[test]fn trusted_origins(){assert!(trusted(MANIFEST).is_ok());assert!(trusted("https://piston-meta.mojang.com.evil.example/a").is_err());assert!(trusted("http://piston-meta.mojang.com/a").is_err());}
+ #[test]fn loader_compatibility(){assert!(forge_url("forge","1.21.1","52.1.0").unwrap().ends_with("forge-1.21.1-52.1.0-installer.jar"));assert!(forge_url("neoforge","1.21.1","21.1.99").is_ok());assert!(forge_url("neoforge","1.21.1","21.0.99").is_err());}
+}
