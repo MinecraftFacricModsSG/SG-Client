@@ -22,16 +22,44 @@
   }
   body().append(btn('Add another account',()=>act(()=>window.sg.auth.addAccount(),{reload:true}),'btn btn-primary btn-block'));
  }catch(e){error(e);}}
+ function currentInstanceId(){return q('#view-instance-play').classList.contains('active')?state.playingInstance?.id:null;}
+ function runningLabel(es,en){return window.i18n?.lang?.()==='es'?es:en;}
+ async function runningAction(action){try{const result=await action();if(result?.ok===false)throw Error(result.error);await refresh();}catch(e){showToast(e.message||String(e),'error');}}
  function renderRunning(){
-  const count=running.length+launching.filter(id=>!running.some(r=>r.id===id)).length;
-  q('#ws-running-count').textContent=String(count);const visible=count>0 && !!state.profile && !q('#view-instance-play').classList.contains('active');q('#ws-running-toggle').classList.toggle('hidden',!visible);if(!visible)toggleRunning(false);
-  const list=q('#ws-running-list');const signature=JSON.stringify([running,launching]);if(list.dataset.signature!==signature){list.dataset.signature=signature;list.replaceChildren();
-   for(const r of running){const row=node('div','ws-running-row'),im=node('img'),main=node('div','ws-row-main'),actions=node('div','ws-row-actions');im.src=instanceIconUrl({icon:r.icon});im.alt='';row.append(im,main,actions);main.append(node('strong','',r.name||state.instances.find(i=>i.id===r.id)?.displayName||r.id),node('small','ws-good',r.username||'Minecraft'));const time=node('small','ws-elapsed');time.dataset.started=String(r.startedAt);main.append(time);
-   actions.append(btn('Logs',()=>window.sg.instances.openLog(r.id)),btn('Open folder',()=>window.sg.instances.openFolder(r.id)),btn('Stop',async()=>{if(await showConfirm('Minecraft will close right away. Anything not saved in your world may be lost.',{title:'Stop Minecraft?',confirmText:'Stop'})){const x=await window.sg.instances.stop(r.id);if(!x.ok)showToast(x.error,'error');}}));list.append(row);}
-   for(const id of launching.filter(id=>!running.some(r=>r.id===id))){const row=node('div','ws-running-row');row.append(node('strong','',state.instances.find(i=>i.id===id)?.displayName||id),node('small','muted',t('Starting game…')));list.append(row);}
-   if(!count)list.append(node('div','ws-running-row',t('No instances running')));
+  const pending=launching.filter(id=>!running.some(r=>r.id===id));
+  const current=currentInstanceId();
+  const allIds=[...running.map(r=>r.id),...pending];
+  const count=allIds.length;
+  const visible=!!state.profile&&allIds.some(id=>id!==current);
+  q('#ws-running-count').textContent=String(count);
+  q('#ws-running-toggle').classList.toggle('hidden',!visible);
+  if(!visible)toggleRunning(false);
+  q('#ws-running-summary').textContent=running.length+' '+runningLabel('en juego','playing')+(pending.length?' · '+pending.length+' '+runningLabel('iniciando','starting'):'');
+  const list=q('#ws-running-list');
+  const rows=[...running].sort((a,b)=>a.startedAt-b.startedAt||a.id.localeCompare(b.id));
+  const signature=JSON.stringify([rows,pending,current]);
+  if(list.dataset.signature!==signature){
+   list.dataset.signature=signature;list.replaceChildren();
+   const build=(id,r)=>{
+    const instance=state.instances.find(i=>i.id===id);
+    const row=node('article','ws-running-row'),im=node('img'),main=node('div','ws-row-main'),actions=node('div','ws-row-actions');
+    im.src=instanceIconUrl({icon:r?.icon||instance?.icon});im.alt='';
+    const title=node('button','ws-running-name',r?.name||instance?.displayName||id);
+    title.type='button';title.addEventListener('click',()=>{toggleRunning(false);openPlayView(id).catch(e=>showToast(e.message||String(e),'error'));});
+    const status=node('span',r?'ws-running-status ws-running-live':'ws-running-status ws-running-pending',r?runningLabel('En juego','Playing'):runningLabel('Preparando','Preparing'));
+    main.append(title,status);
+    const meta=node('small','ws-running-meta',[r?.username,instance?.mcVersion?'Minecraft '+instance.mcVersion:null,current===id?runningLabel('Vista actual','Current view'):null].filter(Boolean).join(' · '));
+    if(meta.textContent)main.append(meta);
+    if(r){const time=node('small','ws-elapsed');time.dataset.started=String(r.startedAt);main.append(time);}
+    row.append(im,main,actions);
+    actions.append(btn('Logs',()=>runningAction(()=>window.sg.instances.openLog(id))),btn('Open folder',()=>runningAction(()=>window.sg.instances.openFolder(id))),btn('Stop',async()=>{if(await showConfirm('Minecraft will close right away. Anything not saved in your world may be lost.',{title:'Stop Minecraft?',confirmText:'Stop'})){await runningAction(()=>window.sg.instances.stop(id));}},'btn btn-ghost btn-small ws-running-stop'));
+    return row;
+   };
+   for(const r of rows)list.append(build(r.id,r));
+   for(const id of pending)list.append(build(id,null));
+   if(!count)list.append(node('p','ws-running-empty',t('No instances running')));
   }
-  list.querySelectorAll('.ws-elapsed').forEach(el=>el.textContent=t('Playing now')+' · '+elapsed(Number(el.dataset.started)));
+  list.querySelectorAll('.ws-elapsed').forEach(el=>{const n=Number(el.dataset.started);el.textContent=Number.isFinite(n)&&n>0?elapsed(n):'—';});
   const home=q('#ws-home-status');const labels=running.map(r=>(r.name||r.id)+' · '+(r.username||'')).filter(Boolean);if(home.dataset.labels!==JSON.stringify(labels)){home.dataset.labels=JSON.stringify(labels);home.replaceChildren(...labels.map(v=>node('span','ws-chip',v)));}
  }
  async function refresh(){const n=++seq;try{const [r,a]=await Promise.all([window.sg.instances.running(),window.sg.auth.listAccounts()]);if(n!==seq||!r.ok)return;running=r.running||[];launching=r.launching||[];if(a?.ok)savedAccounts=a.accounts||[];if(running.length)lastInstanceId=running.at(-1).id;renderRunning();}catch{}}
@@ -58,5 +86,5 @@
  function legal(name){const title={terms:'Terms of service',privacy:'Privacy policy',licenses:'Third-party licenses'}[name];if(!startModal(name,title))return;const data=t('Accounts')==='Cuentas'?esLegal[name]:legalContent[name];const content=node('div','ws-legal');for(const [h,p] of data){content.append(node('h3','',h),node('p','',p));}body().append(content);}
  function profileMenu(on){const menu=q('#ws-profile-menu');menu.classList.toggle('hidden',!on);q('#ws-profile').setAttribute('aria-expanded',String(on));if(!on)return;menu.replaceChildren();const head=node('div','ws-menu-head');head.append(avatar(state.profile?.name),node('strong','',state.profile?.name||'SG-Client'));menu.append(head);for(const [label,action] of [['Accounts',()=>accounts()],['Settings',()=>q('#nav-settings').click()],['Help & feedback',()=>support()],['About',()=>about()],['Sign out',()=>q('#btn-logout').click()]]){menu.append(btn(label,()=>{profileMenu(false);action();},'ws-menu-item'));}}
  function open(name){if(name==='accounts')accounts();else if(name==='support')support();else if(name==='about')about();else legal(name);}
- document.addEventListener('DOMContentLoaded',()=>{q('#ws-profile').addEventListener('click',()=>profileMenu(q('#ws-profile-menu').classList.contains('hidden')));document.addEventListener('click',e=>{if(!e.target.closest('#ws-profile,#ws-profile-menu'))profileMenu(false);});document.addEventListener('sg:view-change',()=>{profileMenu(false);renderRunning();});document.querySelectorAll('[data-ws-open]').forEach(b=>b.addEventListener('click',()=>open(b.dataset.wsOpen)));q('#ws-modal-close').addEventListener('click',close);q('#ws-modal').addEventListener('click',e=>{if(e.target===q('#ws-modal'))close();});document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(q('#confirm-modal').classList.contains('active'))return;if(modal)close();else {toggleRunning(false);profileMenu(false);}}if(e.key==='Tab'&&modal&&!q('#confirm-modal').classList.contains('active')){const nodes=[...q('#ws-modal').querySelectorAll('button:not(:disabled),select:not(:disabled),a[href]')].filter(x=>x.offsetParent!==null);if(!nodes.length)return;const first=nodes[0],last=nodes.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}}});q('#ws-running-toggle').addEventListener('click',()=>toggleRunning(q('#ws-running').classList.contains('hidden')));q('#ws-running-close').addEventListener('click',()=>toggleRunning(false));window.sg.instances.onLaunchProgress(()=>{setTimeout(refresh,150);});refresh();setInterval(refresh,2000);});
+ document.addEventListener('DOMContentLoaded',()=>{q('#ws-profile').addEventListener('click',()=>profileMenu(q('#ws-profile-menu').classList.contains('hidden')));document.addEventListener('click',e=>{if(!e.target.closest('#ws-profile,#ws-profile-menu'))profileMenu(false);if(!e.target.closest('#ws-running,#ws-running-toggle,#confirm-modal'))toggleRunning(false);});document.addEventListener('sg:view-change',()=>{profileMenu(false);toggleRunning(false);renderRunning();});document.querySelectorAll('[data-ws-open]').forEach(b=>b.addEventListener('click',()=>open(b.dataset.wsOpen)));q('#ws-modal-close').addEventListener('click',close);q('#ws-modal').addEventListener('click',e=>{if(e.target===q('#ws-modal'))close();});document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(q('#confirm-modal').classList.contains('active'))return;if(modal)close();else {toggleRunning(false);profileMenu(false);}}if(e.key==='Tab'&&modal&&!q('#confirm-modal').classList.contains('active')){const nodes=[...q('#ws-modal').querySelectorAll('button:not(:disabled),select:not(:disabled),a[href]')].filter(x=>x.offsetParent!==null);if(!nodes.length)return;const first=nodes[0],last=nodes.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}}});q('#ws-running-toggle').addEventListener('click',()=>toggleRunning(q('#ws-running').classList.contains('hidden')));q('#ws-running-close').addEventListener('click',()=>toggleRunning(false));let refreshTimer;window.sg.instances.onLaunchProgress(()=>{if(refreshTimer)return;refreshTimer=setTimeout(()=>{refreshTimer=null;refresh();},150);});refresh();setInterval(refresh,2000);});
 })();

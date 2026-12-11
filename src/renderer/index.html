@@ -15,7 +15,7 @@
       <span class="titlebar-logo"><span class="sg-mark" aria-hidden="true">SG</span><span class="titlebar-logo-word">SG-Client</span></span>
       <span class="titlebar-version" id="titlebar-version"></span>
     </div>
-    <div class="workspace-title-actions"><button id="ws-running-toggle" class="ws-title-btn hidden" type="button" aria-expanded="false">Running <span id="ws-running-count">0</span></button></div>
+    <div class="workspace-title-actions"><button id="ws-running-toggle" class="ws-title-btn hidden" type="button" aria-expanded="false" aria-controls="ws-running"><i class="ws-running-indicator" aria-hidden="true"></i>Running <span id="ws-running-count">0</span></button></div>
     <div class="titlebar-controls">
       <button id="btn-minimize" class="titlebar-btn" title="Minimize">&#8211;</button>
       <button id="btn-maximize" class="titlebar-btn" title="Maximize">&#9723;</button>
@@ -1145,7 +1145,7 @@
   </div>
 
   <section id="ws-profile-menu" class="ws-profile-menu hidden" aria-label="Profile menu"></section>
-  <section id="ws-running" class="ws-running hidden" aria-label="Running instances"><header><strong>Running instances</strong><button id="ws-running-close" class="ws-link" type="button">Close</button></header><div id="ws-running-list"></div></section>
+  <section id="ws-running" class="ws-running hidden" aria-label="Running instances"><header><div class="ws-running-heading"><strong>Running instances</strong><small id="ws-running-summary"></small></div><button id="ws-running-close" class="ws-running-close" type="button" aria-label="Close" title="Close">×</button></header><div id="ws-running-list"></div></section>
   <div id="ws-modal" class="modal-overlay"><section class="modal-box ws-modal" role="dialog" aria-modal="true" aria-labelledby="ws-modal-title"><header><div><span class="ws-kicker">SG-CLIENT</span><h2 id="ws-modal-title"></h2></div><button id="ws-modal-close" class="ws-close" type="button" aria-label="Close">×</button></header><div id="ws-modal-body"></div><p id="ws-modal-error" class="error-text" role="alert"></p></section></div>
   <script src="js/tauriBridge.js"></script>
   <script src="js/i18n.js"></script>
