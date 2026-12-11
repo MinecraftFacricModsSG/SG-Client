@@ -35,3 +35,13 @@ test('unported operations fail explicitly',async()=>{const {sg}=setup(async()=>{
 test('removed screenshot and analytics features are not exposed by native bridge',()=>{const {sg}=setup(()=>{});assert.equal(sg.screenshots,undefined);assert.equal(sg.analytics,undefined);});
 
 test('settings and maintenance reach native commands',async()=>{const {sg,calls}=setup(async(c)=>c==='java_status'?{installed:[]}:{});assert.equal((await sg.java.status()).ok,true);await sg.instances.repair('abc');assert.deepEqual(calls[1],['storage_clean',{action:'instance-cache',id:'abc'}]);});
+
+test('native transfer events preserve real network metrics and cache totals',async()=>{
+ let finish;const {sg,events}=setup(()=>new Promise(resolve=>{finish=resolve;}));const got=[];
+ const off=sg.instances.onLaunchProgress(p=>got.push(p));
+ const launching=sg.instances.play('test',{accountId:'abc'});
+ events.get('native-game-progress')({payload:{id:'test',stage:'Java',done:4,total:10,receivedBytes:2048,bytesPerSecond:1024,totalBytes:10000,verifiedBytes:6000,reusedBytes:4000,etaSeconds:4}});
+ assert.equal(got[0].bytesPerSecond,1024);assert.equal(got[0].receivedBytes,2048);assert.equal(got[0].verifiedBytes,6000);assert.equal(got[0].instanceId,'test');
+ events.get('native-cache-progress')({payload:{id:'other',done:1,total:2}});assert.equal(got.length,1);
+ finish();await launching;off();
+});

@@ -336,6 +336,7 @@ async function openPlayView(id) {
   const instance = await window.sg.instances.get(id);
   if (!instance) return;
 
+  if (progressInstanceId!==id) $('#progress-card').classList.add('hidden');
   state.playingInstance = instance;
 
   $('#play-name').textContent = instance.displayName;
