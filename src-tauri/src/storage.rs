@@ -20,7 +20,70 @@ fn safe_remove(path:&Path)->Result<u64,String>{
  let mut n=0u64;for e in fs::read_dir(path).map_err(|_|"Cannot read cache.")?{let e=e.map_err(|_|"Cannot read cache entry.")?;n=n.saturating_add(safe_remove(&e.path())?);}
  fs::remove_dir(path).map_err(|_|"Cannot remove cache directory.")?;Ok(n)
 }
-fn roots()->Result<PathBuf,String>{vault::root()}
+const DATA_DIRS:[&str;3]=["native-game","native-cache","native-instances"];
+pub fn data_root()->Result<PathBuf,String>{
+ let home=vault::root()?;let pointer=home.join("native-location.json");
+ let raw=match fs::read(&pointer){Ok(b)if b.len()<16384=>b,Err(e)if e.kind()==std::io::ErrorKind::NotFound=>return Ok(home),_=>return Err("Game folder setting is unreadable.".into())};
+ let v:Value=serde_json::from_slice(&raw).map_err(|_|"Game folder setting is invalid.")?;
+ let p=PathBuf::from(v["path"].as_str().ok_or("Game folder is invalid.")?);
+ if !p.is_absolute(){return Err("Game folder is invalid.".into());}
+ let m=fs::symlink_metadata(&p).map_err(|_|"The selected game drive is unavailable.")?;
+ if !plain(&m)||!m.is_dir()||!p.join(".sg-native-data").is_file(){return Err("The selected game folder is unavailable.".into());}Ok(p)
+}
+fn roots()->Result<PathBuf,String>{data_root()}
+fn default_location(path:&Path)->bool{vault::root().map(|home|path==home||path.parent()==Some(home.as_path())&&path.file_name().and_then(|n|n.to_str()).is_some_and(|s|s.starts_with("native-data-"))).unwrap_or(false)}
+fn copy_verified(src:&Path,dest:&Path,app:&tauri::AppHandle,done:&mut u64,total:u64)->Result<(),String>{
+ use std::io::{Read,Write};use sha2::{Sha256,Digest};use tauri::Emitter;
+ let m=fs::symlink_metadata(src).map_err(|_|"Source folder unavailable.")?;
+ if !plain(&m){return Err("Links and reparse points are not copied.".into());}
+ if m.is_dir(){fs::create_dir(dest).map_err(|_|"Destination folder unavailable.")?;for e in fs::read_dir(src).map_err(|_|"Source folder unavailable.")?{let e=e.map_err(|_|"Source entry unavailable.")?;copy_verified(&e.path(),&dest.join(e.file_name()),app,done,total)?;}return Ok(());}
+ if !m.is_file(){return Err("Unsupported file type.".into());}
+ let mut input=fs::File::open(src).map_err(|_|"Source file unavailable.")?;
+ let mut out=fs::OpenOptions::new().create_new(true).write(true).open(dest).map_err(|_|"Destination file unavailable.")?;
+ let mut b=vec![0u8;1024*1024];let mut h=Sha256::new();let mut n=0u64;
+ loop{let count=input.read(&mut b).map_err(|_|"Read failed.")?;if count==0{break;}h.update(&b[..count]);out.write_all(&b[..count]).map_err(|_|"Write failed (check disk space).")?;n+=count as u64;*done=done.saturating_add(count as u64);let _=app.emit("native-data-progress",json!({"copied":*done,"totalBytes":total}));}
+ out.sync_all().map_err(|_|"Could not flush copied file.")?;drop(out);
+ let after=fs::symlink_metadata(src).map_err(|_|"Source file changed.")?;
+ if n!=m.len()||after.len()!=m.len()||after.modified().ok()!=m.modified().ok(){return Err("Source file changed during copying.".into());}
+ let mut verify=fs::File::open(dest).map_err(|_|"Copied file unavailable.")?;let mut actual=Sha256::new();loop{let count=verify.read(&mut b).map_err(|_|"Verification failed.")?;if count==0{break;}actual.update(&b[..count]);}
+ if actual.finalize()!=h.finalize(){return Err("Copied file failed verification.".into());}Ok(())
+}
+#[tauri::command]
+pub async fn storage_move(app:tauri::AppHandle,state:State<'_,AuthState>,games:State<'_,GameState>,reset:bool)->Result<Value,String>{
+ use tauri_plugin_dialog::DialogExt;
+ let _g=state.operation.try_lock().map_err(|_|"Another operation is running.")?;
+ if games.has_jobs(){return Err("Close Minecraft before changing the game folder.".into());}
+ let from=data_root()?;let home=vault::root()?;
+ let parent=if reset{home.clone()}else{
+  let a=app.clone();let p=tokio::task::spawn_blocking(move||a.dialog().file().blocking_pick_folder()).await.map_err(|_|"Selection interrupted.")?;
+  let Some(p)=p else{return Ok(json!({"canceled":true}));};p.into_path().map_err(|_|"Invalid destination.")?
+ };
+ if reset&&default_location(&from){return Ok(json!({"canceled":true}));}
+ tokio::task::spawn_blocking(move||{
+  fs::create_dir_all(&home).map_err(|_|"Settings folder unavailable.")?;
+  let source=fs::canonicalize(&from).map_err(|_|"Source folder unavailable.")?;let parent=fs::canonicalize(parent).map_err(|_|"Destination folder unavailable.")?;
+  let m=fs::symlink_metadata(&parent).map_err(|_|"Destination unavailable.")?;
+  if !plain(&m)||!m.is_dir(){return Err("Invalid destination folder.".into());}
+  let old_default=fs::canonicalize(&home).map_err(|_|"Settings folder unavailable.")?;
+  // Selecting an inner game folder would create a recursive copy.
+  if parent.starts_with(&source)&&parent!=old_default{return Err("Choose a folder outside the current game directory.".into());}
+  let target=parent.join(format!("native-data-{:016x}",rand::random::<u64>()));
+  for name in DATA_DIRS{if target.starts_with(source.join(name)){return Err("Destination is inside game data.".into());}}
+  fs::create_dir(&target).map_err(|_|"Could not create destination folder.")?;
+  let result=(||{
+   let total=DATA_DIRS.iter().map(|name|size(&source.join(name))).fold(0u64,u64::saturating_add);let mut copied=0u64;
+   for name in DATA_DIRS{let p=source.join(name);match fs::symlink_metadata(&p){Ok(_)=>copy_verified(&p,&target.join(name),&app,&mut copied,total)?,Err(e)if e.kind()==std::io::ErrorKind::NotFound=>{},Err(_)=>return Err("Source folder unavailable.".into())}}
+   if total!=copied{return Err("Game data changed during copying.".into());}
+   fs::write(target.join(".sg-native-data"),b"SG-Client native data v1").map_err(|_|"Could not mark destination.")?;
+   let pointer=home.join("native-location.json");let tmp=pointer.with_extension("part");
+   fs::write(&tmp,json!({"path":target.to_string_lossy()}).to_string()).map_err(|_|"Could not save location.")?;
+   fs::rename(tmp,pointer).map_err(|_|"Could not activate new location.")?;
+   Ok(json!({"to":target.to_string_lossy(),"from":from.to_string_lossy(),"backupPreserved":true}))
+  })();
+  // Never remove the source or overwrite existing user data, even on success.
+  if result.is_err(){let _=safe_remove(&target);}result
+ }).await.map_err(|_|"Game folder copy interrupted.")?
+}
 fn children(p:&Path)->Vec<String>{fs::read_dir(p).ok().into_iter().flatten().filter_map(Result::ok).filter_map(|e|{let m=fs::symlink_metadata(e.path()).ok()?;if !plain(&m)||!m.is_dir(){return None;}let id=e.file_name().into_string().ok()?;instances::valid_id(&id).then_some(id)}).collect()}
 #[tauri::command]
 pub async fn storage_usage(state:State<'_,AuthState>)->Result<Value,String>{
@@ -33,11 +96,11 @@ pub async fn storage_usage(state:State<'_,AuthState>)->Result<Value,String>{
  let mut ids=children(&ir);ids.extend(children(&cr));ids.sort();ids.dedup();
  let mut rows=Vec::new();let mut sum=0u64;let mut logs=size(&root.join("logs"));let mut cache=0u64;
  for id in ids{let p=ir.join(&id);let c=size(&cr.join(&id));let worlds=size(&p.join("saves"));let l=size(&p.join("logs"))+size(&p.join("crash-reports"));logs=logs.saturating_add(l);let n=size(&p);sum=sum.saturating_add(n);cache=cache.saturating_add(c);rows.push(json!({"id":id,"name":names.get(&id).cloned().unwrap_or(id.clone()),"total":n+c,"saves":worlds,"cache":c,"orphan":false}));}
- Ok(json!({"usage":{"dataRoot":root.to_string_lossy(),"total":assets+libraries+versions+java+installers+cache+sum+size(&root.join("logs")),"shared":{"assets":assets,"libraries":libraries,"versions":versions,"java":java,"cache":installers},"instances":rows,"reclaimable":{"orphans":0,"logs":logs,"cache":cache}},"isDefaultLocation":true}))
+ Ok(json!({"usage":{"dataRoot":root.to_string_lossy(),"total":assets+libraries+versions+java+installers+cache+sum+size(&root.join("logs")),"shared":{"assets":assets,"libraries":libraries,"versions":versions,"java":java,"cache":installers},"instances":rows,"reclaimable":{"orphans":0,"logs":logs,"cache":cache}},"isDefaultLocation":default_location(&root)}))
  }).await.map_err(|_|"Storage calculation interrupted.")?
 }
 #[tauri::command]
-pub fn storage_location()->Result<Value,String>{Ok(json!({"path":roots()?.to_string_lossy(),"isDefault":true}))}
+pub fn storage_location()->Result<Value,String>{let p=roots()?;Ok(json!({"path":p.to_string_lossy(),"isDefault":default_location(&p)}))}
 #[tauri::command]
 pub fn storage_open()->Result<(),String>{let p=roots()?;fs::create_dir_all(&p).map_err(|_|"Folder unavailable.")?;tauri_plugin_opener::open_path(p.to_string_lossy().as_ref(),None::<&str>).map_err(|_|"Could not open folder.".into())}
 #[tauri::command]

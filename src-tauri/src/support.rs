@@ -32,7 +32,7 @@ pub async fn support_save_logs(app:AppHandle,id:Option<String>)->Result<Value,St
  let mut files=vec![("system.txt",system_text()?),
  ("README.txt","Filtered local diagnostics. Review before sharing; game mods can log personal information. No automatic upload.\n".to_owned())];
  if let Some(id)=id{
-  let root=vault::root()?.join("native-instances").join(id);
+  let root=crate::storage::data_root()?.join("native-instances").join(id);
   for (name,rel) in [("minecraft/latest.log","logs/latest.log"),("launcher/last.txt","sg-preview-last.txt")]{
    if let Some(t)=safe_tail(&root.join(rel),512*1024){files.push((name,t));}
   }

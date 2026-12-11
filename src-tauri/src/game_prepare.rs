@@ -275,7 +275,7 @@ pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prep
  let lv=i["loaderVersion"].as_str().or_else(||i["fabricVersion"].as_str()).unwrap_or("");
  if !["vanilla","fabric","forge","neoforge"].contains(&loader){return Err("Loader no admitido.".into());}
  if loader!="vanilla"{version(lv)?;}
- let root=vault::root()?.join("native-game");fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear directorio de juego.")?;
+ let root=crate::storage::data_root()?.join("native-game");fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear directorio de juego.")?;
  if !fs::symlink_metadata(&root).await.map_err(|_|"Directorio no disponible.")?.file_type().is_dir(){return Err("Directorio de juego no seguro.".into());}
  let v=vanilla(&c,mc).await?;
  let custom=crate::java_settings::custom(v.pointer("/javaVersion/majorVersion").and_then(Value::as_u64).unwrap_or(8)).await?;

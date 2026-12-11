@@ -13,6 +13,7 @@ const launchedHere=new Set();
 async function account(command,args){try{const s=await invoke(command,args);const profile=s.accounts.find(a=>a.id===s.activeId);return s.signedIn&&profile?{ok:true,profile,permissions:s.permissions}:{ok:false,error:s.prepared?'No hay una sesión activa.':'Importa las cuentas desde Electron antes de usar esta alpha.'};}catch(e){const msg=String(e);return {ok:false,error:msg,banned:msg.includes('bloqueados por SG-Client'),offline:!msg.includes('bloqueados por SG-Client')};}}
 // No Minecraft process events are emitted by this alpha. Cache progress is separate.
 function subscribe(channel,cb){
+ if(channel==='data:move-progress'){let off,done=false;window.__TAURI__.event.listen('native-data-progress',e=>cb(e.payload)).then(f=>{if(done)f();else off=f;}).catch(()=>{});return()=>{done=true;off?.();};}
  if(channel==='mrpack:progress'){let off,done=false;window.__TAURI__.event.listen('native-mrpack-progress',e=>cb(e.payload)).then(f=>{if(done)f();else off=f;}).catch(()=>{});return()=>{done=true;off?.();};}
  if(channel==='update:installing'){let off,done=false;window.__TAURI__.event.listen('native-update-progress',e=>cb(e.payload)).then(f=>{if(done)f();else off=f;}).catch(()=>{});return()=>{done=true;off?.();};}
  if(channel!=='launch:progress')return()=>{};
@@ -52,6 +53,7 @@ async function dispatch(channel,...args){
  case 'java:pick-executable':return wrap(()=>invoke('java_pick'));
  case 'java:test':return wrap(()=>invoke('java_test',{path:args[0]}));
  case 'storage:usage':return wrap(()=>invoke('storage_usage'));
+ case 'data:move':return wrap(()=>invoke('storage_move',{reset:args[0]?.reset===true}));
  case 'data:location':return wrap(()=>invoke('storage_location'));
  case 'storage:clean':return wrap(()=>invoke('storage_clean',{action:args[0],id:args[1]??null}));
  case 'instances:repair':return wrap(()=>invoke('storage_clean',{action:'instance-cache',id:args[0]}));

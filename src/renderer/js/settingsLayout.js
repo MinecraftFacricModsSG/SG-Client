@@ -20,7 +20,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  const syncPresets=()=>[...presets.children].forEach((b,i)=>{b.hidden=[2,4,6,8,12,16][i]*1024>Number(range.max);});
  new MutationObserver(syncPresets).observe(range,{attributes:true,attributeFilter:['max']});syncPresets();
  if(window.sg?.nativePreview){
-  for(const [id,msg] of [['settings-lan-sharing','LAN sharing is not available in this preview.'],['settings-auto-report','Automatic crash uploads are not available yet. Manual reports remain available.'],['settings-force-gpu','Use Windows graphics settings to select a dedicated GPU.'],['btn-storage-move','Moving the game directory is not yet supported.'],['btn-storage-reset','Moving the game directory is not yet supported.']]){
+  for(const [id,msg] of [['settings-lan-sharing','LAN sharing is not available in this preview.'],['settings-auto-report','Automatic crash uploads are not available yet. Manual reports remain available.'],['settings-force-gpu','Use Windows graphics settings to select a dedicated GPU.']]){
    const el=document.getElementById(id);if(!el)continue;el.disabled=true;if(el.type==='checkbox')el.checked=false;el.title=tr(msg);if(el.type==='checkbox'){const n=document.createElement('p');n.className='sg-native-note';n.textContent=tr(msg);el.closest('label').after(n);}
   }
   const orphan=document.getElementById('btn-storage-orphans');if(orphan)orphan.hidden=true;

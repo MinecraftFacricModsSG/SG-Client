@@ -546,7 +546,7 @@
   }
 
   async function moveData(reset) {
-    if (!reset && !(await showConfirm(t('Choose a folder on another drive. SG-Client copies everything there, checks it, and then deletes the old copy. This can take a while.'), { title: t('Move game folder'), confirmText: t('Choose folder') }))) return;
+    if (!reset && !(await showConfirm(t(window.sg.nativePreview?'Choose a folder on another drive. SG-Client verifies the copy and keeps the old files as a backup. This can take a while.':'Choose a folder on another drive. SG-Client copies everything there, checks it, and then deletes the old copy. This can take a while.'), { title: t('Move game folder'), confirmText: t('Choose folder') }))) return;
     q('#storage-move-progress').classList.remove('hidden');
     q('#storage-move-fill').style.width = '0%';
     q('#storage-move-text').textContent = t('Moving files…');

@@ -38,7 +38,7 @@ pub async fn java_pick(app:AppHandle)->Result<Value,String>{
 }
 #[tauri::command]
 pub async fn java_status()->Result<Value,String>{
- let root=vault::root()?.join("native-game/runtimes");let mut rows=Vec::new();
+ let root=crate::storage::data_root()?.join("native-game/runtimes");let mut rows=Vec::new();
  if let Ok(mut d)=tokio::fs::read_dir(root).await{while let Some(e)=d.next_entry().await.map_err(|_|"Java folder unavailable.")?{
   if !e.file_type().await.map_err(|_|"Java folder unavailable.")?.is_dir(){continue;}
   let exe=e.path().join("bin/java.exe");if !exe.is_file(){continue;}

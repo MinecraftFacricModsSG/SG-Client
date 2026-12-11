@@ -37,7 +37,7 @@ struct Stage{root:PathBuf,owned:Vec<PathBuf>}
 impl Drop for Stage{
  fn drop(&mut self){for path in self.owned.iter().rev(){if path.starts_with(&self.root){let _=std::fs::remove_dir_all(path);}}}
 }
-fn local_root(id:&str)->Result<PathBuf,String>{if !instances::valid_id(id){return Err("Instancia inválida.".into());}Ok(vault::root()?.join("native-instances").join(id))}
+fn local_root(id:&str)->Result<PathBuf,String>{if !instances::valid_id(id){return Err("Instancia inválida.".into());}Ok(crate::storage::data_root()?.join("native-instances").join(id))}
 async fn stage_dirs(id:&str)->Result<Stage,String>{
  let root=local_root(id)?;let copy_root=root.clone();let copy_id=id.to_owned();tokio::task::spawn_blocking(move||crate::legacy_data::migrate_instance(&copy_id,&copy_root)).await.map_err(|_|"Migración interrumpida.")??;fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear instancia de prueba.")?;
  if !fs::symlink_metadata(&root).await.map_err(|_|"Instancia no disponible.")?.file_type().is_dir(){return Err("Carpeta de instancia insegura.".into());}
@@ -80,7 +80,7 @@ fn unzip(buf:&[u8],dest:&Path,natives:bool)->Result<(),String>{
 }
 async fn materialize(id:&str,stage:&Stage,manifest:&Value,key:&[u8],loader:&str)->Result<(),String>{
  let rows=manifest["files"].as_array().ok_or("Manifiesto inválido.")?;
- let cache=vault::root()?.join("native-cache").join(id);
+ let cache=crate::storage::data_root()?.join("native-cache").join(id);
  let mut paths=HashSet::new();
  for row in rows{
   let raw=row["path"].as_str().ok_or("Archivo sin ruta.")?;

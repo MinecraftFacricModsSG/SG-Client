@@ -108,7 +108,7 @@ pub async fn prepare_cache(app:AppHandle,state:tauri::State<'_,AuthState>,id:Str
 }
 pub async fn sync_manifest(app:&AppHandle,client:&Client,id:&str,m:&Value,key:Vec<u8>)->Result<Value,String>{
  let entries=files(m)?;
- let key=Arc::new(key);let dir=vault::root()?.join("native-cache").join(id);
+ let key=Arc::new(key);let dir=crate::storage::data_root()?.join("native-cache").join(id);
  tokio::fs::create_dir_all(&dir).await.map_err(|_|"No se pudo crear caché nativa.")?;
  let old=legacy_cache(id);let total=entries.len();let mut iter=entries.into_iter();
  let mut tasks=tokio::task::JoinSet::new();let mut p=Progress{id:id.to_owned(),done:0,total,reused:0,downloaded:0};

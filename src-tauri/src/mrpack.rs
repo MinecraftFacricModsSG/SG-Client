@@ -131,7 +131,7 @@ pub async fn mrpack_export(app:AppHandle,state:tauri::State<'_,AuthState>,id:Str
  let app2=app.clone();let picked=tokio::task::spawn_blocking(move||app2.dialog().file().add_filter("Modrinth modpack",&["mrpack"]).set_file_name("SG-Client.mrpack").blocking_save_file()).await.map_err(|_|"Selección interrumpida.")?;
  let Some(dest)=picked else{return Ok(json!({"canceled":true}));};let dest=dest.into_path().map_err(|_|"Ruta inválida.")?;
  let mut key=vec![];if !rows.is_empty(){let k=auth::json_response(get(&format!("/api/instances/{id}/encryption-key")),"Clave").await?;key=hex::decode(k["key"].as_str().ok_or("Clave inválida.")?).map_err(|_|"Clave inválida.")?;if key.len()!=32{return Err("Clave inválida.".into());}cache_sync::sync_manifest(&app,&c,&id,&m,key.clone()).await?;}
- let rows=rows.clone();let total=rows.len();let root=vault::root()?.join("native-cache").join(&id);
+ let rows=rows.clone();let total=rows.len();let root=crate::storage::data_root()?.join("native-cache").join(&id);
  tokio::task::spawn_blocking(move||{
   let mut deps=json!({"minecraft":i["mcVersion"]});
   let loader=i["loader"].as_str().unwrap_or(if i["fabricVersion"].as_str().is_some_and(|s|!s.is_empty()){"fabric"}else{"vanilla"});
