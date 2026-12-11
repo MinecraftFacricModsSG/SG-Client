@@ -1,6 +1,8 @@
 name: SG-Client signed Windows distribution (artifacts only)
 on:
   workflow_dispatch:
+  push:
+    branches: [dev/rust-tauri]
 permissions:
   contents: read
 concurrency:
@@ -8,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   native:
-    if: github.ref == 'refs/heads/dev/rust-tauri'
+    if: github.ref == 'refs/heads/dev/rust-tauri' && vars.SG_NATIVE_UPDATER_PUBLIC_KEY != '' && vars.SG_BRIDGE_PUBLIC_KEY != ''
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5

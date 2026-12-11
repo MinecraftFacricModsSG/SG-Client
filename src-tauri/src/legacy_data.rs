@@ -5,11 +5,17 @@ fn safe(m:&fs::Metadata)->bool{
  !m.file_type().is_symlink()&&(m.is_file()||m.is_dir())
 }
 fn exists(p:&Path)->io::Result<bool>{match fs::symlink_metadata(p){Ok(m)if safe(&m)=>Ok(true),Ok(_)=>Err(io::Error::new(io::ErrorKind::InvalidData,"unsafe path")),Err(e)if e.kind()==io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e)}}
+fn hash_file(path:&Path)->io::Result<[u8;32]>{
+ use sha2::{Digest,Sha256};use std::io::Read;
+ let mut f=fs::File::open(path)?;let mut b=[0u8;65536];let mut h=Sha256::new();
+ loop{let n=f.read(&mut b)?;if n==0{break;}h.update(&b[..n]);}
+ Ok(h.finalize().into())
+}
 fn copy(src:&Path,dst:&Path)->io::Result<()>{
  let m=fs::symlink_metadata(src)?;
  if !safe(&m){return Err(io::Error::new(io::ErrorKind::InvalidData,"unsafe source"));}
  if m.is_dir(){fs::create_dir(dst)?;for entry in fs::read_dir(src)?{let entry=entry?;if entry.file_name()=="session.lock"{continue;}copy(&entry.path(),&dst.join(entry.file_name()))?;}}
- else{let n=fs::copy(src,dst)?;let after=fs::symlink_metadata(src)?;if n!=m.len()||after.len()!=m.len()||after.modified()?!=m.modified()?{return Err(io::Error::new(io::ErrorKind::InvalidData,"source changed"));}}
+ else{let expected=hash_file(src)?;let n=fs::copy(src,dst)?;let after=fs::symlink_metadata(src)?;if !safe(&after)||n!=m.len()||after.len()!=m.len()||after.modified()?!=m.modified()?||hash_file(dst)?!=expected{return Err(io::Error::new(io::ErrorKind::InvalidData,"source changed or copy verification failed"));}}
  Ok(())
 }
 fn migrate(src:&Path,dst:&Path)->io::Result<()>{

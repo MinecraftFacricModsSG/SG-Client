@@ -10,3 +10,11 @@ Thumbs.db
 /src-tauri/target/
 /src-tauri/gen/
 /src-tauri/icons/
+
+# Generated release/signing material (never commit private keys)
+/src-tauri/release-signing.json
+/src/main/native-bridge-public.pem
+/native-distribution/
+*.key
+*.key.pub
+bridge-private.pem
