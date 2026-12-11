@@ -1,6 +1,8 @@
 name: Native macOS and Linux compile checks (no release)
 on:
   workflow_dispatch:
+  push:
+    branches: [dev/rust-tauri]
 permissions:
   contents: read
 jobs:
