@@ -65,7 +65,7 @@ async function handoff(exe,m,dir){
  try{
   for(let i=0;i<480&&!exited;i++){
    await new Promise(r=>setTimeout(r,250));
-   try{const v=JSON.parse(await fsp.readFile(ack,'utf8'));if(v.nonce===nonce&&v.version===m.version){await new Promise(r=>setTimeout(r,1000));if(exited)return false;child.unref();return true;}}catch{}
+   try{const v=JSON.parse(await fsp.readFile(ack,'utf8'));if(v.nonce===nonce&&v.version===m.version){await new Promise(r=>setTimeout(r,1000));if(exited)return false;child.unref();return nonce;}}catch{}
   }
   // If it did not confirm startup, keep the old launcher available.
   if(!exited)child.kill();return false;
@@ -119,9 +119,10 @@ async function runNativeBridge(app,log=()=>{},progress=()=>{}){
    if(!await matches(exe,m.exeSha256))throw Error('Installed executable does not match signed manifest');
   }
   step('handoff','Opening and validating new launcher…');
-  if(!await handoff(exe,m,data))throw Error('Native client did not confirm startup');
+  const nonce=await handoff(exe,m,data);
+  if(!nonce)throw Error('Native client did not confirm startup');
   try{repairNativeShortcuts(app,exe);}catch(e){log('Shortcut repair deferred; native cleanup will retry. '+String(e.message).slice(0,120));}
-  await fsp.writeFile(path.join(data,'bridge-complete.json'),JSON.stringify({version:m.version,completedAt:Date.now()}));
+  await fsp.writeFile(path.join(data,'bridge-complete.json'),JSON.stringify({version:m.version,completedAt:Date.now(),nonce}));
   await fsp.rm(path.join(data,'bridge-installer-'+m.sha256.toLowerCase()+'.exe'),{force:true}).catch(()=>{});
   log('Native migration confirmed; original Electron installation retained. Total '+(Date.now()-started)+'ms');return true;
  }catch(e){log('Native bridge unavailable; preserving Electron fallback. Stage='+stage+' elapsed='+ (Date.now()-started)+'ms '+String(e.message).replace(/https?:\/\/\S+/g,'[url]').slice(0,160));progress('Migration unavailable. Opening your current launcher…');return false;}

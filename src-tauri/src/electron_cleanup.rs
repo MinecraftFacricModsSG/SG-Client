@@ -36,10 +36,33 @@ pub async fn cleanup_electron(app:AppHandle)->Result<bool,String>{
         note(&root,"Cleanup check started");
         macro_rules! defer { ($reason:expr) => {{note(&root,$reason);return Ok(false);}}; }
         if crate::native_update::signing_key().is_none(){defer!("Deferred: unsigned build");}
-        if std::env::args().any(|s|s.starts_with("--bridge-ready=")){defer!("Deferred: migration handoff");}
+        let handoff=std::env::args().find_map(|s|s.strip_prefix("--bridge-ready=").map(str::to_owned));
+        if handoff.as_ref().is_some_and(|n|n.len()!=32||!n.bytes().all(|b|b.is_ascii_hexdigit())){defer!("Deferred: invalid migration handoff");}
         if root.join("electron-cleanup-complete.json").is_file(){defer!("Already completed");}
-        let Ok(raw)=std::fs::read(root.join("bridge-complete.json")) else{defer!("Deferred: missing migration marker");};
-        let record:serde_json::Value=serde_json::from_slice(&raw).map_err(|_|{note(&root,"Deferred: invalid migration marker");"Registro de migración inválido."})?;
+        // During the first native startup, the bridge writes its completion record
+        // only after it has verified the native acknowledgement. Wait for that
+        // exact nonce rather than requiring a second native launch.
+        let marker=root.join("bridge-complete.json");
+        let record=if let Some(nonce)=handoff.as_ref(){
+            note(&root,"Waiting for migration handoff completion");
+            let wait=async {
+                loop {
+                    if let Ok(raw)=std::fs::read(&marker){
+                        if let Ok(v)=serde_json::from_slice::<serde_json::Value>(&raw){
+                            if v["nonce"].as_str()==Some(nonce.as_str()) && v["version"].as_str()==Some(env!("CARGO_PKG_VERSION")) && v["completedAt"].as_u64().unwrap_or(0)>0{return v;}
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+            };
+            match tokio::time::timeout(std::time::Duration::from_secs(30),wait).await{
+                Ok(v)=>{note(&root,"Migration handoff confirmed on first startup");v},
+                Err(_)=>{defer!("Deferred: migration handoff not confirmed");}
+            }
+        }else{
+            let Ok(raw)=std::fs::read(&marker) else{defer!("Deferred: missing migration marker");};
+            serde_json::from_slice::<serde_json::Value>(&raw).map_err(|_|{note(&root,"Deferred: invalid migration marker");"Registro de migración inválido."})?
+        };
         if !record["version"].as_str().is_some_and(|s|s.starts_with("2.")) || record["completedAt"].as_u64().unwrap_or(0)==0{defer!("Deferred: invalid migration record");}
         let local=std::env::var_os("LOCALAPPDATA").ok_or("LocalAppData no disponible.")?;
         let expected=std::path::PathBuf::from(local).join("SG-Client Native").join("sg-client.exe");

@@ -26,3 +26,12 @@ test('completion marker follows uninstall and shortcut repair', () => {
   assert.match(rust, /migration handoff/);
   assert.match(rust, /unsigned build/);
 });
+
+test('first Windows startup waits for the exact bridge nonce before scheduling cleanup',()=>{
+ const bridge=read('src/main/nativeBridge.js');
+ assert.match(bridge,/completedAt:Date.now\(\),nonce/);
+ assert.match(rust,/v\["nonce"\].as_str\(\)==Some\(nonce.as_str\(\)\)/);
+ assert.match(rust,/Migration handoff confirmed on first startup/);
+ assert.ok(rust.indexOf('Migration handoff confirmed on first startup')<rust.indexOf('Cleanup worker scheduled for normal exit'));
+ assert.ok(ps.indexOf('Migration confirmation missing')<ps.indexOf('Start-Process -FilePath $uninstaller'));
+});

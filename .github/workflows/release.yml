@@ -196,7 +196,13 @@ jobs:
             exe="$bundle/Contents/MacOS/sg-client"
             codesign --verify --deep --strict --verbose=2 "$bundle"
             case '${{ matrix.target }}' in darwin-x64) test "$(lipo -archs "$exe")" = x86_64;; darwin-arm64) test "$(lipo -archs "$exe")" = arm64;; *) exit 1;; esac
-            if spctl --assess --type execute "$bundle"; then echo 'macOS Gatekeeper assessment passed' > native-distribution/macos-signing-status.txt; else echo 'macOS Gatekeeper assessment not passed; NOT approved for distribution' > native-distribution/macos-signing-status.txt; fi
+            if spctl --assess --type execute "$bundle"; then
+              echo 'macOS Gatekeeper assessment passed' > native-distribution/macos-signing-status.txt
+            elif codesign -dv --verbose=4 "$bundle" 2>&1 | grep -q 'Signature=adhoc'; then
+              echo 'macOS ad-hoc signature verified; NOT notarized' > native-distribution/macos-signing-status.txt
+            else
+              echo 'macOS Gatekeeper assessment not passed; NOT approved for distribution' > native-distribution/macos-signing-status.txt
+            fi
             node scripts/native-unix-manifests.js '${{ matrix.target }}' "$pkg" "$exe" "$pkg.sig" native-distribution
             cp "$b"/dmg/*.dmg native-distribution/
           else
@@ -292,4 +298,5 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
           SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
           SG_RELEASE_APPROVED: ${{ vars.SG_RELEASE_APPROVED }}
+          SG_MAC_ADHOC_APPROVED: ${{ vars.SG_MAC_ADHOC_APPROVED }}
         run: node scripts/publish-approved-release.js candidates

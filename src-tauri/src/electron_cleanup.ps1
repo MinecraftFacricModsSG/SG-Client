@@ -57,6 +57,52 @@ try {
     # Give a normal update/relaunch time to start; defer rather than interrupt it.
     Start-Sleep -Seconds 3
     if (Get-CimInstance Win32_Process | Where-Object { $_.Name -ieq 'sg-client.exe' }) { Note 'Deferred: launcher active'; return }
+    $migration = Join-Path $root 'bridge-complete.json'
+    Assert-PlainPath $migration
+    $record = Get-Content -LiteralPath $migration -Raw | ConvertFrom-Json
+    if ($record.version -notmatch '^2\.\d+\.\d+
+    Assert-PlainPath $native
+    if (!(Test-Path -LiteralPath $native -PathType Leaf)) { throw 'Native missing' }
+    Assert-PlainPath $legacy
+    if (Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($legacy + '\', [StringComparison]::OrdinalIgnoreCase) }) { throw 'Electron still running' }
+    # Only the exact per-user Electron product is eligible. No generic registry command execution.
+    if (Test-Path -LiteralPath $reg) {
+        $entry = Get-ItemProperty -LiteralPath $reg
+        if ($entry.DisplayName -ne 'SG-Client' -or $entry.DisplayVersion -notmatch '^1\.\d+\.\d+$' -or $entry.QuietUninstallString -ne ('"' + $uninstaller + '" /currentuser /S')) { throw 'Unexpected Electron registration' }
+        Assert-PlainPath $uninstaller
+        if (!(Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Uninstaller missing' }
+        Assert-PlainTree $legacy
+        Note 'Starting legacy uninstaller'
+        try {
+            $p = Start-Process -FilePath $uninstaller -ArgumentList '/currentuser /S' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw 'Uninstaller failed' }
+            if (Test-Path -LiteralPath $reg) { throw 'Electron registration remains' }
+            if (Test-Path -LiteralPath (Join-Path $legacy 'SG-Client.exe')) { throw 'Electron executable remains' }
+        } finally { Repair-Shortcuts }
+    } elseif (Test-Path -LiteralPath $legacy) { throw 'Unregistered Electron directory; manual review required' }
+    Repair-Shortcuts
+    Note 'Shortcuts repaired'
+    # Never remove Roaming, game, instances, session.dat, or Preview data.
+    $cache = Join-Path $env:LOCALAPPDATA 'sg-client-updater'
+    if (Test-Path -LiteralPath $cache) {
+        Assert-PlainTree $cache
+        Remove-Item -LiteralPath $cache -Recurse -Force
+        Note 'Legacy updater cache removed'
+    }
+    $tmp = $marker + '.part'
+    Assert-PlainPath $tmp
+    @{version=$cleanupVersion;completed=$true} | ConvertTo-Json -Compress | Set-Content -LiteralPath $tmp -Encoding Ascii
+    Move-Item -LiteralPath $tmp -Destination $marker -Force
+    Note 'Electron cleanup completed'
+} catch {
+    # Error text is local only; no tokens or account data are inspected by this worker.
+    Note ('Cleanup deferred: ' + $_.Exception.Message)
+    exit 1
+} finally {
+    if ($owned) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
+}
+ -or !$record.completedAt) { throw 'Migration confirmation missing' }
     Note 'Launcher closed; checking legacy installation'
     Assert-PlainPath $native
     if (!(Test-Path -LiteralPath $native -PathType Leaf)) { throw 'Native missing' }

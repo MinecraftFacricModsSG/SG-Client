@@ -37,6 +37,7 @@ async function scenario(mode){
   const result=await module.exports.runNativeBridge(fakeApp,x=>logs.push(x));
   assert.equal(await fsp.readFile(old,'utf8'),'synthetic legacy data');
   assert.equal(fs.existsSync(path.join(data,'bridge-complete.json')),result);
+  if(result){const record=JSON.parse(await fsp.readFile(path.join(data,'bridge-complete.json'),'utf8'));assert.match(record.nonce,/^[a-f0-9]{32}$/);assert.equal(record.version,manifest.version);}
   assert.equal((await fsp.readdir(temp)).some(x=>x.startsWith('sg-native-bridge-')),false);
   return {result,installs,launches,exported,logs};
  }finally{await fsp.rm(temp,{recursive:true,force:true});}
