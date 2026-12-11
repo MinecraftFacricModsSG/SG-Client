@@ -1,0 +1,124 @@
+//! Downloads managed files to a separate, encrypted native preview cache.
+use crate::{auth::{self,AuthState},cache_crypto,instances,vault,API};
+use serde::Serialize;
+use serde_json::Value;
+use reqwest::{Client,Url};
+use std::{collections::HashSet,path::{Path,PathBuf},sync::Arc,time::Duration};
+use tauri::{AppHandle,Emitter};
+const MAX_FILE:u64=128*1024*1024;
+const MAX_MANIFEST:usize=20000;
+const WORKERS:usize=2;
+#[derive(Clone)]
+struct File{hash:String,size:Option<u64>,url:Option<Url>}
+#[derive(Clone,Serialize)]
+#[serde(rename_all="camelCase")]
+struct Progress{id:String,done:usize,total:usize,reused:usize,downloaded:usize}
+fn file_url(raw:&str)->Option<Url>{
+ if !raw.starts_with("/api/")||raw.starts_with("//")||raw.contains('\\'){return None;}
+ let u=Url::parse(&format!("{API}{raw}")).ok()?;
+ if u.scheme()=="https"&&u.host_str()==Some("api-sgclient.carlitossg.com")&&u.port_or_known_default()==Some(443)&&u.username().is_empty()&&u.password().is_none(){Some(u)}else{None}
+}
+fn files(manifest:&Value)->Result<Vec<File>,String>{
+ let rows=manifest["files"].as_array().ok_or("Manifiesto inválido.")?;
+ if rows.len()>MAX_MANIFEST{return Err("Manifiesto demasiado grande.".into());}
+ let mut seen=HashSet::new();let mut result=Vec::new();
+ for row in rows{
+  if row["isFolder"].as_bool()==Some(true)&&row["sha1"].as_str().is_none(){continue;}
+  let hash=row["sha1"].as_str().filter(|s|s.len()==40&&s.bytes().all(|b|b.is_ascii_hexdigit())).ok_or("Archivo sin hash válido.")?.to_ascii_lowercase();
+  if !seen.insert(hash.clone()){continue;}
+  let size=row["size"].as_u64().filter(|s|*s>0);
+  if size.is_some_and(|s|s>MAX_FILE){return Err("Un archivo excede el límite provisional de 128 MiB.".into());}
+  let url=row["downloadPath"].as_str().and_then(file_url);
+  result.push(File{hash,size,url});
+ }
+ Ok(result)
+}
+async fn verified(path:&Path,hash:&str,key:&[u8])->bool{
+ let Ok(meta)=tokio::fs::symlink_metadata(path).await else{return false};
+ if !meta.file_type().is_file()||meta.len()>MAX_FILE+28{return false;}
+ let Ok(bytes)=tokio::fs::read(path).await else{return false};
+ let k=key.to_vec();let h=hash.to_owned();
+ tokio::task::spawn_blocking(move||cache_crypto::decrypt(&bytes,&k).is_ok_and(|data|cache_crypto::hash_matches(&data,&h))).await.unwrap_or(false)
+}
+async fn download(client:&Client,file:&File)->Result<Vec<u8>,String>{
+ let url=file.url.clone().ok_or("No hay URL directa compatible para este archivo.")?;
+ // Links are signed; don't send account bearer tokens to file servers.
+ let mut res=client.get(url).timeout(Duration::from_secs(180)).send().await.map_err(|_|"Error de conexión al descargar.")?;
+ if !res.status().is_success(){return Err(format!("Descarga: HTTP {}.",res.status().as_u16()));}
+ if res.content_length().is_some_and(|s|s>MAX_FILE){return Err("Descarga demasiado grande.".into());}
+ let mut bytes=Vec::new();while let Some(c)=res.chunk().await.map_err(|_|"Descarga incompleta.")?{
+  if bytes.len() as u64+c.len() as u64>MAX_FILE{return Err("Descarga demasiado grande.".into());}
+  bytes.extend_from_slice(&c);
+ }
+ if file.size.is_some_and(|s|s!=bytes.len() as u64)||!cache_crypto::hash_matches(&bytes,&file.hash){return Err("El archivo no coincide con su hash o tamaño.".into());}
+ Ok(bytes)
+}
+fn legacy_cache(id:&str)->Option<PathBuf>{
+ let root=dirs::config_dir()?.join("SG-Client");
+ let path=std::fs::read(root.join("location.json")).ok().filter(|b|b.len()<16384).and_then(|b|serde_json::from_slice::<Value>(&b).ok()).and_then(|v|v["dataDir"].as_str().map(PathBuf::from)).filter(|p|p.is_absolute()&&p.is_dir()).unwrap_or(root);
+ Some(path.join("instances").join(id).join(".cache"))
+}
+async fn save(path:&Path,bytes:&[u8])->Result<(),String>{
+ let tmp=path.with_extension("part");tokio::fs::write(&tmp,bytes).await.map_err(|_|"No se pudo escribir caché.")?;
+ if tokio::fs::rename(&tmp,path).await.is_err(){let _=tokio::fs::remove_file(&tmp).await;return Err("No se pudo guardar caché.".into());}
+ Ok(())
+}
+async fn one(c:Client,file:File,dir:PathBuf,old:Option<PathBuf>,key:Arc<Vec<u8>>)->Result<bool,String>{
+ let dest=dir.join(&file.hash);
+ if verified(&dest,&file.hash,&key).await{return Ok(true);}
+ if let Some(old)=old{
+  let from=old.join(&file.hash);
+  if verified(&from,&file.hash,&key).await{
+   // Re-read and authenticate before writing to prevent a changed source being accepted.
+   let encrypted=tokio::fs::read(&from).await.map_err(|_|"No se pudo leer caché anterior.")?;
+   if encrypted.len() as u64<=MAX_FILE+28{
+    let k=key.clone();let hash=file.hash.clone();
+    let encrypted=tokio::task::spawn_blocking(move||{
+      if cache_crypto::decrypt(&encrypted,&k).is_ok_and(|v|cache_crypto::hash_matches(&v,&hash)){Ok(encrypted)}else{Err("La caché anterior cambió.")}
+    }).await.map_err(|_|"Error verificando caché.")??;
+    save(&dest,&encrypted).await?;return Ok(true);
+   }
+  }
+ }
+ let mut err=String::new();
+ for attempt in 0..3{
+  match download(&c,&file).await{
+   Ok(data)=>{let k=key.clone();let encrypted=tokio::task::spawn_blocking(move||cache_crypto::encrypt(&data,&k)).await.map_err(|_|"Error cifrando caché.")??;save(&dest,&encrypted).await?;return Ok(false);}
+   Err(e)=>err=e
+  }
+  if attempt<2{tokio::time::sleep(Duration::from_millis(600*(attempt+1))).await;}
+ }
+ Err(err)
+}
+#[tauri::command]
+pub async fn prepare_cache(app:AppHandle,state:tauri::State<'_,AuthState>,id:String)->Result<serde_json::Value,String>{
+ if !instances::valid_id(&id){return Err("Instancia inválida.".into());}
+ let _op=state.operation.try_lock().map_err(|_|"Otra operación está en curso.")?;
+ let token=auth::token(&state).await?;let client=auth::http()?;
+ let instance=auth::json_response(auth::backend(&client,&format!("/api/instances/{id}"),Some(&token)),"Instancia").await?;
+ if instance["canPlay"].as_bool()!=Some(true){return Err("Esta cuenta no tiene permiso para jugar.".into());}
+ let m=auth::json_response(auth::backend(&client,&format!("/api/instances/{id}/manifest"),Some(&token)),"Manifiesto").await?;
+ let entries=files(&m)?;
+ let k=auth::json_response(auth::backend(&client,&format!("/api/instances/{id}/encryption-key"),Some(&token)),"Clave de instancia").await?;
+ let key=hex::decode(k["key"].as_str().ok_or("Clave inválida.")?).map_err(|_|"Clave inválida.")?;
+ if key.len()!=32{return Err("Clave inválida.".into());}
+ let key=Arc::new(key);let dir=vault::root()?.join("native-cache").join(&id);
+ tokio::fs::create_dir_all(&dir).await.map_err(|_|"No se pudo crear caché nativa.")?;
+ let old=legacy_cache(&id);let total=entries.len();let mut iter=entries.into_iter();
+ let mut tasks=tokio::task::JoinSet::new();let mut p=Progress{id:id.clone(),done:0,total,reused:0,downloaded:0};
+ let _=app.emit("native-cache-progress",p.clone());
+ for _ in 0..WORKERS{if let Some(f)=iter.next(){tasks.spawn(one(client.clone(),f,dir.clone(),old.clone(),key.clone()));}}
+ while let Some(result)=tasks.join_next().await{
+  match result{
+   Ok(Ok(reused))=>{p.done+=1;if reused{p.reused+=1;}else{p.downloaded+=1;}let _=app.emit("native-cache-progress",p.clone());}
+   Ok(Err(e))=>{tasks.abort_all();while tasks.join_next().await.is_some(){}return Err(e);}
+   Err(_)=>{tasks.abort_all();while tasks.join_next().await.is_some(){}return Err("Una descarga se interrumpió.".into());}
+  }
+  if let Some(f)=iter.next(){tasks.spawn(one(client.clone(),f,dir.clone(),old.clone(),key.clone()));}
+ }
+ Ok(serde_json::json!({"files":total,"reused":p.reused,"downloaded":p.downloaded}))
+}
+#[cfg(test)]
+mod tests{use super::*;#[test]fn only_backend_downloads(){assert!(file_url("/api/files/abc?sig=xyz").is_some());assert!(file_url("https://other.example/a").is_none());assert!(file_url("//other.example").is_none());}
+#[test]fn deduplicates_hashes(){let hash="a".repeat(40);let m=serde_json::json!({"files":[{"sha1":hash,"size":1,"downloadPath":"/api/file"},{"sha1":hash,"size":1,"downloadPath":"/api/file"}]});assert_eq!(files(&m).unwrap().len(),1);}
+}

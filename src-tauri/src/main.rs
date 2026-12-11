@@ -1,12 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 
 mod vault;
 mod auth;
 mod instances;
 mod cache_crypto;
+mod cache_sync;
 const API: &str = "https://api-sgclient.carlitossg.com";
 
 #[derive(Serialize)]
@@ -79,8 +81,9 @@ fn legacy_status() -> Legacy {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| { if let Some(w)=app.get_webview_window("main"){let _=w.show();let _=w.set_focus();} }))
         .manage(auth::AuthState::default())
-        .invoke_handler(tauri::generate_handler![api_health, legacy_status, auth::account_status, auth::account_login, auth::account_cancel, auth::account_switch, auth::account_remove, instances::list_instances, instances::manifest_summary])
+        .invoke_handler(tauri::generate_handler![api_health, legacy_status, auth::account_status, auth::account_login, auth::account_cancel, auth::account_switch, auth::account_remove, instances::list_instances, instances::manifest_summary, cache_sync::prepare_cache])
         .run(tauri::generate_context!())
         .expect("SG-Client Native Preview failed to start");
 }

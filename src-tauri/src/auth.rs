@@ -11,7 +11,7 @@ use tokio::{sync::Mutex,net::TcpListener,io::{AsyncReadExt,AsyncWriteExt},time::
 const CLIENT_ID:&str="816bdece-6741-4e5e-aefb-c1153e8df64c";
 const SCOPE:&str="XboxLive.signin offline_access";
 const AUTH:&str="https://login.microsoftonline.com/consumers/oauth2/v2.0";
-pub struct AuthState { pub session:Mutex<Option<Session>>, operation:Mutex<()>, cancel:AtomicBool }
+pub struct AuthState { pub session:Mutex<Option<Session>>, pub(crate) operation:Mutex<()>, cancel:AtomicBool }
 impl Default for AuthState {fn default()->Self{Self{session:Mutex::new(None),operation:Mutex::new(()),cancel:AtomicBool::new(false)}}}
 pub struct Session {pub profile:Profile,pub backend_token:String,pub permissions:Vec<String>}
 #[derive(Serialize)]
@@ -69,7 +69,7 @@ async fn browser_code(state:&AuthState)->Result<(String,String,String),String>{
             if q.get("state")!=Some(&nonce){return None;}
             Some(q.get("code").filter(|s|!s.is_empty()).cloned())
         }).await.ok().flatten();
-        let response=if matches!(parsed,Some(Some(_))){"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nSG-Client: vuelve al launcher. Puedes cerrar esta pestana."}else{"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nInvalid or cancelled callback."};
+        let response=if matches!(&parsed,Some(Some(_))){"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nSG-Client: vuelve al launcher. Puedes cerrar esta pestana."}else{"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nInvalid or cancelled callback."};
         let _=timeout(Duration::from_secs(2),stream.write_all(response.as_bytes())).await;
         match parsed{Some(Some(code))=>return Ok((code,verifier,redirect)),Some(None)=>return Err("Microsoft canceló el inicio de sesión.".into()),None=>continue}
     }
@@ -134,7 +134,7 @@ pub async fn account_switch(state:tauri::State<'_,AuthState>,id:Option<String>)-
 pub async fn account_remove(state:tauri::State<'_,AuthState>,id:String)->Result<AccountStatus,String>{
     let _op=state.operation.try_lock().map_err(|_|"Operación de cuenta en curso.")?;
     let mut v=vault::load()?;if !v.accounts.iter().any(|a|a.profile.id==id){return Err("Cuenta no encontrada.".into());}
-    v.accounts.retain(|a|a.profile.id!=id);if v.active_id.as_deref()==Some(&id){v.active_id=None;}vault::save(&v)?;
+    v.accounts.retain(|a|a.profile.id!=id);if v.active_id.as_deref()==Some(id.as_str()){v.active_id=None;}vault::save(&v)?;
     let mut s=state.session.lock().await;if s.as_ref().is_some_and(|s|s.profile.id==id){*s=None;}drop(s);
     Ok(snapshot(&state,Some(v)).await)
 }

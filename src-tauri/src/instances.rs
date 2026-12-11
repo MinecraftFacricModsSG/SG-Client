@@ -10,10 +10,11 @@ fn image(v:&Value)->Option<String>{
  let raw=v["thumbnail"].as_str().or_else(||v["icon"].as_str())?;
  if raw.starts_with('/')&&!raw.starts_with("//"){return Some(format!("{}{raw}",crate::API));}
  let u=reqwest::Url::parse(raw).ok()?;
- if u.scheme()=="https"&&u.host_str()==Some("api-sgclient.carlitossg.com")&&u.username().is_empty()&&u.password().is_none(){Some(u.into())}else{None}
+ if u.scheme()=="https"&&u.host_str()==Some("api-sgclient.carlitossg.com")&&u.username().is_empty()&&u.password().is_none(){Some(u.to_string())}else{None}
 }
 #[tauri::command]
 pub async fn list_instances(state:tauri::State<'_,AuthState>)->Result<Vec<Instance>,String>{
+ let _op=state.operation.try_lock().map_err(|_|"Operación de cuenta o descarga en curso.")?;
  let token=auth::token(&state).await?;let c=auth::http()?;
  let data=auth::json_response(auth::backend(&c,"/api/instances",Some(&token)),"Instancias").await?;
  let rows=data.as_array().ok_or("Formato de instancias inválido.")?;
