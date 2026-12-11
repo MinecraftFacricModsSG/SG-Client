@@ -3,6 +3,10 @@
 use serde::{Deserialize, Serialize};
 use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 
+mod vault;
+mod auth;
+mod instances;
+mod cache_crypto;
 const API: &str = "https://api-sgclient.carlitossg.com";
 
 #[derive(Serialize)]
@@ -20,7 +24,7 @@ async fn api_health() -> Probe {
             .timeout(Duration::from_secs(12))
             .redirect(reqwest::redirect::Policy::none())
             .https_only(true)
-            .user_agent("SG-Client-Native-Preview/2.0.0-alpha.1")
+            .user_agent("SG-Client-Native-Preview/2.0.0-alpha.2")
             .build().map_err(|_| "No se pudo inicializar HTTPS")?;
         let response = client.get(format!("{API}/api/health")).send().await
             .map_err(|_| "No se pudo conectar a la API")?;
@@ -75,7 +79,8 @@ fn legacy_status() -> Legacy {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![api_health, legacy_status])
+        .manage(auth::AuthState::default())
+        .invoke_handler(tauri::generate_handler![api_health, legacy_status, auth::account_status, auth::account_login, auth::account_cancel, auth::account_switch, auth::account_remove, instances::list_instances, instances::manifest_summary])
         .run(tauri::generate_context!())
         .expect("SG-Client Native Preview failed to start");
 }

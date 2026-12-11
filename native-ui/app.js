@@ -1,13 +1,23 @@
 'use strict';
-const invoke = window.__TAURI__.core.invoke;
-function bind(id, command, format) {
-  const button = document.getElementById(id), output = document.getElementById(id+'-result');
-  button.addEventListener('click', async () => {
-    button.disabled=true;output.textContent='Comprobando…';
-    try { output.textContent=format(await invoke(command)); }
-    catch { output.textContent='No se pudo completar la comprobación.'; }
-    finally { button.disabled=false; }
-  });
+const invoke=window.__TAURI__.core.invoke,q=s=>document.querySelector(s);
+let accountState=null,instances=[],busy=false;
+function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;}
+function button(label,fn,cls='secondary'){const b=el('button',cls,label);b.addEventListener('click',fn);return b;}
+function notice(msg,bad=false){q('#notice').textContent=msg;q('#notice').className=bad?'error':'ok';}
+const views={home:['Tus instancias','Consulta las instancias disponibles en tu cuenta.'],accounts:['Tus cuentas','Administra las sesiones de Microsoft.'],support:['Ayuda y diagnóstico','Comprueba la conexión y detecta tus datos anteriores.'],about:['Acerca de','Información del proyecto.']};
+function view(name){document.querySelectorAll('.view').forEach(x=>x.classList.toggle('hidden',x.id!==name));document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('selected',x.dataset.view===name));q('#heading').textContent=views[name][0];q('#subtitle').textContent=views[name][1];}
+document.querySelectorAll('nav button').forEach(b=>b.addEventListener('click',()=>view(b.dataset.view)));
+function renderAccounts(){const s=accountState;if(!s)return;q('#prepared').textContent=s.prepared?'Almacén protegido disponible.':'Primero prepara la migración desde Electron con el comando indicado en la documentación.';
+ q('#login').disabled=!s.prepared||busy;const list=q('#account-list');list.replaceChildren();
+ const active=s.accounts.find(a=>a.id===s.activeId);q('#profile').textContent=s.signedIn&&active?active.name:'Sin sesión';
+ for(const a of s.accounts){const row=el('div','account'+(a.id===s.activeId?' active':''));const im=el('img');im.alt='';im.src='https://mc-heads.net/avatar/'+encodeURIComponent(a.id)+'/64';const info=el('div');info.append(el('strong','',a.name),el('small','',a.id===s.activeId?(s.signedIn?'Cuenta activa':'Sesión guardada'):'Cuenta guardada'));row.append(im,info,button('Usar',()=>operation('account_switch',{id:a.id})),button('Quitar',()=>{if(confirm('¿Eliminar la sesión local de '+a.name+'?'))operation('account_remove',{id:a.id});}));list.append(row);}
+ if(!s.accounts.length)list.append(el('p','','No hay cuentas guardadas.'));list.querySelectorAll('button').forEach(b=>b.disabled=busy);
 }
-bind('health','api_health',r=>r.detail+' · '+(r.status?'HTTP '+r.status+' · ':'')+r.ms+' ms');
-bind('legacy','legacy_status',r=>r.found?'Datos encontrados · '+r.instances+' carpetas de instancias · Ajustes: '+(r.settingsPresent?'sí':'no')+' · Sesiones: '+(r.accountsPresent?'sí':'no')+' · Ubicación personalizada: '+(r.customLocation?'sí':'no'):'No se encontró la carpeta anterior.');
+async function operation(command,args={}){if(busy)return;busy=true;renderAccounts();q('#cancel').classList.toggle('hidden',command!=='account_login');notice('Procesando…');try{accountState=await invoke(command,args);instances=[];renderAccounts();renderInstances();if(accountState.signedIn)await loadInstances();else notice('Sesión local actualizada.');}catch(e){notice(String(e),true);}finally{busy=false;q('#cancel').classList.add('hidden');renderAccounts();}}
+q('#login').addEventListener('click',()=>operation('account_login'));q('#cancel').addEventListener('click',()=>invoke('account_cancel').catch(()=>{}));
+function renderInstances(){const filter=q('#search').value.toLowerCase();for(const [key,archived] of [['available',false],['archived',true]]){const grid=q('#'+key);grid.replaceChildren();for(const i of instances.filter(i=>i.archived===archived&&i.name.toLowerCase().includes(filter))){const card=el('article','instance'),cover=el('div','cover');if(i.thumbnail){const image=el('img');image.src=i.thumbnail;image.alt='';image.addEventListener('error',()=>cover.replaceChildren(document.createTextNode('SG')));cover.append(image);}else cover.textContent='SG';const details=el('div','details');details.append(el('h3','',i.name),el('p','meta',[i.mcVersion,i.loader,i.loaderVersion].filter(Boolean).join(' · ')),el('p','',i.canPlay?'Con permiso de juego':'Solo gestión / sin permiso'));const check=button('Consultar archivos',async()=>{check.disabled=true;try{const r=await invoke('manifest_summary',{id:i.id});notice(i.name+': '+r.files+' archivos · '+(r.bytes/1048576).toFixed(1)+' MB');}catch(e){notice(String(e),true);}finally{check.disabled=false;}});check.disabled=!i.canPlay;details.append(check);card.append(cover,details);grid.append(card);}if(!grid.children.length)grid.append(el('p','','Sin instancias.'));}}
+async function loadInstances(){if(!accountState?.signedIn){renderInstances();return;}try{instances=await invoke('list_instances');renderInstances();notice('Instancias actualizadas.');}catch(e){notice(String(e),true);}}
+q('#reload').addEventListener('click',loadInstances);q('#search').addEventListener('input',renderInstances);
+function bind(id,command,format){const b=q('#'+id),out=q('#'+id+'-result');b.addEventListener('click',async()=>{b.disabled=true;out.textContent='Comprobando…';try{out.textContent=format(await invoke(command));}catch(e){out.textContent=String(e);}finally{b.disabled=false;}});}
+bind('health','api_health',r=>r.detail+' · '+(r.status?'HTTP '+r.status+' · ':'')+r.ms+' ms');bind('legacy','legacy_status',r=>r.found?'Datos encontrados · '+r.instances+' instancias · Ajustes: '+(r.settingsPresent?'sí':'no')+' · Sesiones: '+(r.accountsPresent?'sí':'no'):'No se encontró la instalación anterior.');
+(async()=>{try{accountState=await invoke('account_status');renderAccounts();renderInstances();if(accountState.prepared&&accountState.activeId)await operation('account_switch',{id:accountState.activeId});else view('accounts');}catch(e){notice(String(e),true);}})();
