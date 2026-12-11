@@ -35,6 +35,7 @@ fn normalize(base:&Value,input:&Value)->(Value,Vec<String>){
    if safe{kept.push(token);}else{rejected.push(token.chars().take(100).collect());}
   }s["jvmArgs"]=json!(kept.join(" "));
  }
+ s["lanSharing"]=json!(false);s["autoReportCrashes"]=json!(false);s["forceDedicatedGpu"]=json!(false);
  (s,rejected)
 }
 fn load()->Value{

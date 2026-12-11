@@ -48,6 +48,16 @@ async function dispatch(channel,...args){
  case 'meta:loader-versions':return wrap(()=>invoke('game_versions',{loader:args[0],mc:args[1]||null}),'versions');
  case 'settings:get':return wrap(()=>invoke('native_settings_get'),'settings');
  case 'settings:save':return wrap(()=>invoke('native_settings_save',{partial:args[0]}));
+ case 'java:status':return wrap(()=>invoke('java_status'));
+ case 'java:pick-executable':return wrap(()=>invoke('java_pick'));
+ case 'java:test':return wrap(()=>invoke('java_test',{path:args[0]}));
+ case 'storage:usage':return wrap(()=>invoke('storage_usage'));
+ case 'data:location':return wrap(()=>invoke('storage_location'));
+ case 'storage:clean':return wrap(()=>invoke('storage_clean',{action:args[0],id:args[1]??null}));
+ case 'instances:repair':return wrap(()=>invoke('storage_clean',{action:'instance-cache',id:args[0]}));
+ case 'app:clear-cache':return wrap(()=>invoke('storage_clean',{action:'cache',id:null}));
+ case 'app:open-game-folder':return wrap(()=>invoke('storage_open'));
+ case 'lan:status':return {ok:true,status:{enabled:false,peers:[],receivedBytes:0,servedBytes:0}};
  case 'system:info':return wrap(()=>invoke('native_system_info'));
  case 'instances:create':return wrap(()=>mutate('instance-create',null,null,args[0],'instance'));
  case 'instances:update':return wrap(()=>mutate('instance-update',args[0],null,args[1],'instance'));
@@ -298,6 +308,6 @@ document.addEventListener('DOMContentLoaded',()=>{
  document.querySelector('.titlebar-drag')?.addEventListener('mousedown',e=>{if(e.button===0)invoke('renderer_window',{action:'drag'}).catch(()=>{});});
  // Keep familiar controls, explicitly prevent actions that are not native yet.
  const disabled=[];
- document.addEventListener('click',e=>{const target=e.target.closest('button,[data-action]');if(!target)return;if(disabled.includes(target.id)||['repair'].includes(target.dataset.action)){e.preventDefault();e.stopImmediatePropagation();if(typeof showToast==='function')showToast(pending,'error');}},true);
+ document.addEventListener('click',e=>{const target=e.target.closest('button,[data-action]');if(!target)return;if(disabled.includes(target.id)){e.preventDefault();e.stopImmediatePropagation();if(typeof showToast==='function')showToast(pending,'error');}},true);
 });
 })();

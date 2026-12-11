@@ -277,7 +277,8 @@ pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prep
  let root=vault::root()?.join("native-game");fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear directorio de juego.")?;
  if !fs::symlink_metadata(&root).await.map_err(|_|"Directorio no disponible.")?.file_type().is_dir(){return Err("Directorio de juego no seguro.".into());}
  let v=vanilla(&c,mc).await?;
- let mut sums=runtime(&app,&c,&root,&id,&v).await?;
+ let custom=crate::java_settings::custom(v.pointer("/javaVersion/majorVersion").and_then(Value::as_u64).unwrap_or(8)).await?;
+ let mut sums=if custom.is_some(){(0,0)}else{runtime(&app,&c,&root,&id,&v).await?};
  let mut profile=v.clone();
  let mut installer=false;
  if loader=="fabric"{
@@ -286,7 +287,7 @@ pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prep
   profile=merge(&v,&child)?;
  }
  let component=version(v.pointer("/javaVersion/component").and_then(Value::as_str).unwrap_or("jre-legacy"))?;
- let java=root.join("runtimes").join(component).join("bin/javaw.exe");
+ let java=custom.unwrap_or_else(||root.join("runtimes").join(component).join("bin/javaw.exe"));
  let client_path=PathBuf::from("versions").join(mc).join(format!("{mc}.jar"));
  let client_download=download(v.pointer("/downloads/client").ok_or("Cliente de Minecraft no disponible.")?,client_path.clone())?;
  if loader=="forge"||loader=="neoforge"{

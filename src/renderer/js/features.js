@@ -516,13 +516,14 @@
         <span class="storage-size">${fmtBytes(i.total)}</span>
         <span class="storage-actions">
           <button class="btn btn-ghost btn-small" type="button" data-clean="instance-cache" data-id="${escapeHtml(i.id)}" title="${escapeHtml(t('Mods are downloaded again next time'))}">${escapeHtml(t('Free cache'))}</button>
-          <button class="btn btn-ghost btn-small btn-danger-text" type="button" data-clean="instance-all" data-id="${escapeHtml(i.id)}">${escapeHtml(t('Delete everything'))}</button>
+          ${window.sg.nativePreview ? '' : `<button class="btn btn-ghost btn-small btn-danger-text" type="button" data-clean="instance-all" data-id="${escapeHtml(i.id)}">${escapeHtml(t('Delete everything'))}</button>`}
         </span>
       </div>`).join('');
     el.innerHTML = `
       <div class="storage-group">${sharedRows.map(([n, b]) => `<div class="storage-row storage-row-shared"><span>${escapeHtml(n)}</span><span></span><span class="storage-size">${fmtBytes(b)}</span><span></span></div>`).join('')}</div>
       <div class="storage-group">${instRows || `<p>${escapeHtml(t('No instances downloaded yet.'))}</p>`}</div>`;
     q('#btn-storage-orphans').disabled = !u.reclaimable.orphans;
+    if(window.sg.nativePreview)q('#btn-storage-orphans').classList.add('hidden');
     q('#btn-storage-orphans').textContent = u.reclaimable.orphans ? t('Delete removed instances ({size})', { size: fmtBytes(u.reclaimable.orphans) }) : t('Delete removed instances');
     q('#btn-storage-logs').textContent = u.reclaimable.logs ? t('Delete old logs ({size})', { size: fmtBytes(u.reclaimable.logs) }) : t('Delete old logs');
   }
