@@ -524,7 +524,12 @@ function initHomeSearch() {
 }
 
 async function enterHome() {
-  await refreshInstances();
+  try { await refreshInstances(); } catch (err) {
+    if (!window.sg.nativePreview) throw err;
+    $('#login-error').textContent = err.message || String(err);
+    $('#btn-login-retry').classList.remove('hidden');
+    showView('login'); return;
+  }
   applyPermissionVisibility();
 
   const hasElevatedAccess = hasPermission('Create Instance');

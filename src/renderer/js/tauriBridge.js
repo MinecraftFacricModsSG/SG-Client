@@ -10,15 +10,14 @@ const wrap=async(fn,key)=>{try{const v=await fn();return key?{ok:true,[key]:v}:{
 const read=(op,id,secondary)=>invoke('renderer_read',{op,id:id??null,secondary:secondary??null});
 const status=()=>invoke('account_status');
 async function account(command,args){try{const s=await invoke(command,args);const profile=s.accounts.find(a=>a.id===s.activeId);return s.signedIn&&profile?{ok:true,profile,permissions:s.permissions}:{ok:false,error:s.prepared?'No hay una sesión activa.':'Importa las cuentas desde Electron antes de usar esta alpha.'};}catch(e){const msg=String(e);return {ok:false,error:msg,banned:msg.includes('bloqueados por SG-Client'),offline:!msg.includes('bloqueados por SG-Client')};}}
-function subscribe(channel,cb){
- if(channel==='launch:progress'){let dispose;let closed=false;window.__TAURI__.event.listen('native-cache-progress',e=>{const p=e.payload;cb({instanceId:p.id,phase:'downloading',done:p.done,total:p.total,message:'Verificando archivos cifrados…'});}).then(fn=>{if(closed)fn();else dispose=fn;}).catch(()=>{});return()=>{closed=true;dispose?.();};}
- return()=>{};
-}
+// No Minecraft process events are emitted by this alpha. Cache progress is separate.
+function subscribe(channel,cb){return()=>{};}
+
 const reads={'permissions:list':['permissions','permissions'],'bans:list':['bans','bans'],'audit:list':['audit','entries'],'launcher:stats':['stats','stats'],'instance-permissions:list':['instance-permissions','permissions'],'whitelist:list':['whitelist','entries'],'libraries:list':['libraries','libraries'],'config-files:list':['config-files','files'],'instances:stats':['instance-stats','stats'],'live:status':['live','live']};
 async function dispatch(channel,...args){
  if(reads[channel]){const [op,key]=reads[channel];return wrap(()=>read(op,args[0]),key);}
  switch(channel){
- case 'auth:silent-login':return account('account_switch',{id:null});
+ case 'auth:silent-login':try{const s=await status();if(!s.prepared)return fail('Importa tus cuentas desde Electron para preparar esta versión de prueba.');if(!s.activeId)return {ok:false};return account('account_switch',{id:s.activeId});}catch(e){return fail(e);}
  case 'auth:start-login':case 'auth:add-account':return account('account_login');
  case 'auth:switch-account':return account('account_switch',{id:args[0]});
  case 'auth:list-accounts':return wrap(status);
@@ -32,7 +31,7 @@ async function dispatch(channel,...args){
  case 'config-files:get-content':return wrap(()=>read('config-content',args[0],args[1]));
  case 'settings:get':return wrap(()=>invoke('renderer_settings'),'settings');
  case 'support:test':return wrap(()=>invoke('renderer_diagnostics'),'results');
- case 'shell:open-external':return wrap(()=>invoke('renderer_external',{url:args[0]}));
+ case 'shell:open-external':try{await invoke('renderer_external',{url:args[0]});return {ok:true};}catch(e){if(typeof showToast==='function')showToast(String(e),'error');return fail(e);}
  case 'window:minimize':case 'window:maximize':case 'window:close':return wrap(()=>invoke('renderer_window',{action:channel.split(':')[1]}));
  case 'instances:play':return fail(pending); // Never report a fake launch.
  }
@@ -243,7 +242,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  const tag=document.createElement('span');tag.className='native-alpha-label';tag.textContent='RUST · ALPHA';document.querySelector('.titlebar-drag')?.append(tag);
  document.querySelector('.titlebar-drag')?.addEventListener('mousedown',e=>{if(e.button===0)invoke('renderer_window',{action:'drag'}).catch(()=>{});});
  const play=document.querySelector('#btn-play');
- if(play){const b=document.createElement('button');b.type='button';b.className='btn btn-ghost btn-small';b.textContent='Preparar archivos (prueba)';play.after(b);const hint=document.createElement('p');hint.className='native-cache-hint';hint.textContent='Alpha: para jugar, utiliza el launcher actual con Electron.';b.after(hint);b.addEventListener('click',async()=>{if(b.disabled||!state.playingInstance)return;b.disabled=true;try{const r=await invoke('prepare_cache',{id:state.playingInstance.id});showToast(r.files+' archivos preparados · '+r.reused+' reutilizados','success');}catch(e){showToast(String(e),'error');}finally{b.disabled=false;}});}
+ if(play){const b=document.createElement('button');b.type='button';b.className='btn btn-ghost btn-small';b.textContent='Preparar archivos (prueba)';play.after(b);const hint=document.createElement('p');hint.className='native-cache-hint';hint.textContent='Alpha: para jugar, utiliza el launcher actual con Electron.';b.after(hint);b.addEventListener('click',async()=>{if(b.disabled||!state.playingInstance)return;b.disabled=true;let off;const id=state.playingInstance.id;try{off=await window.__TAURI__.event.listen('native-cache-progress',event=>{const p=event.payload;if(p.id===id)b.textContent='Preparando '+p.done+'/'+p.total;});const r=await invoke('prepare_cache',{id});showToast(r.files+' archivos preparados · '+r.reused+' reutilizados','success');}catch(e){showToast(String(e),'error');}finally{off?.();b.textContent='Preparar archivos (prueba)';b.disabled=false;}});}
  // Keep familiar controls, explicitly prevent actions that are not native yet.
  const disabled=['btn-play','btn-settings-save','btn-form-submit','btn-form-delete','btn-config-file-upload','btn-config-file-save','btn-config-file-delete','btn-lib-delete-selected','btn-perm-submit','btn-ban-submit','btn-lib-edit-submit','btn-lib-submit','btn-config-upload-confirm','btn-home-import'];
  document.addEventListener('click',e=>{const target=e.target.closest('button,[data-action]');if(!target)return;if(disabled.includes(target.id)||['repair','clone'].includes(target.dataset.action)){e.preventDefault();e.stopImmediatePropagation();if(typeof showToast==='function')showToast(pending,'error');}},true);
