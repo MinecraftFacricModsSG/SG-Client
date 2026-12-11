@@ -63,6 +63,13 @@ jobs:
         with:
           workspaces: src-tauri -> target
       - run: npx --yes --package @tauri-apps/cli@2 tauri icon assets/icon.png
+      - name: Validate cleanup PowerShell syntax
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'src-tauri/src/electron_cleanup.ps1').Path, [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Format-List; throw 'Invalid cleanup script' }
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Configure signed updater
         shell: pwsh
