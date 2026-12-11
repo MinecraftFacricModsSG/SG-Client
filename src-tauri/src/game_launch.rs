@@ -248,7 +248,7 @@ async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,se
 }
 async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,stop:&Arc<AtomicBool>,join:bool)->Result<(Child,Session,Stage,Value),String>{
  let _op=state.operation.try_lock().map_err(|_|"Otra operación de cuenta o preparación está en curso.")?;
- let c=auth::http()?;let mut s=auth::fresh_for(state,account,false).await?;
+ let c=auth::http()?;let mut s=auth::launch_session(state,account).await?;
  let get=|token:&str,path:String|auth::backend(&c,&path,Some(token));
  let i=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}")),"Instancia").await?;
  if !access_allowed(&c,&s.backend_token,id,&i).await?{return Err("Esta cuenta no tiene permiso para jugar. Revisa la whitelist de la instancia.".into());}
@@ -259,8 +259,8 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  event(app,id,"checking","Preparando Java y Minecraft…");
  let p=game_prepare::prepare_for(app,&c,id,&i).await?;
  if stop.load(Ordering::Acquire){return Err("Inicio cancelado.".into());}
- // Refresh after potentially long downloads. Verify permissions and instance version again.
- s=auth::fresh_for(state,account,false).await?;
+ // Reuse the valid session; refresh only if necessary. Revalidate permissions and version.
+ s=auth::launch_session(state,account).await?;
  let latest=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}")),"Instancia").await?;
  if !access_allowed(&c,&s.backend_token,id,&latest).await?||["mcVersion","loader","loaderVersion","fabricVersion"].iter().any(|k|latest[*k]!=i[*k]){return Err("La instancia cambió durante la preparación.".into());}
  let manifest=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}/manifest")),"Manifiesto").await?;

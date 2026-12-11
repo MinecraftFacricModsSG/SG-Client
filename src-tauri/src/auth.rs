@@ -14,13 +14,16 @@ const AUTH:&str="https://login.microsoftonline.com/consumers/oauth2/v2.0";
 pub struct AuthState { pub session:Mutex<Option<Session>>, pub(crate) operation:Mutex<()>, cancel:AtomicBool }
 impl Default for AuthState {fn default()->Self{Self{session:Mutex::new(None),operation:Mutex::new(()),cancel:AtomicBool::new(false)}}}
 #[derive(Clone)]
-pub struct Session {pub profile:Profile,pub backend_token:String,pub permissions:Vec<String>,pub mc_token:String,pub xuid:String}
+pub struct Session {pub profile:Profile,pub backend_token:String,pub permissions:Vec<String>,pub mc_token:String,pub xuid:String,pub mc_expires_at:Instant}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct AccountStatus {prepared:bool,active_id:Option<String>,accounts:Vec<Profile>,signed_in:bool,permissions:Vec<String>}
 pub fn http()->Result<Client,String>{Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(25)).user_agent(concat!("SG-Client/",env!("CARGO_PKG_VERSION"))).build().map_err(|_|"No se pudo inicializar HTTPS.".into())}
 pub async fn json_response(request:RequestBuilder,stage:&str)->Result<Value,String>{
-    let mut r=request.send().await.map_err(|_|format!("{stage}: no se pudo conectar."))?;
+    let r=request.send().await.map_err(|_|format!("{stage}: no se pudo conectar."))?;
+    decode_json(r,stage).await
+}
+async fn decode_json(mut r:reqwest::Response,stage:&str)->Result<Value,String>{
     let status=r.status();
     let mut data=Vec::new();
     while let Some(chunk)=r.chunk().await.map_err(|_|format!("{stage}: respuesta incompleta."))?{
@@ -76,6 +79,47 @@ async fn browser_code(state:&AuthState)->Result<(String,String,String),String>{
     }
 }
 async fn exchange(client:&Client,form:&[(&str,&str)])->Result<Value,String>{json_response(client.post(format!("{AUTH}/token")).form(form),"Microsoft").await}
+// A process-wide cooldown prevents repeated Play clicks from hammering Microsoft.
+static MC_COOLDOWN:Mutex<Option<Instant>>=Mutex::const_new(None);
+fn retry_delay(value:Option<&str>)->Duration{
+    let seconds=value.and_then(|v|v.trim().parse::<u64>().ok().or_else(||httpdate::parse_http_date(v).ok().map(|d|d.duration_since(std::time::SystemTime::now()).unwrap_or_default().as_secs().saturating_add(1)))).unwrap_or(60);
+    Duration::from_secs(seconds.max(1))
+}
+async fn minecraft_login(client:&Client,identity:&str)->Result<Value,String>{
+    let mut cooldown=MC_COOLDOWN.lock().await;
+    if let Some(until)=*cooldown{if let Some(remaining)=until.checked_duration_since(Instant::now()){return Err(format!("Minecraft: límite temporal de autenticación (HTTP 429). Reintenta en {} s.",remaining.as_secs().saturating_add(1)));}}
+    for attempt in 0..2{
+        let r=client.post("https://api.minecraftservices.com/authentication/login_with_xbox").json(&json!({"identityToken":identity})).send().await.map_err(|_|"Minecraft: no se pudo conectar.")?;
+        if r.status().as_u16()!=429{*cooldown=None;return decode_json(r,"Minecraft").await;}
+        let delay=retry_delay(r.headers().get(reqwest::header::RETRY_AFTER).and_then(|v|v.to_str().ok()));
+        drop(r);
+        // Keep long Retry-After periods intact rather than retrying too early.
+        *cooldown=Instant::now().checked_add(delay);
+        if attempt==0&&delay<=Duration::from_secs(15){tokio::time::sleep(delay).await;continue;}
+        return Err(format!("Minecraft: límite temporal de autenticación (HTTP 429). Reintenta en {} s.",delay.as_secs()));
+    }
+    Err("Minecraft: límite temporal de autenticación.".into())
+}
+// Reuse only the selected account's unexpired Minecraft session, never another
+// account's credentials. Ask the backend to validate the token on each launch.
+// An expired/invalid backend token may be renewed; explicit denial is not.
+pub async fn launch_session(state:&AuthState,id:&str)->Result<Session,String>{
+    let cached=state.session.lock().await.clone();
+    if let Some(s)=cached.filter(|s|s.profile.id==id&&s.mc_expires_at>Instant::now()+Duration::from_secs(120)){
+        let c=http()?;
+        let r=backend(&c,"/api/auth/verify",Some(&s.backend_token)).send().await.map_err(|_|"SG-Client: no se pudo verificar la sesión.")?;
+        let status=r.status().as_u16();
+        if status==401{
+            let v:Value=r.json().await.unwrap_or(Value::Null);
+            if v["code"]=="BANNED"{return Err("La cuenta o el equipo están bloqueados por SG-Client.".into());}
+        }else{
+            let v=decode_json(r,"Verificación de sesión").await?;
+            if v["ok"]==false||v["valid"]==false{return Err("La sesión del juego dejó de ser válida.".into());}
+            return Ok(s);
+        }
+    }
+    fresh_for(state,id,false).await
+}
 async fn complete(client:&Client,ms:Value,old_refresh:Option<&str>,hwid:&str)->Result<(Account,Session),String>{
     let access=field(&ms,"access_token","Microsoft")?;
     let refresh=ms["refresh_token"].as_str().filter(|s|!s.is_empty()).or(old_refresh).ok_or("Microsoft no devolvió una sesión renovable.")?;
@@ -84,7 +128,8 @@ async fn complete(client:&Client,ms:Value,old_refresh:Option<&str>,hwid:&str)->R
     let xsts=json_response(client.post("https://xsts.auth.xboxlive.com/xsts/authorize").json(&json!({"Properties":{"SandboxId":"RETAIL","UserTokens":[xbl_token]},"RelyingParty":"rp://api.minecraftservices.com/","TokenType":"JWT"})),"XSTS").await?;
     let uhs=xsts.pointer("/DisplayClaims/xui/0/uhs").and_then(Value::as_str).ok_or("XSTS: perfil inválido.")?;
     let xt=field(&xsts,"Token","XSTS")?;
-    let mc=json_response(client.post("https://api.minecraftservices.com/authentication/login_with_xbox").json(&json!({"identityToken":format!("XBL3.0 x={uhs};{xt}")})),"Minecraft").await?;
+    let mc=minecraft_login(client,&format!("XBL3.0 x={uhs};{xt}")).await?;
+    let mc_expires_at=Instant::now()+Duration::from_secs(mc["expires_in"].as_u64().unwrap_or(300).min(86400));
     let mt=field(&mc,"access_token","Minecraft")?;
     let p=json_response(client.get("https://api.minecraftservices.com/minecraft/profile").bearer_auth(mt),"Perfil de Minecraft").await?;
     let id=field(&p,"id","Minecraft")?.to_ascii_lowercase();
@@ -94,7 +139,7 @@ async fn complete(client:&Client,ms:Value,old_refresh:Option<&str>,hwid:&str)->R
     let remote=json_response(client.post(format!("{API}/api/auth/session")).header("X-SG-Multi-Loader","1").json(&json!({"mcAccessToken":mt,"hwid":hwid})),"SG-Client").await?;
     let backend_token=field(&remote,"token","SG-Client")?.to_string();
     let permissions=remote["permissions"].as_array().map(|a|a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
-    Ok((Account{profile:profile.clone(),refresh_token:refresh.to_string()},Session{profile,backend_token,permissions,mc_token:mt.to_string(),xuid:xsts.pointer("/DisplayClaims/xui/0/xid").and_then(Value::as_str).unwrap_or("").to_owned()}))
+    Ok((Account{profile:profile.clone(),refresh_token:refresh.to_string()},Session{profile,backend_token,permissions,mc_token:mt.to_string(),xuid:xsts.pointer("/DisplayClaims/xui/0/xid").and_then(Value::as_str).unwrap_or("").to_owned(),mc_expires_at}))
 }
 async fn snapshot(state:&AuthState,v:Option<Vault>)->AccountStatus{
     let s=state.session.lock().await;let active=s.as_ref().map(|s|s.profile.id.clone());
@@ -146,3 +191,6 @@ pub async fn account_remove(state:tauri::State<'_,AuthState>,games:tauri::State<
     Ok(snapshot(&state,Some(v)).await)
 }
 pub async fn token(state:&AuthState)->Result<String,String>{state.session.lock().await.as_ref().map(|s|s.backend_token.clone()).ok_or("Inicia sesión primero.".into())}
+
+#[cfg(test)]
+mod rate_tests{use super::*;#[test]fn retry_after_respected(){assert_eq!(retry_delay(Some("120")),Duration::from_secs(120));assert_eq!(retry_delay(None),Duration::from_secs(60));assert_eq!(retry_delay(Some("0")),Duration::from_secs(1));}}

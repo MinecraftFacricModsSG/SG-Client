@@ -19,6 +19,7 @@ rand = "0.8"
 sha2 = "0.10"
 sha1 = "0.10"
 hex = "0.4"
+httpdate = "1"
 aes-gcm = "0.10"
 tokio = { version = "1", features = ["sync", "rt", "net", "io-util", "time", "fs", "process", "macros"] }
 tauri-plugin-opener = "2"
