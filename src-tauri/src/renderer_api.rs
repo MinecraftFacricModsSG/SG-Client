@@ -1,5 +1,5 @@
 //! Explicit native read routes for the original SG renderer. No arbitrary URL, HTTP method or shell commands.
-use crate::{auth::{self,AuthState},instances,vault,API};
+use crate::{auth::{self,AuthState},instances,API};
 use serde_json::{Value,json};
 use std::{path::PathBuf,time::{Duration,Instant}};
 use tauri::WebviewWindow;

@@ -3,7 +3,7 @@
 'use strict';
 if(window.sg || !window.__TAURI__)return;
 const invoke=window.__TAURI__.core.invoke;
-const config={apiBaseUrl:'https://api-sgclient.carlitossg.com',appVersion:'2.0.0-alpha.4',appName:'SG-Client'};
+const config={apiBaseUrl:'https://api-sgclient.carlitossg.com',appVersion:'2.0.0-alpha.5',appName:'SG-Client'};
 const pending='Esta función aún no está migrada a Rust. Utiliza SG-Client Electron para esta operación.';
 const fail=e=>({ok:false,error:String(e?.message||e)});
 const wrap=async(fn,key)=>{try{const v=await fn();return key?{ok:true,[key]:v}:{ok:true,...v};}catch(e){return fail(e);}};
@@ -282,6 +282,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  const play=document.querySelector('#btn-play');
  if(play){const b=document.createElement('button');b.type='button';b.className='btn btn-ghost btn-small';b.textContent='Preparar archivos (prueba)';play.after(b);const hint=document.createElement('p');hint.className='native-cache-hint';hint.textContent='Alpha: Play inicia una copia de prueba aislada (Vanilla/Fabric 1.20+). Forge/NeoForge y algunos manifiestos aún no están disponibles. No usa tus mundos anteriores.';b.after(hint);b.addEventListener('click',async()=>{if(b.disabled||!state.playingInstance)return;b.disabled=true;let off;const id=state.playingInstance.id;try{off=await window.__TAURI__.event.listen('native-cache-progress',event=>{const p=event.payload;if(p.id===id)b.textContent='Preparando '+p.done+'/'+p.total;});const r=await invoke('prepare_cache',{id});showToast(r.files+' archivos preparados · '+r.reused+' reutilizados','success');}catch(e){showToast(String(e),'error');}finally{off?.();b.textContent='Preparar archivos (prueba)';b.disabled=false;}});}
  const prepare=document.createElement('button');prepare.type='button';prepare.className='btn btn-ghost btn-small';prepare.textContent='Preparar Java y Minecraft (prueba)';if(play){play.after(prepare);prepare.addEventListener('click',async()=>{if(prepare.disabled||!state.playingInstance)return;const id=state.playingInstance.id;prepare.disabled=true;let off;try{off=await window.__TAURI__.event.listen('native-game-progress',e=>{const p=e.payload;if(p.id===id)prepare.textContent=p.stage+' · '+p.done+'/'+p.total;});const r=await invoke('game_prepare',{id});showToast(r.files+' archivos verificados · '+r.reused+' reutilizados'+(r.installerDownloaded?' · Instalador descargado (sin ejecutar)':''),'success');}catch(e){showToast(String(e),'error');}finally{off?.();prepare.textContent='Preparar Java y Minecraft (prueba)';prepare.disabled=false;}});}
+ const nativeTools=document.createElement('div');nativeTools.className='sg-preview-tools';if(play){play.after(nativeTools);for(const b of [...play.parentElement.querySelectorAll('button')].filter(x=>x.textContent.includes('(prueba)')))nativeTools.append(b);}
  // Keep familiar controls, explicitly prevent actions that are not native yet.
  const disabled=['btn-config-file-upload','btn-lib-edit-submit','btn-lib-submit','btn-config-upload-confirm','btn-home-import'];
  document.addEventListener('click',e=>{const target=e.target.closest('button,[data-action]');if(!target)return;if(disabled.includes(target.id)||['repair'].includes(target.dataset.action)){e.preventDefault();e.stopImmediatePropagation();if(typeof showToast==='function')showToast(pending,'error');}},true);

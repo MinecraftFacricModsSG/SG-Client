@@ -120,7 +120,7 @@ function initTitlebar() {
 
 function renderUserChrome(profile) {
   $('#user-name').textContent = profile.name;
-  $('#sidebar-avatar').src = `https://mc-heads.net/body/${encodeURIComponent(profile.name)}/64`;
+  $('#sidebar-avatar').src = `https://mc-heads.net/avatar/${encodeURIComponent(profile.name)}/64`;
   $('#sidebar-avatar').style.visibility = 'visible';
   $('#sidebar-avatar').dataset.faceFb = '';
   $('#ws-profile-name').textContent = profile.name;
@@ -615,6 +615,7 @@ function buildInstanceCard(instance) {
     <div class="instance-card-body">
       <div class="instance-card-name">${escapeHtml(instance.displayName)}</div>
       <div class="instance-card-meta">${escapeHtml([instance.mcVersion, instanceLoaderName(instance)].filter(Boolean).join(' / '))}</div>
+      <span class="sg-card-arrow" aria-hidden="true">›</span>
     </div>
     ${instance.canPlay ? '' : '<span class="tag-pill instance-card-badge">Manage only</span>'}
   `;
@@ -666,6 +667,7 @@ function renderInstanceGrids() {
   $('#empty-available').classList.toggle('hidden', available.length > 0);
   $('#section-manage-only').classList.toggle('hidden', manageOnly.length === 0);
   $('#section-archived').classList.toggle('hidden', archived.length === 0);
+  for (const [grid,rows] of [[gridAvailable,available],[gridManageOnly,manageOnly],[gridArchived,archived]]) { const heading=grid.closest('.instances-section')?.querySelector('.section-title'); if(heading){let count=heading.querySelector('.sg-section-count');if(!count){count=document.createElement('span');count.className='sg-section-count';heading.append(count);}count.textContent=String(rows.length);} }
   if (window.SGF) window.SGF.decorateCards();
 }
 

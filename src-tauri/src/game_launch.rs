@@ -2,7 +2,7 @@
 use crate::{auth::{self,AuthState,Session},cache_crypto,cache_sync,game_prepare::{self,Prepared},instances,settings,vault,API};
 use serde::Serialize;
 use serde_json::{Value,json};
-use std::{collections::{HashMap,HashSet},io::{Cursor,Read,Write},path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
+use std::{collections::{HashMap,HashSet},io::{Cursor,Read},path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 use tauri::{AppHandle,Emitter,Manager};
 use tokio::{fs,process::{Command,Child}};
 use zip::ZipArchive;
@@ -133,7 +133,7 @@ fn launch_args(p:&Prepared,stage:&Stage,s:&Session,loader:&str,settings:&Value)-
  let path=|p:&Path|p.to_string_lossy().into_owned();
  let profile=&p.profile;let width=settings["gameWidth"].as_u64().unwrap_or(0);let height=settings["gameHeight"].as_u64().unwrap_or(0);
  let cp=p.classpath.iter().map(|p|path(p)).collect::<Vec<_>>().join(";");
- let vars=HashMap::from([("natives_directory",path(&stage.root.join("natives"))),("launcher_name","SG-Client".into()),("launcher_version","2.0.0-alpha.4".into()),("classpath",cp),("classpath_separator",";".into()),("library_directory",path(&p.root.join("libraries"))),("auth_player_name",s.profile.name.clone()),("version_name",profile["id"].as_str().ok_or("ID de versión inválido.")?.into()),("game_directory",path(&stage.root)),("assets_root",path(&p.root.join("assets"))),("assets_index_name",p.asset_id.clone()),("auth_uuid",s.profile.id.clone()),("auth_access_token",s.mc_token.clone()),("clientid","816bdece-6741-4e5e-aefb-c1153e8df64c".into()),("auth_xuid",s.xuid.clone()),("user_type","msa".into()),("version_type",profile["type"].as_str().unwrap_or("release").into()),("user_properties","{}".into()),("auth_session",s.mc_token.clone()),("resolution_width",width.to_string()),("resolution_height",height.to_string()),("quickPlayPath","".into()),("quick_play_multiplayer","".into())]);
+ let vars=HashMap::from([("natives_directory",path(&stage.root.join("natives"))),("launcher_name","SG-Client".into()),("launcher_version","2.0.0-alpha.5".into()),("classpath",cp),("classpath_separator",";".into()),("library_directory",path(&p.root.join("libraries"))),("auth_player_name",s.profile.name.clone()),("version_name",profile["id"].as_str().ok_or("ID de versión inválido.")?.into()),("game_directory",path(&stage.root)),("assets_root",path(&p.root.join("assets"))),("assets_index_name",p.asset_id.clone()),("auth_uuid",s.profile.id.clone()),("auth_access_token",s.mc_token.clone()),("clientid","816bdece-6741-4e5e-aefb-c1153e8df64c".into()),("auth_xuid",s.xuid.clone()),("user_type","msa".into()),("version_type",profile["type"].as_str().unwrap_or("release").into()),("user_properties","{}".into()),("auth_session",s.mc_token.clone()),("resolution_width",width.to_string()),("resolution_height",height.to_string()),("quickPlayPath","".into()),("quick_play_multiplayer","".into())]);
  let features=HashMap::from([("has_custom_resolution",width>0&&height>0)]);
  let mut argv=vec![format!("-Xms{}M",settings["minMemoryMb"].as_u64().unwrap_or(1024)),format!("-Xmx{}M",settings["maxMemoryMb"].as_u64().unwrap_or(4096))];
  argv.extend(args(&profile["arguments"]["jvm"],&vars,&features)?);

@@ -32,7 +32,7 @@
    if(!count)list.append(node('div','ws-running-row',t('No instances running')));
   }
   list.querySelectorAll('.ws-elapsed').forEach(el=>el.textContent=t('Playing now')+' · '+elapsed(Number(el.dataset.started)));
-  const home=q('#ws-home-status');const labels=[state.profile?.name, ...running.map(r=>(r.name||r.id)+' · '+(r.username||''))].filter(Boolean);if(home.dataset.labels!==JSON.stringify(labels)){home.dataset.labels=JSON.stringify(labels);home.replaceChildren(...labels.map(v=>node('span','ws-chip',v)));}
+  const home=q('#ws-home-status');const labels=running.map(r=>(r.name||r.id)+' · '+(r.username||'')).filter(Boolean);if(home.dataset.labels!==JSON.stringify(labels)){home.dataset.labels=JSON.stringify(labels);home.replaceChildren(...labels.map(v=>node('span','ws-chip',v)));}
   const active=running.find(r=>r.id===state.playingInstance?.id);const sel=q('#ws-launch-account');
   if(active){sel.classList.add('hidden');q('#ws-play-account').classList.remove('hidden');q('#ws-play-account').textContent=active.username||'Minecraft';}
   else {sel.classList.remove('hidden');q('#ws-play-account').classList.add('hidden');sel.disabled=launching.includes(state.playingInstance?.id);}
