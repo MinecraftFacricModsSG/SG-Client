@@ -30,7 +30,7 @@ pub fn record_last(instance:&Value,java:Option<u64>)->Result<(),String>{
  });
  fs::create_dir_all(vault::root()?).map_err(|_|"Last instance unavailable.")?;
  fs::write(&tmp,value.to_string()).map_err(|_|"Last instance unavailable.")?;
- fs::rename(&tmp,&p).map_err(|_|"Last instance unavailable.")
+ fs::rename(&tmp,&p).map_err(|_|"Last instance unavailable.".to_owned())
 }
 fn last()->Value{
  let Ok(_g)=LAST_LOCK.lock()else{return Value::Null;};
