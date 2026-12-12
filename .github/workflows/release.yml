@@ -7,6 +7,10 @@ on:
         type: choice
         options: [all, windows, mac-intel, mac-arm, linux]
         default: all
+      native_only:
+        description: Build native installers only; reuse the published Electron migration bridge
+        type: boolean
+        default: false
       publish:
         description: Publish only after real Windows, macOS and Linux QA and signing approval
         type: boolean
@@ -43,7 +47,9 @@ jobs:
           node -e 'const fs=require("fs"),v=require("./src-tauri/tauri.conf.json").version; if(!fs.readFileSync("src-tauri/Cargo.toml","utf8").includes(`version = "${v}"`))process.exit(1);if(!fs.readFileSync("src-tauri/Cargo.lock","utf8").includes("name = \"keyring\""))process.exit(1)'
       - name: Require all platforms for publication
         if: inputs.publish == true
-        run: test '${{ inputs.platforms }}' = all
+        run: |
+          test '${{ inputs.platforms }}' = all
+          test '${{ inputs.native_only }}' != true
       - id: targets
         env:
           SELECTED: ${{ inputs.platforms || 'all' }}
@@ -112,8 +118,10 @@ jobs:
           name: SG-Client-native-signed
           path: native-distribution/*
           if-no-files-found: error
-      - run: npm ci --prefer-offline
+      - if: inputs.native_only != true
+        run: npm ci --prefer-offline
       - name: Build final Electron bridge (not published)
+        if: inputs.native_only != true
         shell: pwsh
         env:
           SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
@@ -126,6 +134,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path release/SG-Client-Setup.exe) -or -not (Test-Path release/latest.yml)) { throw 'Missing bridge installer or update metadata' }
       - uses: actions/upload-artifact@v4
+        if: inputs.native_only != true
         with:
           name: SG-Client-electron-migration-bridge
           path: |
@@ -224,7 +233,7 @@ jobs:
           path: native-distribution/*
           if-no-files-found: error
       - name: Build Electron migration bridge (never publish)
-        if: runner.os == 'Linux' || matrix.target == 'darwin-arm64' || (matrix.target == 'darwin-x64' && needs.check.outputs.all != 'true')
+        if: inputs.native_only != true && (runner.os == 'Linux' || matrix.target == 'darwin-arm64' || (matrix.target == 'darwin-x64' && needs.check.outputs.all != 'true'))
         env:
           SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -247,7 +256,7 @@ jobs:
             test -f release/latest-linux.yml
           fi
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux' || matrix.target == 'darwin-arm64' || (matrix.target == 'darwin-x64' && needs.check.outputs.all != 'true')
+        if: inputs.native_only != true && (runner.os == 'Linux' || matrix.target == 'darwin-arm64' || (matrix.target == 'darwin-x64' && needs.check.outputs.all != 'true'))
         with:
           name: SG-Client-electron-${{ matrix.target }}
           path: |
@@ -274,11 +283,14 @@ jobs:
           SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
         run: node scripts/merge-native-candidates.js candidates verified
       - uses: actions/download-artifact@v4
+        if: inputs.native_only != true
         with:
           pattern: SG-Client-electron-*
           path: candidates
-      - run: npm ci --ignore-scripts
-      - run: node scripts/verify-electron-candidate.js candidates verified
+      - if: inputs.native_only != true
+        run: npm ci --ignore-scripts
+      - if: inputs.native_only != true
+        run: node scripts/verify-electron-candidate.js candidates verified
       - uses: actions/upload-artifact@v4
         with:
           name: SG-Client-verified-update-manifest-NOT-PUBLISHED
