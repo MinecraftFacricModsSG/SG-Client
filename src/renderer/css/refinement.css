@@ -239,3 +239,5 @@ body.sg-light #view-instance-play #btn-play.is-preparing::before,body.reduce-mot
 #view-settings .maintenance-actions button{white-space:normal;text-align:center;min-height:34px}
 @media(max-width:900px){#view-settings .storage-row:not(.storage-row-shared){grid-template-columns:minmax(0,1fr) auto}#view-settings .storage-actions{grid-column:1/-1;justify-content:flex-end}}
 @media(max-width:650px){#view-settings .settings-footer{gap:10px}#view-settings .settings-footer .btn-primary{min-width:0}}
+
+.mod-credit{font-size:12px;color:var(--text-muted,#a7a0b8);margin-top:4px;overflow-wrap:anywhere}.lib-dropbox.drag-over,.lib-upload-zone.drag-over{outline:2px solid #a78bfa;outline-offset:3px;background:rgba(139,92,246,.12)}.up-card .mod-credit{margin-top:5px}

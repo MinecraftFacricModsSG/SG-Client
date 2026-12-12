@@ -4,13 +4,13 @@ use serde_json::{Value,json};
 use std::{collections::HashMap,path::PathBuf,sync::{Arc,Mutex},time::{Instant,Duration}};
 use sha1::{Digest,Sha1};
 use base64::{Engine,engine::general_purpose::STANDARD};
-use tauri::AppHandle;
+use tauri::{AppHandle,Emitter,Manager};
 use tauri_plugin_dialog::DialogExt;
 const MAX:u64=128*1024*1024;
 #[derive(Clone)]
 struct Selected{path:PathBuf,name:String,size:u64,at:Instant}
 #[derive(Clone,Default)]
-pub struct Selection{items:Arc<Mutex<HashMap<String,Selected>>>,folders:Arc<Mutex<HashMap<String,FolderZip>>>}
+pub struct Selection{items:Arc<Mutex<HashMap<String,Selected>>>,folders:Arc<Mutex<HashMap<String,FolderZip>>>,dropped:Arc<Mutex<Option<(Instant,Vec<PathBuf>)>>>}
 #[derive(Clone)]
 struct FolderZip{bytes:Arc<Vec<u8>>,name:String,at:Instant}
 fn id(v:&str)->Result<&str,String>{if instances::valid_id(v){Ok(v)}else{Err("Identificador inválido.".into())}}
@@ -56,11 +56,7 @@ pub async fn upload_inspect(store:tauri::State<'_,Selection>,handles:Vec<String>
   for key in handles{
    let s=selected(&store,&key)?;let b=std::fs::read(s.path).map_err(|_|"Archivo no disponible.")?;
    if b.len() as u64!=s.size{return Err("Archivo modificado.".into());}
-   let mut info=Value::Null;
-   if s.name.to_ascii_lowercase().ends_with(".jar"){
-    use std::io::Read;
-    if let Ok(mut z)=zip::ZipArchive::new(std::io::Cursor::new(&b)){if let Ok(mut e)=z.by_name("fabric.mod.json"){if e.size()<65536{let mut text=String::new();if (&mut e).take(65536).read_to_string(&mut text).is_ok(){if let Ok(v)=serde_json::from_str::<Value>(&text){info=json!({"name":v["name"],"version":v["version"],"modId":v["id"]});}}}}}
-   }
+   let info=if s.name.to_ascii_lowercase().ends_with(".jar"){jar_metadata(&b)}else{Value::Null};
    rows.push(json!({"filePath":key,"fileName":s.name,"size":s.size,"sha1":hex::encode(Sha1::digest(&b)),"info":info}));
   }Ok(json!({"files":rows}))
  }).await.map_err(|_|"Inspección interrumpida.")?
@@ -216,3 +212,88 @@ pub async fn library_pick_folder(app:AppHandle,store:tauri::State<'_,Selection>)
 }
 #[cfg(test)]
 mod folder_tests{use super::*;#[test]fn packs_relative_files(){let p=std::env::temp_dir().join(format!("sg-folder-{:032x}",rand::random::<u128>()));std::fs::create_dir_all(p.join("assets")).unwrap();std::fs::write(p.join("assets/test.txt"),b"ok").unwrap();let b=pack_folder(&p).unwrap();let mut z=zip::ZipArchive::new(std::io::Cursor::new(b)).unwrap();assert_eq!(z.by_name("assets/test.txt").unwrap().size(),2);std::fs::remove_dir_all(p).unwrap();}}
+
+pub fn native_drop(window:&tauri::Window,event:&tauri::DragDropEvent){
+ if window.label()!="main"{return;}
+ match event{
+  tauri::DragDropEvent::Enter{..}=>{let _=window.emit("sg-file-drag","enter");},
+  tauri::DragDropEvent::Leave=>{let _=window.emit("sg-file-drag","leave");},
+  tauri::DragDropEvent::Drop{paths,..}=>{
+   if let Ok(mut slot)=window.state::<Selection>().dropped.lock(){*slot=Some((Instant::now(),paths.clone()));}
+   let _=window.emit("sg-file-drag","drop");
+  },_=>{}
+ }
+}
+fn register_paths(store:&Selection,paths:Vec<PathBuf>,kind:&str)->Result<Value,String>{
+ if !["mod","resourcepack","shaderpack","config"].contains(&kind)||paths.len()>200{return Err("Selección inválida.".into());}
+ let mut rows=Vec::new();let mut files=Vec::new();let mut ignored=0;
+ for path in paths{
+  let m=std::fs::symlink_metadata(&path).map_err(|_|"Archivo no disponible.")?;
+  if !plain(&m){return Err("No se permiten enlaces.".into());}
+  if m.is_dir(){
+   if ["resourcepack","shaderpack"].contains(&kind){
+    let folder=name(path.file_name().and_then(|s|s.to_str()).ok_or("Nombre inválido.")?)?;
+    let filename=name(&format!("{folder}.zip"))?;let bytes=pack_folder(&path)?;let size=bytes.len();let sha=hex::encode(Sha1::digest(&bytes));
+    let mut items=store.folders.lock().map_err(|_|"Selector no disponible.")?;
+    items.retain(|_,s|s.at.elapsed()<Duration::from_secs(7200));
+    if items.len()>=8||items.values().map(|s|s.bytes.len()).sum::<usize>()+size>MAX as usize{return Err("Demasiadas carpetas seleccionadas.".into());}
+    let key=format!("folder-{:032x}",rand::random::<u128>());
+    items.insert(key.clone(),FolderZip{bytes:Arc::new(bytes),name:filename.clone(),at:Instant::now()});
+    rows.push(json!({"filePath":key,"fileName":filename,"folderName":folder,"isFolder":true,"size":size,"sha1":sha}));continue;
+   }
+   let prefix=name(path.file_name().and_then(|s|s.to_str()).ok_or("Nombre inválido.")?)?;
+   let mut children=Vec::new();let mut total=0;walk_folder(&path,&path,&mut children,0,&mut total)?;
+   for (child,rel,size) in children{let folder=if kind=="config"{rel.rsplit_once('/').map(|(p,_)|format!("{prefix}/{p}")).unwrap_or_else(||prefix.clone())}else{String::new()};files.push((child,size,folder));}
+  }else if m.is_file(){files.push((path,m.len(),String::new()));}else{ignored+=1;}
+ }
+ if files.len()+rows.len()>200{return Err("Selecciona hasta 200 archivos por lote.".into());}
+ let mut items=store.items.lock().map_err(|_|"Selector no disponible.")?;items.retain(|_,s|s.at.elapsed()<Duration::from_secs(7200));
+ if items.len()+files.len()>1000{return Err("Demasiados archivos seleccionados.".into());}
+ for (path,size,folder) in files{
+  let filename=name(path.file_name().and_then(|s|s.to_str()).ok_or("Nombre inválido.")?)?;
+  let ext=path.extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
+  if size==0||size>MAX||(kind=="mod"&&ext!="jar")||(["resourcepack","shaderpack"].contains(&kind)&&ext!="zip"){ignored+=1;continue;}
+  let key=format!("picked-{:032x}",rand::random::<u128>());
+  items.insert(key.clone(),Selected{path,name:filename.clone(),size,at:Instant::now()});
+  rows.push(json!({"filePath":key,"fileName":filename,"size":size,"relativeFolder":folder,"isFolder":false}));
+ }
+ Ok(json!({"files":rows,"ignored":ignored}))
+}
+#[tauri::command]
+pub async fn upload_take_drop(store:tauri::State<'_,Selection>,kind:String)->Result<Value,String>{
+ let store=store.inner().clone();
+ let (at,paths)=store.dropped.lock().map_err(|_|"Selector no disponible.")?.take().ok_or("No hay archivos arrastrados.")?;
+ if at.elapsed()>Duration::from_secs(15){return Err("Vuelve a arrastrar los archivos.".into());}
+ tokio::task::spawn_blocking(move||register_paths(&store,paths,&kind)).await.map_err(|_|"Selección interrumpida.")?
+}
+#[tauri::command]
+pub async fn upload_pick_mod_folder(app:AppHandle,store:tauri::State<'_,Selection>)->Result<Value,String>{
+ let store=store.inner().clone();tokio::task::spawn_blocking(move||{
+ let Some(p)=app.dialog().file().blocking_pick_folder()else{return Ok(json!({"files":[],"ignored":0}));};
+ register_paths(&store,vec![p.into_path().map_err(|_|"Ruta inválida.")?],"mod")
+ }).await.map_err(|_|"Selección interrumpida.")?
+}
+fn jar_metadata(b:&[u8])->Value{
+ use std::io::Read;
+ let Ok(mut z)=zip::ZipArchive::new(std::io::Cursor::new(b))else{return Value::Null;};
+ for (entry,loader) in [("fabric.mod.json","Fabric"),("quilt.mod.json","Quilt"),("mcmod.info","Forge"),("META-INF/neoforge.mods.toml","NeoForge"),("META-INF/mods.toml","Forge")]{
+  let Ok(e)=z.by_name(entry)else{continue;};if e.size()>65536{continue;}
+  let mut s=String::new();if e.take(65537).read_to_string(&mut s).is_err()||s.len()>65536{continue;}
+  if entry.ends_with(".toml"){
+   let mut fields=serde_json::Map::new();let mut active=false;
+   for line in s.lines(){let line=line.trim();if line=="[[mods]]"{if active{break;}active=true;continue;}if line.starts_with('[')&&active{break;}if !active{continue;}
+    if let Some((k,v))=line.split_once('='){let k=k.trim();let v=v.trim();if let Some(v)=v.strip_prefix('"').and_then(|s|s.strip_suffix('"')){if ["modId","displayName","version","authors"].contains(&k){fields.insert(k.into(),json!(v.chars().take(240).collect::<String>()));}}}
+   }
+   return json!({"name":fields.get("displayName"),"version":fields.get("version").and_then(Value::as_str).filter(|s|!s.contains("$")),"modId":fields.get("modId"),"loader":loader,"authors":fields.get("authors").and_then(Value::as_str).map(|s|vec![s]).unwrap_or_default()});
+  }
+  let Ok(v)=serde_json::from_str::<Value>(&s)else{continue;};
+  let v=if entry=="quilt.mod.json"{&v["quilt_loader"]}else if v.is_array(){&v[0]}else{&v};
+  let meta=if entry=="quilt.mod.json"{&v["metadata"]}else{v};
+  let authors=if entry=="quilt.mod.json"{meta["contributors"].as_object().map(|o|o.keys().take(20).cloned().collect::<Vec<_>>()).unwrap_or_default()}else{v["authors"].as_array().or_else(||v["authorList"].as_array()).map(|a|a.iter().filter_map(|x|x.as_str().or_else(||x["name"].as_str())).map(|s|s.chars().take(120).collect::<String>()).take(20).collect()).unwrap_or_default()};
+  return json!({"name":meta["name"],"version":v["version"],"modId":v["id"].as_str().or_else(||v["modid"].as_str()),"loader":loader,"authors":authors});
+ }
+ Value::Null
+}
+#[cfg(test)]
+mod drop_tests{use super::*;#[test]fn metadata_reads_authors(){use std::io::Write;let mut z=zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));z.start_file("fabric.mod.json",zip::write::SimpleFileOptions::default()).unwrap();z.write_all(br#"{"id":"test","name":"Test","authors":["Alice",{"name":"Bob"}]}"#).unwrap();let b=z.finish().unwrap().into_inner();assert_eq!(jar_metadata(&b)["authors"],json!(["Alice","Bob"]));}
+#[test]fn folder_registers_jars_not_text(){let p=std::env::temp_dir().join(format!("sg-drop-{:032x}",rand::random::<u128>()));std::fs::create_dir_all(&p).unwrap();std::fs::write(p.join("a.jar"),b"test").unwrap();std::fs::write(p.join("readme.txt"),b"text").unwrap();let s=Selection::default();let v=register_paths(&s,vec![p.clone()],"mod").unwrap();assert_eq!(v["files"].as_array().unwrap().len(),1);assert_eq!(v["ignored"],1);std::fs::remove_dir_all(p).unwrap();}}

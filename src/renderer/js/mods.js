@@ -34,6 +34,7 @@ state.libVisibleIds = [];
 state.libLoaded = false;
 state.libUploadItems = [];
 state.libUploading = false;
+state.libInspecting = false;
 state.libEditNameTouched = false;
 state.libEditVersionTouched = false;
 state.libEditReplacementInfo = null;
@@ -270,6 +271,7 @@ function libRowHtml(lib, { selected, duplicate, canManage }) {
       <div class="mod-main">
         <div class="mod-title"><span class="mod-name">${escapeHtml(lib.name)}</span>${pills.join('')}</div>
         <div class="mod-sub">${sub}</div>
+        ${Array.isArray(lib.authors) && lib.authors.length ? `<div class="mod-credit">By ${escapeHtml(lib.authors.filter(a=>typeof a==="string").join(", "))}</div>` : ""}
         ${lib.description ? `<div class="mod-desc">${escapeHtml(lib.description)}</div>` : ''}
       </div>
       <div class="mod-meta">
@@ -472,11 +474,16 @@ function findLibraryMatch(item) {
 }
 
 async function addLibraryUploadFiles(files) {
+  if(state.libUploading||state.libInspecting||!libCanManage())return;
   const fresh = files.filter((f) => !state.libUploadItems.some((i) => i.filePath === f.filePath));
   if (!fresh.length) return;
 
+  state.libInspecting=true;
+  updateLibraryUploadSummary();
+  try {
   const nonFolders = fresh.filter((f) => !f.isFolder);
   const inspected = nonFolders.length ? await window.sg.libraries.inspectFiles(nonFolders.map((f) => f.filePath)) : { ok: true, files: [] };
+  if(!inspected.ok){$('#lib-modal-error').textContent=inspected.error||'Could not inspect files';return;}
   const byPath = new Map((inspected.ok ? inspected.files : []).map((f) => [f.filePath, f]));
 
   fresh.forEach((f) => {
@@ -493,8 +500,8 @@ async function addLibraryUploadFiles(files) {
       size: meta.size || f.size || 0,
       sha1: meta.sha1 || f.sha1 || null,
       info,
-      name: (info && info.name) || deriveLibraryNameFromFileName(baseName),
-      version: (info && info.version) || '',
+      name: (typeof info?.name==='string' && info.name) || deriveLibraryNameFromFileName(baseName),
+      version: typeof info?.version==='string' ? info.version : '',
       active: state.librariesCategory !== 'mod',
       match: null,
       mode: 'new',
@@ -502,15 +509,16 @@ async function addLibraryUploadFiles(files) {
       error: ''
     };
 
+    if(item.sha1 && state.libUploadItems.some(i=>i.sha1===item.sha1))return;
     const match = findLibraryMatch(item);
     if (match) {
       item.match = match;
-      item.mode = match.type === 'identical' ? 'skip' : 'update';
+      item.mode = match.type === 'identical' || match.type === 'name' || compareVersions(item.version,libDisplayVersion(match.lib))<0 ? 'skip' : 'update';
     }
     state.libUploadItems.push(item);
   });
 
-  renderLibraryUploadList();
+  } finally {state.libInspecting=false;renderLibraryUploadList();}
 }
 
 function libItemBanner(item) {
@@ -544,6 +552,7 @@ function libItemBanner(item) {
     <div class="up-banner ${older ? 'up-warn' : 'up-update'}">${older ? ICON.warn : ICON.update}
       <span>${hint} “${escapeHtml(lib.name)}” ${arrow}${older ? ' · <em>older than current</em>' : ''}</span>
       <select data-up-mode="${item.key}">
+        <option value="skip" ${item.mode === "skip" ? "selected" : ""}>Skip for now</option>
         <option value="update" ${item.mode === 'update' ? 'selected' : ''}>Update existing</option>
         <option value="new" ${item.mode === 'new' ? 'selected' : ''}>Upload as new</option>
       </select>
@@ -583,6 +592,7 @@ function renderLibraryUploadList() {
         <div class="up-title">
           <div class="up-file">${item.isFolder ? ICON.folder : ICON.file}<span>${escapeHtml(item.isFolder ? item.folderName : item.fileName)}</span></div>
           <div class="mod-sub">${metaBits}</div>
+          ${item.info?.authors?.length ? `<div class="mod-credit">By ${escapeHtml(item.info.authors.join(", "))}</div>` : ""}
         </div>
         <button type="button" class="lib-picked-remove" data-up-remove="${item.key}" title="Remove" ${state.libUploading ? 'disabled' : ''}>&times;</button>
       </div>
@@ -614,11 +624,14 @@ function updateLibraryUploadSummary() {
   if (news) parts.push(`${news} new`);
   if (updates) parts.push(`${updates} update${updates === 1 ? '' : 's'}`);
   if (skips) parts.push(`${skips} skipped`);
-  $('#lib-upload-summary').textContent = parts.join(' · ');
+  const bytes=active.filter(i=>i.mode!=='skip').reduce((n,i)=>n+i.size,0);
+  if(bytes)parts.push(formatBytes(bytes));
+  $('#lib-upload-summary').textContent = state.libInspecting?'Reading metadata…':parts.join(' · ');
+  for(const id of ['btn-lib-pick','btn-lib-pick-folder','btn-lib-cancel'])$('#'+id).disabled=state.libUploading||state.libInspecting;
 
   const doable = active.filter((i) => i.mode !== 'skip').length;
   const btn = $('#btn-lib-submit');
-  btn.disabled = state.libUploading || doable === 0;
+  btn.disabled = state.libUploading || state.libInspecting || doable === 0;
   btn.textContent = doable ? `Upload ${doable} file${doable === 1 ? '' : 's'}` : 'Upload';
 }
 
@@ -633,7 +646,7 @@ function openLibraryUploadModal(files = []) {
 }
 
 async function submitLibraryUploads() {
-  if (state.libUploading) return;
+  if (state.libUploading || state.libInspecting || !libCanManage()) return;
 
   const queue = state.libUploadItems.filter((i) => i.status === 'pending' || i.status === 'failed');
   queue.forEach((i) => { if (i.mode === 'skip') i.status = 'skipped'; });
@@ -981,6 +994,7 @@ function initLibrariesView() {
   });
 
   $('#btn-lib-pick-folder').addEventListener('click', async () => {
+    if(state.librariesCategory==='mod'&&window.sg.libraries.pickModFolder){const res=await window.sg.libraries.pickModFolder();if(res.ok){if(res.ignored)showToast(`${res.ignored} unsupported files skipped`,'info');addLibraryUploadFiles(res.files);}else showToast(res.error,'error');return;}
     const picked = await window.sg.libraries.pickFolder();
     if (picked) addLibraryUploadFiles([picked]);
   });
@@ -1041,4 +1055,22 @@ function initLibrariesView() {
   });
 
   initLibraryEditModal();
+  if(window.sg.files.onNativeDrop)window.sg.files.onNativeDrop(async phase=>{
+    const upload=$('#library-modal'),edit=$('#library-edit-modal'),config=$('#config-file-upload-modal'),zone=$('#libraries-dropzone');
+    const target=config.classList.contains('active')?config:edit.classList.contains('active')?$('#btn-lib-edit-pick'):upload.classList.contains('active')?$('#lib-drop'):zone.getClientRects().length&&!document.querySelector('.modal-overlay.active')?zone:null;
+    for(const el of [zone,$('#lib-drop'),$('#btn-lib-edit-pick'),config])el.classList.remove('drag-over');
+    if(!target||!libCanManage()||state.libUploading||state.libInspecting)return;
+    if(phase==='enter'){target.classList.add('drag-over');return;}
+    if(phase!=='drop')return;
+    const scope=state.librariesScope,category=state.librariesCategory;
+    const res=await window.sg.files.takeDrop(target===config?'config':category);
+    if(scope!==state.librariesScope||category!==state.librariesCategory)return;
+    if(!res.ok){showToast(res.error,'error');return;}
+    if(res.ignored)showToast(`${res.ignored} unsupported files skipped`,'info');
+    if(!res.files.length){showToast('No supported files found','info');return;}
+    if(target===config){if(!config.classList.contains('active'))return;state.configFilesPickedFiles.push(...res.files);renderConfigPickedFilesList();}
+    else if(target===$('#btn-lib-edit-pick')){if(edit.classList.contains('active')&&res.files.length===1&&!res.files[0].isFolder)setLibraryEditReplacementFile(res.files[0]);else showToast('Choose one replacement file','info');}
+    else if(upload.classList.contains('active'))await addLibraryUploadFiles(res.files);
+    else if(zone.getClientRects().length&&!document.querySelector('.modal-overlay.active'))openLibraryUploadModal(res.files);
+  }).catch(e=>console.warn('Native drop listener unavailable',e));
 }

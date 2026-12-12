@@ -138,7 +138,9 @@ window.sg = {
   files: {
     // Electron 32+ ya no expone File.path: la ruta real de un archivo soltado
     // desde el explorador se obtiene acá.
-    pathFor: () => ''
+    pathFor: () => '',
+    takeDrop: kind => wrap(()=>invoke('upload_take_drop',{kind})),
+    onNativeDrop: cb => window.__TAURI__.event.listen('sg-file-drag',e=>cb(e.payload))
   },
   system: {
     info: () => dispatch('system:info'),
@@ -270,6 +272,7 @@ window.sg = {
     pickFile: () => dispatch('libraries:pick-file'),
     pickReplacementFile: () => dispatch('libraries:pick-replacement-file'),
     pickFolder: () => dispatch('libraries:pick-folder'),
+    pickModFolder: () => wrap(()=>invoke('upload_pick_mod_folder')),
     upload: (instanceId, payload) => dispatch('libraries:upload', instanceId, payload),
     update: (instanceId, libraryId, payload) => dispatch('libraries:update', instanceId, libraryId, payload),
     remove: (instanceId, libraryId) => dispatch('libraries:delete', instanceId, libraryId),
