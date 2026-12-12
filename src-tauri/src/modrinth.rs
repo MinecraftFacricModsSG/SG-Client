@@ -161,3 +161,23 @@ pub async fn modrinth_apply_update(state:tauri::State<'_,AuthState>,params:Value
 }
 #[cfg(test)]
 mod update_tests{use super::*;#[test]fn requires_newer_same_project(){let old=json!({"id":"old","project_id":"p","date_published":"2025-01-01"});assert!(is_newer(&old,&json!({"id":"new","project_id":"p","date_published":"2025-02-01"})));assert!(!is_newer(&old,&json!({"id":"new","project_id":"q","date_published":"2025-02-01"})));}}
+
+#[tauri::command]
+pub async fn modrinth_credits(state:tauri::State<'_,AuthState>,hashes:Vec<String>)->Result<Value,String>{
+ let _=auth::token(&state).await?;
+ if hashes.len()>25||hashes.iter().any(|h|h.len()!=40||!h.bytes().all(|b|b.is_ascii_hexdigit())){return Err("Hashes inválidos.".into());}
+ if hashes.is_empty(){return Ok(json!({"credits":{}}));}
+ let c=auth::http()?;let versions=by_hash(&c,&hashes).await?;
+ let mut projects=std::collections::HashMap::<String,Value>::new();let mut result=serde_json::Map::new();
+ for hash in hashes{
+  let v=&versions[hash.as_str()];let Some(id)=v["project_id"].as_str().filter(|s|valid(s))else{continue;};
+  if !projects.contains_key(id){
+   let Ok(meta)=get(&c,&format!("/project/{id}"),&[]).await else{continue;};
+   let members=get(&c,&format!("/project/{id}/members"),&[]).await.unwrap_or(Value::Null);
+   let authors=members.as_array().map(|a|a.iter().filter(|m|m["role"].as_str().is_some_and(|r|r.eq_ignore_ascii_case("owner"))||m["is_owner"]==true).filter_map(|m|m["user"]["username"].as_str()).take(10).collect::<Vec<_>>()).unwrap_or_default();
+   projects.insert(id.to_owned(),json!({"projectId":id,"title":meta["title"],"authors":authors,"icon":meta["icon_url"],"description":meta["description"]}));
+  }
+  if let Some(meta)=projects.get(id){let mut row=meta.clone();row["version"]=v["version_number"].clone();result.insert(hash,row);}
+ }
+ Ok(json!({"credits":result}))
+}

@@ -35,13 +35,19 @@ state.libLoaded = false;
 state.libUploadItems = [];
 state.libUploading = false;
 state.libInspecting = false;
+state.libCredits = new Map();
+state.libCreditBusy = new Set();
+state.libQueueFilter = 'all';
 state.libEditNameTouched = false;
 state.libEditVersionTouched = false;
 state.libEditReplacementInfo = null;
 
 /* ---------------- Helpers ---------------- */
 
+function libSafeIcon(url){try{const u=new URL(url);return u.protocol==='https:'&&u.hostname==='cdn.modrinth.com'?u.href:null;}catch{return null;}}
+function libCredit(lib){return state.libCredits.get(String(lib.sha1||'').toLowerCase());}
 function libIconUrl(lib) {
+  const remote=libSafeIcon(libCredit(lib)?.icon);if(remote)return remote;
   return lib.iconFile ? `${window.sg.config.apiBaseUrl}/uploads/libraries/${lib.iconFile}` : null;
 }
 
@@ -182,6 +188,15 @@ async function loadLibraries() {
 
   updateCategoryCounts();
   renderLibrariesTable();
+  refreshLibraryCredits([...state.librariesCache.values()]).then(()=>renderLibrariesTable()).catch(()=>{});
+}
+
+async function refreshLibraryCredits(rows){
+ if(!window.sg.modrinth.credits)return;
+ const hashes=[...new Set(rows.map(r=>String(r.sha1||'').toLowerCase()).filter(h=>/^[a-f0-9]{40}$/.test(h)&&!state.libCredits.has(h)&&!state.libCreditBusy.has(h)))];
+ for(const h of hashes)state.libCreditBusy.add(h);
+ try{for(let i=0;i<hashes.length;i+=25){const batch=hashes.slice(i,i+25);const res=await window.sg.modrinth.credits(batch);if(res.ok)for(const h of batch)state.libCredits.set(h,res.credits?.[h]||null);}}
+ finally{for(const h of hashes)state.libCreditBusy.delete(h);}
 }
 
 function updateCategoryCounts() {
@@ -271,7 +286,8 @@ function libRowHtml(lib, { selected, duplicate, canManage }) {
       <div class="mod-main">
         <div class="mod-title"><span class="mod-name">${escapeHtml(lib.name)}</span>${pills.join('')}</div>
         <div class="mod-sub">${sub}</div>
-        ${Array.isArray(lib.authors) && lib.authors.length ? `<div class="mod-credit">By ${escapeHtml(lib.authors.filter(a=>typeof a==="string").join(", "))}</div>` : ""}
+        ${libCredit(lib)?.authors?.length ? `<div class="mod-credit">Modrinth owner: ${escapeHtml(libCredit(lib).authors.join(", "))}</div>` : Array.isArray(lib.authors) && lib.authors.length ? `<div class="mod-credit">By ${escapeHtml(lib.authors.filter(a=>typeof a==="string").join(", "))}</div>` : ""}
+        ${libCredit(lib) ? `<button type="button" class="mod-source-link" data-project="${escapeHtml(libCredit(lib).projectId)}">Modrinth ↗</button>` : ""}
         ${lib.description ? `<div class="mod-desc">${escapeHtml(lib.description)}</div>` : ''}
       </div>
       <div class="mod-meta">
@@ -295,7 +311,7 @@ function renderLibrariesTable() {
   const inCategory = [...state.librariesCache.values()].filter((lib) => (lib.category || 'mod') === state.librariesCategory);
   const filtered = sortLibraries(inCategory.filter((lib) => {
     if (!query) return true;
-    const haystack = `${lib.name} ${libDisplayVersion(lib)} ${lib.modId || ''} ${lib.originalName || ''} ${(lib.tags || []).join(' ')}`.toLowerCase();
+    const haystack = `${lib.name} ${libDisplayVersion(lib)} ${lib.modId || ''} ${lib.originalName || ''} ${(lib.tags || []).join(' ')} ${libCredit(lib)?.authors?.join(' ')||''} ${libCredit(lib)?.title||''}`.toLowerCase();
     return haystack.includes(query);
   }));
 
@@ -475,17 +491,21 @@ function findLibraryMatch(item) {
 
 async function addLibraryUploadFiles(files) {
   if(state.libUploading||state.libInspecting||!libCanManage())return;
-  const fresh = files.filter((f) => !state.libUploadItems.some((i) => i.filePath === f.filePath));
+  const allowed=state.librariesCategory==='mod'?/\.jar$/i:/\.zip$/i;
+  const fresh=files.filter(f=>allowed.test(f.fileName)&&(!f.isFolder||state.librariesCategory!=='mod')&&!state.libUploadItems.some(i=>i.filePath===f.filePath));
+  if(fresh.length!==files.length)showToast(`${files.length-fresh.length} duplicate or unsupported files skipped`,'info');
   if (!fresh.length) return;
 
   state.libInspecting=true;
   updateLibraryUploadSummary();
   try {
   const nonFolders = fresh.filter((f) => !f.isFolder);
+  const scope=state.librariesScope,category=state.librariesCategory;
   const inspected = nonFolders.length ? await window.sg.libraries.inspectFiles(nonFolders.map((f) => f.filePath)) : { ok: true, files: [] };
   if(!inspected.ok){$('#lib-modal-error').textContent=inspected.error||'Could not inspect files';return;}
   const byPath = new Map((inspected.ok ? inspected.files : []).map((f) => [f.filePath, f]));
 
+  if(scope!==state.librariesScope||category!==state.librariesCategory||!$('#library-modal').classList.contains('active'))return;
   fresh.forEach((f) => {
     const meta = byPath.get(f.filePath) || {};
     const info = meta.info || null;
@@ -515,10 +535,12 @@ async function addLibraryUploadFiles(files) {
       item.match = match;
       item.mode = match.type === 'identical' || match.type === 'name' || compareVersions(item.version,libDisplayVersion(match.lib))<0 ? 'skip' : 'update';
     }
+    if(item.info?.modId&&state.libUploadItems.some(i=>i.info?.modId===item.info.modId)){item.mode='skip';item.queueConflict=true;}
     state.libUploadItems.push(item);
   });
 
   } finally {state.libInspecting=false;renderLibraryUploadList();}
+  refreshLibraryCredits(state.libUploadItems).then(()=>{if(!state.libUploading&&$('#library-modal').classList.contains('active'))renderLibraryUploadList();}).catch(()=>{});
 }
 
 function libItemBanner(item) {
@@ -527,6 +549,7 @@ function libItemBanner(item) {
   if (item.status === 'failed') return `<div class="up-banner up-bad">${ICON.warn}<span>${escapeHtml(item.error || 'Failed')}</span></div>`;
   if (item.status === 'uploading') return `<div class="up-banner up-info"><span class="spinner"></span><span>Uploading…</span></div>`;
 
+  if(item.queueConflict)return `<div class="up-banner up-warn">${ICON.warn}<span>Another version of this mod is in the queue. Remove it before adding this version.</span></div>`;
   if (!item.match) {
     return `<div class="up-banner up-new"><span>New ${LIB_CATEGORY_SINGULAR[state.librariesCategory] || 'file'}</span></div>`;
   }
@@ -569,13 +592,16 @@ function renderLibraryUploadList() {
     return;
   }
 
-  state.libUploadItems.forEach((item) => {
+  state.libUploadItems.filter(item=>state.libQueueFilter==='all'||(state.libQueueFilter==='review'&&(item.mode==='skip'||item.match))||(state.libQueueFilter==='failed'&&item.status==='failed')).forEach((item) => {
     const row = document.createElement('div');
     row.className = `up-card up-${item.status}`;
     row.dataset.key = item.key;
 
-    const icon = item.info && item.info.iconDataUrl
-      ? `<img class="mod-icon" src="${item.info.iconDataUrl}" alt="" />`
+    const credit=libCredit(item);
+    const remoteIcon=libSafeIcon(credit?.icon);
+    const localIcon=/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(item.info?.iconDataUrl||'')?item.info.iconDataUrl:null;
+    const icon = remoteIcon||localIcon
+      ? `<img class="mod-icon" src="${escapeHtml(remoteIcon||localIcon)}" alt="" />`
       : libFallbackIconHtml(item.name);
 
     const nameDisabled = item.mode === 'update' ? 'disabled title="The existing name is kept when updating"' : '';
@@ -590,9 +616,11 @@ function renderLibraryUploadList() {
       <div class="up-head">
         ${icon}
         <div class="up-title">
-          <div class="up-file">${item.isFolder ? ICON.folder : ICON.file}<span>${escapeHtml(item.isFolder ? item.folderName : item.fileName)}</span></div>
+          <div class="up-file"><span>${escapeHtml(credit?.title||item.name)}</span>${credit?'<span class="pill">Modrinth</span>':""}</div>
+          <div class="up-filename">${escapeHtml(item.fileName)}</div>
           <div class="mod-sub">${metaBits}</div>
-          ${item.info?.authors?.length ? `<div class="mod-credit">By ${escapeHtml(item.info.authors.join(", "))}</div>` : ""}
+          ${item.info?.authors?.length ? `<div class="mod-credit">By ${escapeHtml(item.info.authors.join(", "))}</div>` : credit?.authors?.length ? `<div class="mod-credit">Modrinth owner: ${escapeHtml(credit.authors.join(", "))}</div>` : `<div class="mod-credit muted">Author not declared</div>`}
+          ${credit?.description ? `<div class="up-description">${escapeHtml(String(credit.description).slice(0,240))}</div>` : ""}
         </div>
         <button type="button" class="lib-picked-remove" data-up-remove="${item.key}" title="Remove" ${state.libUploading ? 'disabled' : ''}>&times;</button>
       </div>
@@ -607,6 +635,7 @@ function renderLibraryUploadList() {
           Enable automatically when the instance launches
         </label>` : ''}
     `;
+    if(state.libUploading||item.status==='done'||item.queueConflict)row.querySelectorAll('input,select').forEach(el=>el.disabled=true);
     container.appendChild(row);
   });
 
@@ -629,13 +658,18 @@ function updateLibraryUploadSummary() {
   $('#lib-upload-summary').textContent = state.libInspecting?'Reading metadata…':parts.join(' · ');
   for(const id of ['btn-lib-pick','btn-lib-pick-folder','btn-lib-cancel'])$('#'+id).disabled=state.libUploading||state.libInspecting;
 
-  const doable = active.filter((i) => i.mode !== 'skip').length;
+  const doable = active.filter((i) => i.mode !== 'skip'&&!i.queueConflict).length;
+  $('#lib-queue-count').textContent=`${items.length} files · ${formatBytes(items.reduce((n,i)=>n+i.size,0))}`;
+  $('#lib-queue-review').textContent=`${skips} skipped · ${updates} replacements`;
+  $('#lib-queue-clear').disabled=state.libUploading||state.libInspecting||!items.length;
   const btn = $('#btn-lib-submit');
   btn.disabled = state.libUploading || state.libInspecting || doable === 0;
   btn.textContent = doable ? `Upload ${doable} file${doable === 1 ? '' : 's'}` : 'Upload';
 }
 
 function openLibraryUploadModal(files = []) {
+  if(state.libUploading||state.libInspecting||!libCanManage())return;
+  state.libQueueFilter='all';$('#lib-queue-filter').value='all';
   state.libUploadItems = [];
   state.libUploading = false;
   $('#lib-modal-error').textContent = '';
@@ -651,7 +685,8 @@ async function submitLibraryUploads() {
   const queue = state.libUploadItems.filter((i) => i.status === 'pending' || i.status === 'failed');
   queue.forEach((i) => { if (i.mode === 'skip') i.status = 'skipped'; });
 
-  const work = queue.filter((i) => i.mode !== 'skip');
+  const work = queue.filter((i) => i.mode !== 'skip'&&!i.queueConflict);
+  const scope=state.librariesScope,category=state.librariesCategory;
   if (!work.length) return;
 
   state.libUploading = true;
@@ -678,19 +713,20 @@ async function submitLibraryUploads() {
       version: item.version.trim(),
       active: state.librariesCategory !== 'mod' ? item.active : undefined
     };
-    const result = item.mode === 'update' && item.match
-      ? await window.sg.libraries.update(state.librariesScope, item.match.lib.id, base)
-      : await window.sg.libraries.upload(state.librariesScope, {
+    const result = await (async()=>{try{return await (item.mode === 'update' && item.match
+      ? window.sg.libraries.update(scope, item.match.lib.id, base)
+      : window.sg.libraries.upload(scope, {
           ...base,
           name: item.name.trim() || deriveLibraryNameFromFileName(item.isFolder ? item.folderName : item.fileName),
           tags: [],
-          category: state.librariesCategory,
+          category,
           isFolder: item.isFolder,
           active: item.active
-        });
+        }));}catch(e){return {ok:false,error:String(e)};}})();
 
     if (result.ok) {
       item.status = 'done';
+      if(!result.warnings&&result.library?.warnings)result.warnings=result.library.warnings;
       if (Array.isArray(result.warnings) && result.warnings.length) {
         modWarnings.push({ name: item.name.trim() || item.fileName, warnings: result.warnings });
       }
@@ -717,6 +753,7 @@ async function submitLibraryUploads() {
   if (failed) {
     // Se quedan solo los que fallaron, para reintentar sin volver a elegirlos.
     state.libUploadItems = state.libUploadItems.filter((i) => i.status === 'failed');
+    state.libQueueFilter='all';$('#lib-queue-filter').value='all';
     renderLibraryUploadList();
     $('#lib-modal-error').textContent = `${summary}. Fix the files below and try again.`;
     return;
@@ -936,6 +973,8 @@ function initLibrariesView() {
   const list = $('#libraries-list');
 
   list.addEventListener('click', async (event) => {
+    const project=event.target.closest('[data-project]');
+    if(project&&/^[A-Za-z0-9]+$/.test(project.dataset.project)){window.sg.shell.openExternal('https://modrinth.com/project/'+project.dataset.project);return;}
     const checkbox = event.target.closest('input[data-select]');
     if (checkbox) {
       toggleLibrarySelection(checkbox.dataset.select, checkbox.checked, event.shiftKey);
@@ -1001,12 +1040,15 @@ function initLibrariesView() {
 
   makeDropZone($('#lib-drop'), (files) => addLibraryUploadFiles(files));
 
+  $('#lib-queue-filter').addEventListener('change',e=>{state.libQueueFilter=e.target.value;renderLibraryUploadList();});
+  $('#lib-queue-clear').addEventListener('click',()=>{if(!state.libUploading&&!state.libInspecting){state.libUploadItems=[];renderLibraryUploadList();}});
   const pickedList = $('#lib-picked-list');
 
   pickedList.addEventListener('click', (event) => {
     const btn = event.target.closest('button[data-up-remove]');
-    if (!btn || state.libUploading) return;
+    if (!btn || state.libUploading || state.libInspecting) return;
     state.libUploadItems = state.libUploadItems.filter((i) => i.key !== btn.dataset.upRemove);
+    const ids=new Set();for(const i of state.libUploadItems){const id=i.info?.modId;if(id){i.queueConflict=ids.has(id);ids.add(id);}}
     renderLibraryUploadList();
   });
 

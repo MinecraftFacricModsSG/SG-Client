@@ -153,6 +153,7 @@ window.sg = {
     status: () => dispatch('live:status')
   },
   modrinth: {
+    credits: hashes => wrap(()=>invoke('modrinth_credits',{hashes})),
     search: (params) => dispatch('modrinth:search', params),
     install: (params) => dispatch('modrinth:install', params),
     checkUpdates: (params) => dispatch('modrinth:check-updates', params),

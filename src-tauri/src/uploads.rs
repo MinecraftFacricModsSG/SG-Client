@@ -290,7 +290,11 @@ fn jar_metadata(b:&[u8])->Value{
   let v=if entry=="quilt.mod.json"{&v["quilt_loader"]}else if v.is_array(){&v[0]}else{&v};
   let meta=if entry=="quilt.mod.json"{&v["metadata"]}else{v};
   let authors=if entry=="quilt.mod.json"{meta["contributors"].as_object().map(|o|o.keys().take(20).cloned().collect::<Vec<_>>()).unwrap_or_default()}else{v["authors"].as_array().or_else(||v["authorList"].as_array()).map(|a|a.iter().filter_map(|x|x.as_str().or_else(||x["name"].as_str())).map(|s|s.chars().take(120).collect::<String>()).take(20).collect()).unwrap_or_default()};
-  return json!({"name":meta["name"],"version":v["version"],"modId":v["id"].as_str().or_else(||v["modid"].as_str()),"loader":loader,"authors":authors});
+  let mut result=json!({"name":meta["name"],"version":v["version"],"modId":v["id"].as_str().or_else(||v["modid"].as_str()),"loader":loader,"authors":authors});
+  if let Some(icon)=meta["icon"].as_str().or_else(||meta["logoFile"].as_str()).filter(|s|crate::game_prepare::safe_relative(s).is_ok()){
+   if let Ok(e)=z.by_name(icon){if e.size()<=262144{let mut bytes=Vec::new();if e.take(262145).read_to_end(&mut bytes).is_ok()&&bytes.len()<=262144{let mime=if bytes.starts_with(b"\x89PNG\r\n\x1a\n"){Some("image/png")}else if bytes.starts_with(&[255,216,255]){Some("image/jpeg")}else{None};if let Some(m)=mime{result["iconDataUrl"]=json!(format!("data:{m};base64,{}",STANDARD.encode(bytes)));}}}}
+  }
+  return result;
  }
  Value::Null
 }

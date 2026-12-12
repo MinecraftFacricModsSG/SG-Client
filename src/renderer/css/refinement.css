@@ -241,3 +241,29 @@ body.sg-light #view-instance-play #btn-play.is-preparing::before,body.reduce-mot
 @media(max-width:650px){#view-settings .settings-footer{gap:10px}#view-settings .settings-footer .btn-primary{min-width:0}}
 
 .mod-credit{font-size:12px;color:var(--text-muted,#a7a0b8);margin-top:4px;overflow-wrap:anywhere}.lib-dropbox.drag-over,.lib-upload-zone.drag-over{outline:2px solid #a78bfa;outline-offset:3px;background:rgba(139,92,246,.12)}.up-card .mod-credit{margin-top:5px}
+
+/* Native library workspace — compact, responsive, no external fonts. */
+#view-libraries .mod-list{display:grid;gap:8px}
+#view-libraries .mod-row{border:1px solid rgba(160,140,200,.15);border-radius:12px;padding:13px 12px;background:rgba(120,100,160,.045);transition:background .15s,border-color .15s}
+#view-libraries .mod-row:hover{background:rgba(139,92,246,.09);border-color:rgba(167,139,250,.35)}
+#view-libraries .mod-icon,#library-modal .mod-icon{width:48px;height:48px;flex:0 0 48px;border-radius:10px;object-fit:contain}
+#view-libraries .mod-name{font-size:15px;font-weight:700}
+.mod-source-link{border:0;background:none;color:#bda6ff;padding:3px 0;font-size:11px;cursor:pointer;text-align:left}
+.mod-source-link:hover{text-decoration:underline}
+#library-modal .modal-box-upload{width:min(900px,94vw);max-width:900px;max-height:90vh;display:flex;flex-direction:column;gap:12px;overflow:auto}
+#library-modal .lib-dropbox{border:1px dashed rgba(167,139,250,.65);border-radius:14px;padding:20px;background:rgba(139,92,246,.07);min-height:100px}
+#library-modal .lib-dropbox.drag-over{background:rgba(139,92,246,.22);border-color:#c4b5fd}
+.lib-queue-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 0;border-bottom:1px solid rgba(160,140,200,.15)}
+.lib-queue-toolbar>div{flex:1;min-width:130px;display:grid;gap:4px}
+.lib-queue-toolbar select{max-width:160px;border-radius:8px;padding:7px}
+#library-modal .lib-picked-list{display:grid;gap:10px;min-height:100px;max-height:45vh;overflow:auto;padding:3px}
+#library-modal .up-card{border:1px solid rgba(160,140,200,.20);border-radius:12px;padding:12px;background:rgba(120,100,160,.05)}
+#library-modal .up-file{font-size:15px;font-weight:700;flex-wrap:wrap}
+.up-filename,.up-description{font-size:11px;opacity:.72;overflow-wrap:anywhere;margin-top:3px}
+#library-modal .up-fields{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:8px}
+#library-modal .up-fields input{min-width:0;border-radius:8px}
+#library-modal .up-banner{border-radius:8px;padding:8px;flex-wrap:wrap}
+#library-modal .up-banner select{max-width:100%}
+#library-modal .up-failed{border-color:rgba(248,113,113,.5)}
+#library-modal .up-done{border-color:rgba(74,222,128,.4)}
+@media(max-width:700px){#library-modal .lib-dropbox{flex-wrap:wrap}#library-modal .up-fields{grid-template-columns:1fr}#view-libraries .mod-row{flex-wrap:wrap}}
