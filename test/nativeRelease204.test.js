@@ -109,5 +109,5 @@ test('macOS shared Electron recovery requires migration and explicit consent wit
  assert.match(section,/shared_bundle_identity\(source\)\?!=id/);
  assert.match(section,/fs::rename\(source,&destination\)/);
  assert.doesNotMatch(section,/remove_dir_all|sudo/);
- assert.match(read('src-tauri/src/electron_cleanup.rs'),/recover_shared_mac\(&root,&app\)/);
+ assert.match(read('src-tauri/src/electron_cleanup.rs'),/recover_shared_mac\(&root,&cleanup_app\)/);
 });
