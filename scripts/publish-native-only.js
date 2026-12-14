@@ -21,7 +21,16 @@ function cli(...args){return execFileSync('gh',args,{encoding:'utf8',stdio:['ign
 function gh(...args){return cli(...args,'--repo',repo);}
 function release(tag,optional=false){
  try{return JSON.parse(cli('api','repos/'+repo+'/releases/tags/'+tag));}
- catch(e){if(optional&&/HTTP 404/.test(String(e.stderr)))return null;throw e;}
+ catch(e){
+  if(!/HTTP 404/.test(String(e.stderr)))throw e;
+  // The tag endpoint may omit drafts. Authenticated release listing includes them.
+  const pages=JSON.parse(cli('api','--paginate','--slurp','repos/'+repo+'/releases?per_page=100'));
+  const matches=pages.flat().filter(row=>row.tag_name===tag);
+  assert.ok(matches.length<=1,'Duplicate release tag');
+  if(matches.length)return matches[0];
+  if(optional)return null;
+  throw e;
+ }
 }
 function latestTag(){return JSON.parse(cli('api','repos/'+repo+'/releases/latest')).tag_name;}
 function collect(root,out,version,key){
