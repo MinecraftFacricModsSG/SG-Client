@@ -34,9 +34,10 @@ fn files(manifest:&Value)->Result<Vec<File>,String>{
  }
  Ok(result)
 }
-async fn verified(path:&Path,hash:&str,key:&[u8])->bool{
+async fn verified(path:&Path,hash:&str,key:&[u8],size:Option<u64>)->bool{
  let Ok(meta)=tokio::fs::symlink_metadata(path).await else{return false};
- if !meta.file_type().is_file()||meta.len()>MAX_FILE+28{return false;}
+ if !meta.file_type().is_file()||meta.len()>MAX_FILE+28||size.is_some_and(|s|s.checked_add(28)!=Some(meta.len())){return false;}
+ #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return false;}}
  let Ok(bytes)=tokio::fs::read(path).await else{return false};
  let k=key.to_vec();let h=hash.to_owned();
  tokio::task::spawn_blocking(move||cache_crypto::decrypt(&bytes,&k).is_ok_and(|data|cache_crypto::hash_matches(&data,&h))).await.unwrap_or(false)
@@ -74,16 +75,20 @@ fn legacy_cache(id:&str)->Option<PathBuf>{
  Some(path.join("instances").join(id).join(".cache"))
 }
 async fn save(path:&Path,bytes:&[u8])->Result<(),String>{
- let tmp=path.with_extension("part");tokio::fs::write(&tmp,bytes).await.map_err(|_|"No se pudo escribir caché.")?;
+ use tokio::io::AsyncWriteExt;
+ let tmp=path.with_extension(format!("sg-{:016x}.part",rand::random::<u64>()));
+ let mut out=tokio::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).await.map_err(|_|"No se pudo crear caché temporal.")?;
+ if out.write_all(bytes).await.is_err()||out.sync_all().await.is_err(){drop(out);let _=tokio::fs::remove_file(&tmp).await;return Err("No se pudo escribir caché.".into());}
+ drop(out);
  if tokio::fs::rename(&tmp,path).await.is_err(){let _=tokio::fs::remove_file(&tmp).await;return Err("No se pudo guardar caché.".into());}
  Ok(())
 }
 async fn one(c:Client,file:File,dir:PathBuf,sources:Arc<Vec<PathBuf>>,key:Arc<Vec<u8>>,counter:crate::transfer::Counter)->Result<bool,String>{
  let dest=dir.join(&file.hash);
- if verified(&dest,&file.hash,&key).await{return Ok(true);}
+ if verified(&dest,&file.hash,&key,file.size).await{return Ok(true);}
  for old in sources.iter(){
   let from=old.join(&file.hash);
-  if verified(&from,&file.hash,&key).await{
+  if verified(&from,&file.hash,&key,file.size).await{
    // Re-read and authenticate before writing to prevent a changed source being accepted.
    let encrypted=tokio::fs::read(&from).await.map_err(|_|"No se pudo leer caché anterior.")?;
    if encrypted.len() as u64<=MAX_FILE+28{
@@ -149,4 +154,23 @@ pub async fn sync_manifest(app:&AppHandle,client:&Client,id:&str,m:&Value,key:Ve
 #[cfg(test)]
 mod tests{use super::*;#[test]fn only_backend_downloads(){assert!(file_url("/api/files/abc?sig=xyz").is_some());assert!(file_url("https://other.example/a").is_none());assert!(file_url("//other.example").is_none());}
 #[test]fn deduplicates_hashes(){let hash="a".repeat(40);let m=serde_json::json!({"files":[{"sha1":hash,"size":1,"downloadPath":"/api/file"},{"sha1":hash,"size":1,"downloadPath":"/api/file"}]});assert_eq!(files(&m).unwrap().len(),1);}
+}
+
+#[cfg(test)]mod resume_tests{
+ use super::*;
+ use tokio::io::{AsyncReadExt,AsyncWriteExt};
+ #[tokio::test]async fn private_download_resumes_only_valid_range(){
+  let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let url=Url::parse(&format!("http://{}/test",listener.local_addr().unwrap())).unwrap();
+  let server=tokio::spawn(async move{
+   let(mut stream,_)=listener.accept().await.unwrap();let mut req=Vec::new();let mut b=[0u8;512];
+   while !req.ends_with(b"\r\n\r\n"){let n=stream.read(&mut b).await.unwrap();if n==0{break;}req.extend_from_slice(&b[..n]);assert!(req.len()<8192);}
+   assert!(String::from_utf8_lossy(&req).to_ascii_lowercase().contains("range: bytes=2-"));
+   stream.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-3/4\r\nContent-Length: 2\r\nConnection: close\r\n\r\nst").await.unwrap();
+  });
+  let file=File{hash:"a94a8fe5ccb19ba61c4c0873d391e987982fbbd3".into(),size:Some(4),url:Some(url)};
+  let counter=crate::transfer::Counter::default();let mut b=b"te".to_vec();
+  download(&Client::new(),&file,&counter,&mut b).await.unwrap();server.await.unwrap();
+  assert_eq!(b,b"test");assert_eq!(counter.bytes(),2);
+ }
 }

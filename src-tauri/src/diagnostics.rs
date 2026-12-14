@@ -52,12 +52,12 @@ impl Mods{
 }
 pub fn classify(s:&str)->Option<&'static str>{
  let s=s.to_ascii_lowercase();
- if ["outofmemoryerror","could not reserve enough space","java heap space","gc overhead limit exceeded"].iter().any(|x|s.contains(x)){Some("Java ran out of memory. Review the instance RAM allocation.")}
- else if ["unsupportedclassversionerror","unsupported class file major version","requires java","java version is not supported"].iter().any(|x|s.contains(x)){Some("The Java version may be incompatible. Use automatic Java selection.")}
- else if ["incompatible mod set","mod resolution encountered","missing mandatory dependencies","requires version","missing dependency","mod loading has failed"].iter().any(|x|s.contains(x)){Some("Possible missing or incompatible mod dependencies. Review the loader error and mod list.")}
- else if ["mixinapplyerror","mixintransformererror","invalidmixinexception","injectionerror","critical injection failure"].iter().any(|x|s.contains(x)){Some("A Mixin failed. Review the crash log for the responsible mod and its compatible version.")}
- else if ["glfw error","failed to create window","opengl context","pixel format not accelerated"].iter().any(|x|s.contains(x)){Some("Possible graphics driver or OpenGL problem. Check graphics compatibility.")}
- else if ["zipexception","invalid or corrupt jarfile","invalid loc header"].iter().any(|x|s.contains(x)){Some("A JAR may be damaged. Run Repair instance.")}
+ if ["outofmemoryerror","could not reserve enough space","java heap space","gc overhead limit exceeded"].iter().any(|x|s.contains(*x)){Some("Java ran out of memory. Review the instance RAM allocation.")}
+ else if ["unsupportedclassversionerror","unsupported class file major version","requires java","java version is not supported"].iter().any(|x|s.contains(*x)){Some("The Java version may be incompatible. Use automatic Java selection.")}
+ else if ["incompatible mod set","mod resolution encountered","missing mandatory dependencies","requires version","missing dependency","mod loading has failed"].iter().any(|x|s.contains(*x)){Some("Possible missing or incompatible mod dependencies. Review the loader error and mod list.")}
+ else if ["mixinapplyerror","mixintransformererror","invalidmixinexception","injectionerror","critical injection failure"].iter().any(|x|s.contains(*x)){Some("A Mixin failed. Review the crash log for the responsible mod and its compatible version.")}
+ else if ["glfw error","failed to create window","opengl context","pixel format not accelerated"].iter().any(|x|s.contains(*x)){Some("Possible graphics driver or OpenGL problem. Check graphics compatibility.")}
+ else if ["zipexception","invalid or corrupt jarfile","invalid loc header"].iter().any(|x|s.contains(*x)){Some("A JAR may be damaged. Run Repair instance.")}
  else{None}
 }
 pub fn fresh_log(root:&Path,started:std::time::SystemTime)->Option<&'static str>{
@@ -79,3 +79,17 @@ pub async fn crash_reason(root:&Path,started:std::time::SystemTime,task:&mut tok
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn diagnoses_known_errors_without_echoing_tokens(){assert!(classify("OutOfMemoryError: secret").unwrap().contains("memory"));assert!(classify("MixinApplyError").is_some());assert!(classify("random error").is_none());}
 #[test]fn dependency_checks_are_advisory(){let mut m=Mods::default();m.add("example","1",false);m.require("example","geckolib");m.require("example","minecraft");assert_eq!(m.finish(),vec!["example: possible missing dependency geckolib"]);}}
+
+#[cfg(test)]mod metadata_tests{
+ use super::*;use std::io::Write;
+ fn jar(name:&str,body:&str)->Vec<u8>{let mut z=zip::ZipWriter::new(Cursor::new(Vec::new()));z.start_file(name,zip::write::SimpleFileOptions::default()).unwrap();z.write_all(body.as_bytes()).unwrap();z.finish().unwrap().into_inner()}
+ #[test]fn fabric_and_forge_declared_requirements(){
+  let mut mods=Mods::default();
+  mods.inspect(&jar("fabric.mod.json",r#"{"id":"example","version":"1","depends":{"fabricloader":"*","geckolib":"*"},"breaks":{"other":"*"}}"#),"fabric");
+  mods.inspect(&jar("fabric.mod.json",r#"{"id":"other","version":"1"}"#),"fabric");
+  let warnings=mods.finish();assert!(warnings.iter().any(|x|x.contains("geckolib")));assert!(warnings.iter().any(|x|x.contains("declared conflict")));
+  let mut mods=Mods::default();
+  mods.inspect(&jar("META-INF/neoforge.mods.toml","[[mods]]\nmodId='example'\nversion='1'\n[[dependencies.example]]\nmodId='architectury'\ntype='required'\nside='BOTH'\n"),"neoforge");
+  assert!(mods.finish().iter().any(|x|x.contains("architectury")));
+ }
+}

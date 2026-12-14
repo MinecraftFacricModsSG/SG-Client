@@ -158,3 +158,9 @@ test('repair uses verified preparation instead of deleting cache; update precede
  assert.equal(mac.app.windows[0].transparent,true);
  assert.deepEqual(mac.app.windows[0].windowEffects.effects,['liquidGlassRegular','sidebar']);
 });
+
+test('background account polling cannot access the keychain before startup update',()=>{
+ const app=read('src/renderer/js/app.js'),ws=read('src/renderer/js/workspace.js');
+ assert.match(ws,/nativePreview&&!window\.sg\.startupReady\)return/);
+ assert.ok(app.indexOf('window.sg.startupReady=true')>app.lastIndexOf('await window.sg.updater.install()'));
+});

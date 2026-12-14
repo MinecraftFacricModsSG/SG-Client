@@ -122,7 +122,7 @@ pub(crate) async fn scan_managed(id:&str,manifest:&Value,key:&[u8],loader:&str)-
    if managed_kind(row,raw,&rel)?!="mods"{continue;}
    let sha=row["sha1"].as_str().filter(|s|s.len()==40&&s.bytes().all(|b|b.is_ascii_hexdigit())).ok_or("Archivo sin hash.")?.to_ascii_lowercase();
    let path=cache.join(&sha);let m=std::fs::symlink_metadata(&path).map_err(|_|"Mod no disponible.")?;
-   if !m.file_type().is_file()||m.len()>128*1024*1024+28{return Err("Caché de mod inválida.".into());}
+   if !plain_metadata(&m)||!m.file_type().is_file()||m.len()>128*1024*1024+28{return Err("Caché de mod inválida.".into());}
    let b=std::fs::read(path).map_err(|_|"Mod no disponible.")?;let plain=cache_crypto::decrypt(&b,&key)?;
    if !cache_crypto::hash_matches(&plain,&sha){return Err("Mod alterado.".into());}
    mods.inspect(&plain,&loader);

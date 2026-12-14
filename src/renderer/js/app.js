@@ -2295,6 +2295,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch(e) {console.warn('Update check failed',e);}
     finally {document.getElementById('native-update-banner')?.remove();}
     await checkSession();
+    window.sg.startupReady=true;
     await window.sg.cleanupElectron().catch(e=>console.warn('Electron cleanup deferred',e));
   })().catch(e=>showToast(e.message||String(e),'error'));
 });

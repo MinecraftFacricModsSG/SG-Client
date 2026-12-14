@@ -80,9 +80,13 @@ fn download(v:&Value,relative:PathBuf)->Result<Download,String>{
  if size.is_some_and(|n|n>MAX_FILE){return Err("Archivo demasiado grande.".into());}
  Ok(Download{url,relative,sha,size})
 }
+fn plain_file(m:&std::fs::Metadata)->bool{
+ #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return false;}}
+ m.file_type().is_file()
+}
 async fn valid_file(path:&Path,h:&str,size:Option<u64>)->bool{
  let Ok(m)=fs::symlink_metadata(path).await else{return false};
- if !m.file_type().is_file()||m.len()>MAX_FILE||size.is_some_and(|n|n!=m.len()){return false;}
+ if !plain_file(&m)||m.len()>MAX_FILE||size.is_some_and(|n|n!=m.len()){return false;}
  let Ok(mut file)=fs::File::open(path).await else{return false};
  let mut digest=Sha1::new();let mut b=vec![0;65536];
  loop{match file.read(&mut b).await{Ok(0)=>break,Ok(n)=>digest.update(&b[..n]),Err(_)=>return false}}
@@ -115,7 +119,7 @@ async fn one(c:Client,root:PathBuf,legacy:Option<PathBuf>,d:Download,counter:cra
  let h=match d.sha{Some(h)=>h,None=>{let b=bytes(&c,&format!("{}.sha1",d.url),4096).await?;let s=std::str::from_utf8(&b).map_err(|_|"Checksum inválido.")?;hash(s.split_whitespace().next().unwrap_or(""))?}};
  let dest=parent(&root,&d.relative).await?;
  if valid_file(&dest,&h,d.size).await{return Ok(true);}
- if let Ok(m)=fs::symlink_metadata(&dest).await{if !m.file_type().is_file(){return Err("Destino local no seguro.".into());}}
+ if let Ok(m)=fs::symlink_metadata(&dest).await{if !plain_file(&m){return Err("Destino local no seguro.".into());}}
  let tmp=dest.with_extension(format!("sg-{:016x}.part",rand::random::<u64>()));
  if let Some(old)=legacy{
   if copy_legacy_file(&old,&d.relative,&tmp,&h,d.size).await.is_ok()&&fs::rename(&tmp,&dest).await.is_ok(){return Ok(true);}
@@ -129,7 +133,7 @@ async fn one(c:Client,root:PathBuf,legacy:Option<PathBuf>,d:Download,counter:cra
  for attempt in 0..3{
   let result=async{
    let mut offset=match fs::symlink_metadata(&partial).await{
-    Ok(m) if m.file_type().is_file()=>m.len(),
+    Ok(m) if plain_file(&m)=>m.len(),
     Ok(_)=>return Err("Archivo parcial inseguro.".to_owned()),
     Err(e) if e.kind()==std::io::ErrorKind::NotFound=>0,
     Err(_)=>return Err("No se pudo leer archivo parcial.".to_owned()),

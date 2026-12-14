@@ -346,8 +346,9 @@ body.platform-mac.native-preview .titlebar-controls{display:none}
 .settings-legal-links .btn{white-space:normal}
 
 /* Native macOS material only behind the chrome. Keep content legible and respect reduced transparency. */
-body.platform-mac.native-preview{background:rgba(17,16,25,.94)}
+body.platform-mac.native-preview{background:transparent}
+body.platform-mac.native-preview .app-shell{background:rgba(17,16,25,.94)}
 body.platform-mac.native-preview .titlebar{background:rgba(17,16,25,.72)}
 body.platform-mac.native-preview .sidebar{background:rgba(20,17,29,.74)}
-@media(prefers-reduced-transparency:reduce){body.platform-mac.native-preview,body.platform-mac.native-preview .titlebar,body.platform-mac.native-preview .sidebar{background:var(--bg-app)}}
+@media(prefers-reduced-transparency:reduce){body.platform-mac.native-preview,body.platform-mac.native-preview .app-shell,body.platform-mac.native-preview .titlebar,body.platform-mac.native-preview .sidebar{background:var(--bg-app)}}
 body.platform-mac.native-preview.reduce-motion .titlebar,body.platform-mac.native-preview.reduce-motion .sidebar{background:var(--bg-app)}
