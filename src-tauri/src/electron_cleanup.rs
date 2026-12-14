@@ -26,7 +26,17 @@ pub async fn cleanup_electron(app:AppHandle)->Result<bool,String>{
         let v=vault::load()?;let Some(id)=v.active_id.as_ref() else{return Ok(false);};
         if !auth.session.lock().await.as_ref().is_some_and(|s|&s.profile.id==id){return Ok(false);}
         let root=vault::root()?;
-        tauri::async_runtime::spawn_blocking(move || crate::unix_cleanup::cleanup(&root)).await.map_err(|_|"Unix cleanup worker failed".to_string())?
+        tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(target_os="macos")]
+            {
+                match crate::unix_cleanup::recover_shared_mac(&root,&app) {
+                    Ok(Some(done))=>return Ok(done),
+                    Ok(None)=>{},
+                    Err(e)=>return Err(e),
+                }
+            }
+            crate::unix_cleanup::cleanup(&root)
+        }).await.map_err(|_|"Unix cleanup worker failed".to_string())?
     }
     #[cfg(not(any(windows,target_os="macos",target_os="linux")))]
     { let _=app; Ok(false) }

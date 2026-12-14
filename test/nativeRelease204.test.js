@@ -97,3 +97,17 @@ test('publication recovery explicitly identifies the verified run and draft',()=
  assert.match(publisher,/releaseById\(candidate.id,tag\)/);
  assert.match(publisher,/await uploadCandidate\(candidate.id,file\)/);
 });
+
+test('macOS shared Electron recovery requires migration and explicit consent without deleting data',()=>{
+ const code=read('src-tauri/src/unix_cleanup.rs');
+ const section=code.slice(code.indexOf('fn shared_bundle_identity'),code.indexOf('pub fn cleanup(root'));
+ assert.match(section,/Path::new\("\/Applications\/SG-Client.app"\)/);
+ assert.match(section,/com\.carlitossg\.sgclient/);
+ assert.match(section,/CFBundleShortVersionString/);
+ assert.match(section,/bridge-complete\.json/);
+ assert.match(section,/if !yes/);
+ assert.match(section,/shared_bundle_identity\(source\)\?!=id/);
+ assert.match(section,/fs::rename\(source,&destination\)/);
+ assert.doesNotMatch(section,/remove_dir_all|sudo/);
+ assert.match(read('src-tauri/src/electron_cleanup.rs'),/recover_shared_mac\(&root,&app\)/);
+});

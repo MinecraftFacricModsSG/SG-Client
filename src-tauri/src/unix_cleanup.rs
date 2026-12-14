@@ -106,6 +106,74 @@ fn run(root:&Path)->R<bool>{
  if !redirect_matches(&plan.source,&native,mac)?{return Err(error("redirect validation failed"));}
  write_new(&phase,&Retired{pid:std::process::id(),device:plan.device,inode:plan.inode})?;note(root,"legacy application retired; redirect installed; rollback retained until next authenticated native start");Ok(false)
 }
+#[cfg(target_os="macos")]
+fn shared_bundle_identity(source:&Path)->R<(u64,u64,String)>{
+ // This is the only global path eligible for recovery. Never follow aliases.
+ if source!=Path::new("/Applications/SG-Client.app")||io(fs::canonicalize(source))?!=source{return Err(error("unexpected shared legacy location"));}
+ let m=io(fs::symlink_metadata(source))?;
+ if !m.is_dir()||m.file_type().is_symlink()||m.uid()!=uid(){return Err(error("shared Electron bundle is not owned by current user"));}
+ let check=|relative:&str|->R<PathBuf>{
+  let p=source.join(relative);
+  if io(fs::canonicalize(&p))?!=p{return Err(error("legacy bundle path alias"));}
+  let st=io(fs::symlink_metadata(&p))?;
+  if !st.is_file()||st.uid()!=uid(){return Err(error("unexpected legacy bundle file"));}
+  Ok(p)
+ };
+ let plist=check("Contents/Info.plist")?;
+ let field=|key:&str|->R<String>{
+  let out=io(std::process::Command::new("/usr/libexec/PlistBuddy").args(["-c",key]).arg(&plist).output())?;
+  if !out.status.success(){return Err(error("invalid legacy bundle metadata"));}
+  Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+ };
+ if field("Print :CFBundleIdentifier")?!="com.carlitossg.sgclient"{return Err(error("not the Electron launcher"));}
+ let v=field("Print :CFBundleShortVersionString")?;
+ if !version(&v,"1"){return Err(error("not a legacy launcher version"));}
+ check("Contents/Resources/app.asar")?;check("Contents/MacOS/SG-Client")?;
+ Ok((m.dev(),m.ino(),v))
+}
+#[cfg(target_os="macos")]
+fn shared_legacy_idle(root:&Path,source:&Path)->R<()>{
+ if exists(&root.join("unix-bridge.lock"))?{return Err(error("Electron bridge still active"));}
+ let out=io(std::process::Command::new("/bin/ps").args(["-axo","pid=,command="]).output())?;
+ if !out.status.success(){return Err(error("cannot inspect running processes"));}
+ for line in String::from_utf8_lossy(&out.stdout).lines(){
+  let Some((pid,cmd))=line.trim_start().split_once(char::is_whitespace)else{continue;};
+  if pid.parse::<u32>().ok()==Some(std::process::id()){continue;}
+  if cmd.contains(source.to_string_lossy().as_ref())||cmd.to_ascii_lowercase().contains("sg-client helper"){return Err(error("legacy process may be running"));}
+ }
+ Ok(())
+}
+#[cfg(target_os="macos")]
+pub fn recover_shared_mac(root:&Path,app:&tauri::AppHandle)->R<Option<bool>>{
+ use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
+ let source=Path::new("/Applications/SG-Client.app");
+ // Existing provenance follows the original cleanup protocol; do not override it.
+ if exists(&root.join("unix-electron-cleanup.json"))?||exists(&root.join("electron-cleanup-complete.json"))?||!exists(source)?{return Ok(None);}
+ let home=dirs::home_dir().ok_or("home unavailable")?;
+ if uid()==0{return Err(error("root cleanup refused"));}
+ plain(root,&home)?;
+ let migration:serde_json::Value=read_json(&root.join("bridge-complete.json"),&home)?;
+ if !migration["version"].as_str().is_some_and(|v|version(v,"2"))||migration["completedAt"].as_u64().unwrap_or(0)==0{return Err(error("migration confirmation missing"));}
+ native_path(&home,true)?;
+ let id=match shared_bundle_identity(source){Ok(v)=>v,Err(e)=>{note(root,&format!("shared legacy preserved: {}",e));return Ok(Some(false));}};
+ if let Err(e)=shared_legacy_idle(root,source){note(root,&format!("shared legacy deferred: {}",e));return Ok(Some(false));}
+ let yes=app.dialog().message("Your new SG-Client is authenticated and the previous Electron launcher is still installed in /Applications. Move only the old application to the Trash? This may affect other Mac users who use that app. Your Minecraft worlds, accounts and settings will be preserved.").title("SG-Client — finish migration").buttons(MessageDialogButtons::OkCancelCustom("Move to Trash".into(),"Keep old app".into())).blocking_show();
+ if !yes{note(root,"shared legacy cleanup declined");return Ok(Some(false));}
+ // Revalidate after the confirmation. Move reversibly; never recursively delete a shared bundle or request elevation.
+ if shared_bundle_identity(source)?!=id{return Err(error("shared legacy bundle changed"));}
+ shared_legacy_idle(root,source)?;
+ let trash=home.join(".Trash");let meta=plain(&trash,&home)?;
+ if !meta.is_dir()||meta.dev()!=id.0{return Err(error("Trash unavailable on the same volume; old application preserved"));}
+ let destination=trash.join(format!("SG-Client Electron {}-{:032x}.app",id.2,rand::random::<u128>()));
+ if exists(&destination)?{return Err(error("Trash destination occupied"));}
+ if let Err(e)=fs::rename(source,&destination){
+  note(root,&format!("shared legacy move deferred: {}",e));
+  app.dialog().message("macOS did not allow the old application to be moved automatically. You can move /Applications/SG-Client.app to the Trash in Finder. Keep the new launcher in your personal Applications folder.").title("SG-Client — migration").blocking_show();
+  return Ok(Some(false));
+ }
+ note(root,"shared Electron application moved to Trash; account and game files preserved");
+ Ok(Some(true))
+}
 pub fn cleanup(root:&Path)->R<bool>{if ONCE.swap(true,Ordering::AcqRel){return Ok(false);}match run(root){Ok(v)=>Ok(v),Err(e)=>{note(root,&format!("deferred: {}",e));Err(e)}}}
 #[cfg(test)]mod tests{
  use super::*;
