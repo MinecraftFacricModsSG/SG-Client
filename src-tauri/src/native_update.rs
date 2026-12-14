@@ -19,6 +19,32 @@ fn note(message:&str){
   }
  }
 }
+// LaunchServices must not see two copies of the same application during an update.
+#[cfg(target_os="macos")]
+fn mac_update_bundle()->Result<std::path::PathBuf,String>{
+ let exe=tauri::process::current_binary(&tauri::Env::default()).map_err(|_|"No se pudo identificar la aplicación instalada.")?;
+ let macos=exe.parent().filter(|p|p.file_name()==Some(std::ffi::OsStr::new("MacOS"))).ok_or("Ruta de aplicación inválida.")?;
+ let contents=macos.parent().filter(|p|p.file_name()==Some(std::ffi::OsStr::new("Contents"))).ok_or("Ruta de aplicación inválida.")?;
+ let bundle=contents.parent().filter(|p|p.extension()==Some(std::ffi::OsStr::new("app"))&&p.is_absolute()).ok_or("Ruta de aplicación inválida.")?;
+ if !bundle.join("Contents/Info.plist").is_file(){return Err("Aplicación instalada no válida.".into());}
+ Ok(bundle.to_path_buf())
+}
+#[cfg(target_os="macos")]
+fn relaunch_macos_after_exit(app:&AppHandle,bundle:&std::path::Path)->Result<Value,String>{
+ use std::os::unix::process::CommandExt;
+ use std::process::{Command,Stdio};
+ // Separate process group and no inherited terminal. Never force a new instance.
+ // Bound the wait; if the old process refuses to exit, leave the app installed
+ // and let the user reopen it rather than creating a second running copy.
+ let script=include_str!("mac_relaunch.sh");
+ let child=Command::new("/bin/sh").arg("-c").arg(script).arg("sg-update-relaunch")
+  .arg(std::process::id().to_string()).arg(bundle)
+  .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn();
+ if child.is_err(){note("Update installed; automatic relaunch helper could not start");return Err("Actualización instalada. Cierra y vuelve a abrir SG-Client.".into());}
+ note("macOS: waiting for old process to exit before opening the same app bundle");
+ app.exit(0);
+ Ok(json!({"enabled":true,"updated":true}))
+}
 #[tauri::command]
 pub async fn native_update(app:AppHandle)->Result<Value,String>{
  static UPDATE:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_new(());
@@ -53,10 +79,14 @@ pub async fn native_update(app:AppHandle)->Result<Value,String>{
  let _install_guard=auth.operation.try_lock().map_err(|_|"Actualización aplazada: hay una operación de cuenta en curso.")?;
  if games.has_jobs(){return Err("Minecraft está abierto; vuelve a actualizar después.".into());}
  let _=app.emit("native-update-progress",json!({"version":version,"stage":"install"}));
+ #[cfg(target_os="macos")]
+ let bundle=mac_update_bundle()?;
  note("Verified update; handing off to installer");
  update.install(bytes).map_err(|_|{note("Installer failed");"No se pudo instalar la actualización."})?;
  // Windows updater exits the process and asks NSIS to relaunch; do not race it.
- #[cfg(not(windows))]
+ #[cfg(target_os="macos")]
+ {relaunch_macos_after_exit(&app,&bundle)}
+ #[cfg(not(any(windows,target_os="macos")))]
  {app.restart();}
  #[cfg(windows)]
  {Ok(json!({"enabled":true,"updated":true}))}

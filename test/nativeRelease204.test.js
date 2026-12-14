@@ -11,7 +11,7 @@ test('native version comes from Rust, not a renderer literal',()=>{
 test('updater waits for authentication and does not explicitly relaunch on Windows',()=>{
  const s=read('src-tauri/src/native_update.rs');
  assert.match(s,/timeout\(std::time::Duration::from_secs\(60\),auth.operation.lock\(\)\)/);
- assert.match(s,/#\[cfg\(not\(windows\)\)\]\s*\{app.restart\(\);\}/);
+ assert.match(s,/#\[cfg\(not\(any\(windows,target_os="macos"\)\)\)\]\s*\{app.restart\(\);\}/);
  assert.match(s,/update.install\(bytes\)/);
 });
 test('candidate gate refuses altered installer or metadata',()=>{
@@ -130,4 +130,19 @@ test('titlebar uses a single authorized Tauri drag mechanism and legal links sta
  assert.match(html,/class="titlebar-drag" data-tauri-drag-region/);
  assert.doesNotMatch(html,/class="ws-home-links"/);
  assert.match(html,/class="settings-legal-links"[^>]*>[\s\S]*data-ws-open="terms"[\s\S]*data-ws-open="privacy"/);
+});
+
+test('macOS updates reuse the installed bundle after the old process exits',()=>{
+ const s=read('src-tauri/src/native_update.rs');
+ const sh=read('src-tauri/src/mac_relaunch.sh');
+ assert.match(s,/let bundle=mac_update_bundle\(\)\?;[\s\S]*update\.install\(bytes\)/);
+ assert.match(s,/relaunch_macos_after_exit\(&app,&bundle\)/);
+ assert.match(s,/\.arg\(std::process::id\(\)\.to_string\(\)\)\.arg\(bundle\)/);
+ assert.match(s,/\.process_group\(0\)\.spawn\(\)/);
+ assert.match(s,/app\.exit\(0\)/);
+ assert.match(sh,/while \/bin\/kill -0 "\$pid"/);
+ assert.match(sh,/remaining=\$\(\(remaining - 1\)\)/);
+ assert.match(sh,/done[\s\S]*exec \/usr\/bin\/open "\$bundle"/);
+ assert.doesNotMatch(sh,/\/usr\/bin\/open\s+-n/);
+ assert.doesNotMatch(sh,/defaults write|killall Dock/);
 });
