@@ -140,11 +140,15 @@ function showBannedView(result) {
   showView('banned');
 }
 
+let loginFlowBusy=false;
 function initLogin() {
   $('#btn-login-cancel').addEventListener('click', () => window.sg.auth.cancelLogin());
   $('#btn-login-retry').addEventListener('click', () => checkSession());
 
   $('#btn-login').addEventListener('click', async () => {
+    if(loginFlowBusy)return;
+    loginFlowBusy=true;
+    try {
     $('#btn-login').disabled = true;
     $('#btn-login-label').textContent = 'Finish signing in in your browser…';
     $('#btn-login-cancel').classList.remove('hidden');
@@ -167,6 +171,7 @@ function initLogin() {
     } else if (result.error !== 'Login cancelled.') {
       $('#login-error').textContent = result.error || 'Could not sign in.';
     }
+    } catch(e){$('#login-error').textContent=String(e?.message||e);} finally {loginFlowBusy=false;$('#btn-login').disabled=false;$('#btn-login-label').textContent='Sign in with Microsoft';$('#btn-login-cancel').classList.add('hidden');}
   });
 }
 
@@ -236,6 +241,9 @@ function initCrashToast() {
 }
 
 async function checkSession() {
+  if(loginFlowBusy)return;
+  loginFlowBusy=true;
+  try {
   showView('loading');
   const result = await window.sg.auth.silentLogin();
 
@@ -253,6 +261,7 @@ async function checkSession() {
     showView('login');
     if(window.sg.nativePreview) window.sg.completeStartup().catch(()=>{});
   }
+  } catch(e){$('#login-error').textContent=String(e?.message||e);$('#btn-login-retry').classList.remove('hidden');showView('login');} finally {loginFlowBusy=false;}
 }
 
 /* ---------------- View: play / launch ---------------- */
@@ -1158,6 +1167,12 @@ function makeDropZone(el, onFiles, { multiple = true } = {}) {
 
 
 /* ---------------- Global permissions ---------------- */
+const adminRows={permissions:[],bans:[],audit:[]};
+let auditPage=0;
+function adminMatches(row,query){return Object.values(row).filter(v=>typeof v==='string').join(' ').toLowerCase().includes(query.toLowerCase());}
+function adminEmpty(body,n,label){body.innerHTML=`<tr><td colspan="${n}" class="admin-empty">${escapeHtml(label)}</td></tr>`;}
+function adminFilter(kind){const q=$('#'+kind+'-search').value.trim();return adminRows[kind].filter(r=>adminMatches(r,q));}
+function adminCount(kind,n){$('#'+kind+'-count').textContent=`${n} / ${adminRows[kind].length}`;}
 
 async function loadPermissions() {
   window.sg.launcherStats().then((result) => {
@@ -1168,8 +1183,9 @@ async function loadPermissions() {
     $('#lstats-playing-now').textContent = s.activity.playingRightNow;
   });
 
-  const result = await window.sg.permissions.list();
   const tbody = $('#permissions-table-body');
+  adminEmpty(tbody,4,'Loading permissions…');
+  const result = await window.sg.permissions.list();
   tbody.innerHTML = '';
 
   if (!result.ok) {
@@ -1178,12 +1194,20 @@ async function loadPermissions() {
   }
   $('#permissions-error').textContent = '';
 
-  result.permissions.forEach((perm) => {
+  adminRows.permissions=result.permissions;
+  renderPermissionsAdmin();
+}
+function renderPermissionsAdmin(){
+  const tbody=$('#permissions-table-body');tbody.innerHTML='';
+  const type=$('#permissions-filter').value;
+  const rows=adminFilter('permissions').filter(r=>!type||r.type===type).sort((a,b)=>a.username.localeCompare(b.username));adminCount('permissions',rows.length);
+  if(!rows.length)adminEmpty(tbody,4,'No matching permissions.');
+  rows.forEach((perm) => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td><img class="table-avatar" src="https://mc-heads.net/avatar/${encodeURIComponent(perm.username)}/24" alt="" /></td>
       <td>${escapeHtml(perm.username)}</td>
-      <td>${escapeHtml(perm.type)}</td>
+      <td><span class="admin-chip ${perm.type==='Admin'?'admin-chip-warn':''}">${escapeHtml(perm.type)}</span></td>
       <td><button class="btn-icon-danger" data-id="${perm.id}">Remove</button></td>
     `;
     tbody.appendChild(tr);
@@ -1191,11 +1215,17 @@ async function loadPermissions() {
 }
 
 function initPermissionsView() {
+  $('#permissions-search').addEventListener('input',renderPermissionsAdmin);
+  $('#permissions-filter').addEventListener('change',renderPermissionsAdmin);
+  $('#bans-search').addEventListener('input',renderBansAdmin);
+  $('#audit-search').addEventListener('input',()=>{auditPage=0;renderAuditAdmin();});
+  $('#audit-filter').addEventListener('change',()=>{auditPage=0;renderAuditAdmin();});
+  $('#audit-prev').addEventListener('click',()=>{auditPage=Math.max(0,auditPage-1);renderAuditAdmin();});
+  $('#audit-next').addEventListener('click',()=>{auditPage++;renderAuditAdmin();});
+  $('#admin-refresh').addEventListener('click',async e=>{const b=e.currentTarget;b.disabled=true;try{await Promise.all([loadPermissions(),loadBans(),loadAuditLog()]);}finally{b.disabled=false;}});
   $('#btn-home-permissions').addEventListener('click', async () => {
     showView('permissions');
-    await loadPermissions();
-    await loadBans();
-    await loadAuditLog();
+    await Promise.all([loadPermissions(),loadBans(),loadAuditLog()]);
   });
 
   $('#btn-perm-add').addEventListener('click', () => {
@@ -1228,7 +1258,7 @@ function initPermissionsView() {
     }
 
     $('#permission-modal').classList.remove('active');
-    await loadPermissions();
+    await Promise.all([loadPermissions(),loadAuditLog()]);
     showToast(`${type} granted to ${username}`, 'success');
   });
 
@@ -1237,17 +1267,15 @@ function initPermissionsView() {
     if (!btn) return;
     if (!(await showConfirm('Remove this permission?', { title: 'Remove permission', confirmText: 'Remove' }))) return;
 
-    await window.sg.permissions.remove(btn.dataset.id);
-    await loadPermissions();
-    showToast('Permission removed', 'success');
+    btn.disabled=true;try{const r=await window.sg.permissions.remove(btn.dataset.id);if(!r.ok){showToast(r.error||'Permission not removed','error');return;}await Promise.all([loadPermissions(),loadAuditLog()]);showToast('Permission removed','success');}finally{btn.disabled=false;}
   });
 }
 
 /* ---------------- Blacklist (banned users) ---------------- */
 
 async function loadBans() {
+  const tbody = $('#bans-table-body');adminEmpty(tbody,5,'Loading blacklist…');
   const result = await window.sg.bans.list();
-  const tbody = $('#bans-table-body');
   tbody.innerHTML = '';
 
   if (!result.ok) {
@@ -1256,16 +1284,19 @@ async function loadBans() {
   }
   $('#bans-error').textContent = '';
 
-  if (!result.bans.length) {
+  adminRows.bans=result.bans;renderBansAdmin();
+}
+function renderBansAdmin(){const tbody=$('#bans-table-body');tbody.innerHTML='';const rows=adminFilter('bans').sort((a,b)=>(b.bannedAt||0)-(a.bannedAt||0));adminCount('bans',rows.length);
+  if (!rows.length) {
     tbody.innerHTML = '<tr><td colspan="5" class="muted small" style="text-align:center; padding:24px 0;">No banned users.</td></tr>';
     return;
   }
 
-  result.bans.forEach((ban) => {
+  rows.forEach((ban) => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td><img class="table-avatar" src="https://mc-heads.net/avatar/${encodeURIComponent(ban.username)}/24" alt="" /></td>
-      <td>${escapeHtml(ban.username)}</td>
+      <td><strong>${escapeHtml(ban.username)}</strong><div class="muted small">${ban.bannedAt?new Date(ban.bannedAt).toLocaleDateString():''}</div><span class="admin-chip admin-chip-warn">${ban.hwid?'Account + device':'Account'}</span></td>
       <td>${escapeHtml(ban.reason || '—')}</td>
       <td>${escapeHtml(ban.bannedBy || '—')}</td>
       <td><button class="btn-icon-danger" data-id="${ban.id}">Unban</button></td>
@@ -1305,7 +1336,7 @@ function initBansView() {
     }
 
     $('#ban-modal').classList.remove('active');
-    await loadBans();
+    await Promise.all([loadBans(),loadAuditLog()]);
     showToast(`${username} banned`, 'success');
   });
 
@@ -1314,9 +1345,7 @@ function initBansView() {
     if (!btn) return;
     if (!(await showConfirm('Unban this user?', { title: 'Remove ban', confirmText: 'Unban' }))) return;
 
-    await window.sg.bans.remove(btn.dataset.id);
-    await loadBans();
-    showToast('User unbanned', 'success');
+    btn.disabled=true;try{const r=await window.sg.bans.remove(btn.dataset.id);if(!r.ok){showToast(r.error||'User not unbanned','error');return;}await Promise.all([loadBans(),loadAuditLog()]);showToast('User unbanned','success');}finally{btn.disabled=false;}
   });
 }
 
@@ -1348,8 +1377,8 @@ const AUDIT_ACTION_LABELS = {
 };
 
 async function loadAuditLog() {
+  const tbody = $('#audit-table-body');adminEmpty(tbody,5,'Loading activity…');
   const result = await window.sg.auditLog.list();
-  const tbody = $('#audit-table-body');
   tbody.innerHTML = '';
 
   if (!result.ok) {
@@ -1358,17 +1387,20 @@ async function loadAuditLog() {
   }
   $('#audit-error').textContent = '';
 
-  if (!result.entries.length) {
+  adminRows.audit=result.entries;auditPage=0;renderAuditAdmin();
+}
+function renderAuditAdmin(){const tbody=$('#audit-table-body');tbody.innerHTML='';const kind=$('#audit-filter').value;const rows=adminFilter('audit').filter(r=>!kind||r.action.startsWith(kind)).sort((a,b)=>b.at-a.at);adminCount('audit',rows.length);const pages=Math.max(1,Math.ceil(rows.length/30));auditPage=Math.min(auditPage,pages-1);$('#audit-page').textContent=`${auditPage+1} / ${pages}`;$('#audit-prev').disabled=auditPage===0;$('#audit-next').disabled=auditPage>=pages-1;
+  if (!rows.length) {
     tbody.innerHTML = '<tr><td colspan="5" class="muted small" style="text-align:center; padding:24px 0;">No activity logged yet.</td></tr>';
     return;
   }
 
-  result.entries.forEach((entry) => {
+  rows.slice(auditPage*30,auditPage*30+30).forEach((entry) => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td class="muted small">${new Date(entry.at).toLocaleString()}</td>
       <td>${escapeHtml(entry.actor)}</td>
-      <td>${escapeHtml(AUDIT_ACTION_LABELS[entry.action] || entry.action)}</td>
+      <td><span class="admin-chip ${/delete|remove|ban.create/.test(entry.action)?'admin-chip-warn':''}">${escapeHtml(AUDIT_ACTION_LABELS[entry.action] || entry.action)}</span></td>
       <td>${escapeHtml(entry.target || '—')}</td>
       <td class="muted small">${escapeHtml(entry.details || '—')}</td>
     `;

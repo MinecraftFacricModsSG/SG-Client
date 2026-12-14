@@ -45,7 +45,7 @@ state.libEditReplacementInfo = null;
 /* ---------------- Helpers ---------------- */
 
 function libSafeIcon(url){try{const u=new URL(url);return u.protocol==='https:'&&u.hostname==='cdn.modrinth.com'?u.href:null;}catch{return null;}}
-function libCredit(lib){return state.libCredits.get(String(lib.sha1||'').toLowerCase());}
+function libCredit(lib){const local=lib.modrinth;return (local&&local.projectId?{...local,authors:local.owners||[]}:null)||state.libCredits.get(String(lib.sha1||'').toLowerCase());}
 function libIconUrl(lib) {
   const remote=libSafeIcon(libCredit(lib)?.icon);if(remote)return remote;
   return lib.iconFile ? `${window.sg.config.apiBaseUrl}/uploads/libraries/${lib.iconFile}` : null;
@@ -497,6 +497,7 @@ async function addLibraryUploadFiles(files) {
   if (!fresh.length) return;
 
   state.libInspecting=true;
+  $('#lib-upload-progress').classList.add('active','is-inspecting');$('#lib-upload-progress-label').textContent='Reading file metadata…';$('#lib-upload-file').textContent='Checking hashes and mod information';$('#lib-upload-percent').textContent='';$('#lib-upload-stop').classList.add('hidden');
   updateLibraryUploadSummary();
   try {
   const nonFolders = fresh.filter((f) => !f.isFolder);
@@ -539,7 +540,7 @@ async function addLibraryUploadFiles(files) {
     state.libUploadItems.push(item);
   });
 
-  } finally {state.libInspecting=false;renderLibraryUploadList();}
+  } finally {state.libInspecting=false;$('#lib-upload-progress').classList.remove('active','is-inspecting');renderLibraryUploadList();}
   refreshLibraryCredits(state.libUploadItems).then(()=>{if(!state.libUploading&&$('#library-modal').classList.contains('active'))renderLibraryUploadList();}).catch(()=>{});
 }
 
@@ -689,22 +690,26 @@ async function submitLibraryUploads() {
   const scope=state.librariesScope,category=state.librariesCategory;
   if (!work.length) return;
 
-  state.libUploading = true;
+  state.libUploading = true;state.libStopRequested=false;
+  $('#lib-upload-stop').classList.remove('hidden');$('#lib-upload-stop').disabled=false;
   $('#lib-modal-error').textContent = '';
   const progress = $('#lib-upload-progress');
   progress.classList.add('active');
 
   let uploaded = 0;
   let updated = 0;
-  let failed = 0;
+  let failed = 0;let duplicate=0,confirmedBytes=0,processed=0;const totalBytes=work.reduce((n,i)=>n+i.size,0);
   const modWarnings = [];
 
   for (let i = 0; i < work.length; i += 1) {
+    if(state.libStopRequested)break;
     const item = work[i];
     item.status = 'uploading';
     item.error = '';
     $('#lib-upload-progress-fill').style.width = `${Math.round((i / work.length) * 100)}%`;
-    $('#lib-upload-progress-label').textContent = `Uploading ${i + 1} of ${work.length}…`;
+    $('#lib-upload-progress-label').textContent = `Processed ${i} of ${work.length} · ${formatBytes(confirmedBytes)} confirmed of ${formatBytes(totalBytes)}`;
+    $('#lib-upload-percent').textContent=`${Math.round(i/work.length*100)}%`;
+    $('#lib-upload-file').textContent=`Uploading ${item.fileName}…`;
     renderLibraryUploadList();
 
     const base = {
@@ -730,32 +735,37 @@ async function submitLibraryUploads() {
       if (Array.isArray(result.warnings) && result.warnings.length) {
         modWarnings.push({ name: item.name.trim() || item.fileName, warnings: result.warnings });
       }
-      if (item.mode === 'update') updated += 1;
+      confirmedBytes+=item.size;
+      if(result.library?.duplicate)duplicate++;
+      else if (item.mode === 'update') updated += 1;
       else uploaded += 1;
     } else {
       item.status = 'failed';
       item.error = result.error || 'Upload failed';
       failed += 1;
     }
+    processed++;$('#lib-upload-progress-fill').style.width=`${Math.round(processed/work.length*100)}%`;$('#lib-upload-percent').textContent=`${Math.round(processed/work.length*100)}%`;
   }
 
   state.libUploading = false;
-  $('#lib-upload-progress-fill').style.width = '100%';
-  progress.classList.remove('active');
+  $('#lib-upload-progress-label').textContent=`${processed} / ${work.length} processed · ${formatBytes(confirmedBytes)} confirmed`;
+  $('#lib-upload-file').textContent=state.libStopRequested?'Queue paused':failed?'Some files need review':'Completed';$('#lib-upload-stop').classList.add('hidden');
   await loadLibraries();
 
   const summary = [
     uploaded ? `${uploaded} uploaded` : null,
     updated ? `${updated} updated` : null,
+    duplicate ? `${duplicate} already present` : null,
     failed ? `${failed} failed` : null
   ].filter(Boolean).join(', ');
 
-  if (failed) {
+  if (failed || state.libStopRequested) {
     // Se quedan solo los que fallaron, para reintentar sin volver a elegirlos.
-    state.libUploadItems = state.libUploadItems.filter((i) => i.status === 'failed');
+    state.libUploadItems = state.libUploadItems.filter((i) => i.status === 'failed'||i.status==='pending');
     state.libQueueFilter='all';$('#lib-queue-filter').value='all';
     renderLibraryUploadList();
-    $('#lib-modal-error').textContent = `${summary}. Fix the files below and try again.`;
+    $('#lib-modal-error').textContent = state.libStopRequested?`${summary}. Queue paused; resume when ready.`:`${summary}. Fix the files below and try again.`;
+    if(modWarnings.length)showModWarnings(modWarnings);
     return;
   }
 
@@ -1040,6 +1050,7 @@ function initLibrariesView() {
 
   makeDropZone($('#lib-drop'), (files) => addLibraryUploadFiles(files));
 
+  $('#lib-upload-stop').addEventListener('click',e=>{state.libStopRequested=true;e.currentTarget.disabled=true;$('#lib-upload-file').textContent='Stopping after the current file…';});
   $('#lib-queue-filter').addEventListener('change',e=>{state.libQueueFilter=e.target.value;renderLibraryUploadList();});
   $('#lib-queue-clear').addEventListener('click',()=>{if(!state.libUploading&&!state.libInspecting){state.libUploadItems=[];renderLibraryUploadList();}});
   const pickedList = $('#lib-picked-list');

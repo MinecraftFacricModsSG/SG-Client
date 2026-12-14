@@ -21,6 +21,8 @@ fn note(message:&str){
 }
 #[tauri::command]
 pub async fn native_update(app:AppHandle)->Result<Value,String>{
+ static UPDATE:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_new(());
+ let _update=UPDATE.try_lock().map_err(|_|"Ya se está comprobando una actualización.")?;
  let Some(key)=signing_key() else{return Ok(json!({"enabled":false,"updated":false}));};
  if std::env::args().any(|s|s.starts_with("--bridge-ready=")){return Ok(json!({"enabled":false,"updated":false}));}
  // Linux packages installed by a package manager must be upgraded by that
@@ -34,6 +36,7 @@ pub async fn native_update(app:AppHandle)->Result<Value,String>{
  note("Waiting for authentication");
  let _guard=tokio::time::timeout(std::time::Duration::from_secs(60),auth.operation.lock()).await.map_err(|_|{note("Authentication timeout");"Hay otra operación en curso."})?;
  note("Checking for update after authentication lock acquired");
+ drop(_guard);
  if games.has_jobs(){return Err("Cierra Minecraft antes de actualizar.".into());}
  let endpoint=reqwest::Url::parse(ENDPOINT).map_err(|_|"URL inválida.")?;
  let updater=app.updater_builder().pubkey(key).endpoints(vec![endpoint]).map_err(|_|"Configuración de actualizaciones inválida.")?.timeout(std::time::Duration::from_secs(12)).build().map_err(|_|"Actualizador no disponible.")?;
@@ -47,6 +50,7 @@ pub async fn native_update(app:AppHandle)->Result<Value,String>{
  let result=update.download(|chunk,total|{downloaded+=chunk;let _=app.emit("native-update-progress",json!({"version":version,"stage":"download","downloaded":downloaded,"total":total}));},||{}).await;
  match result { Ok(bytes)=>break bytes, Err(_) if attempt<3=>{note("Download failed; retrying");let _=app.emit("native-update-progress",json!({"version":version,"stage":"retry","attempt":attempt+1}));tokio::time::sleep(std::time::Duration::from_secs(attempt)).await;},Err(_)=>{note("Download or signature verification failed after three attempts");return Err("La descarga o firma de la actualización no es válida.".into());} }
  };
+ let _install_guard=auth.operation.try_lock().map_err(|_|"Actualización aplazada: hay una operación de cuenta en curso.")?;
  if games.has_jobs(){return Err("Minecraft está abierto; vuelve a actualizar después.".into());}
  let _=app.emit("native-update-progress",json!({"version":version,"stage":"install"}));
  note("Verified update; handing off to installer");

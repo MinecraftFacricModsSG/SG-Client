@@ -146,11 +146,23 @@ async fn snapshot(state:&AuthState,v:Option<Vault>)->AccountStatus{
     AccountStatus{prepared:v.is_some(),active_id:active.or_else(||v.as_ref().and_then(|v|v.active_id.clone())),accounts:v.map(|v|v.accounts.into_iter().map(|a|a.profile).collect()).unwrap_or_default(),signed_in:s.is_some(),permissions:s.as_ref().map(|s|s.permissions.clone()).unwrap_or_default()}
 }
 #[tauri::command]
-pub async fn account_status(state:tauri::State<'_,AuthState>)->Result<AccountStatus,String>{let _op=state.operation.try_lock().map_err(|_|"Operación de cuenta en curso.")?;Ok(snapshot(&state,vault::load_optional()?).await)}
+pub async fn account_status(state:tauri::State<'_,AuthState>)->Result<AccountStatus,String>{let _op=timeout(Duration::from_secs(30),state.operation.lock()).await.map_err(|_|"Otra operación está tardando demasiado. Reintenta.")?;Ok(snapshot(&state,vault::load_optional()?).await)}
+#[tauri::command]
+pub async fn account_restore(state:tauri::State<'_,AuthState>)->Result<AccountStatus,String>{
+ let _op=timeout(Duration::from_secs(30),state.operation.lock()).await.map_err(|_|"Otra operación está tardando demasiado. Reintenta.")?;
+ let v=vault::load_optional()?;
+ if let Some(id)=v.as_ref().and_then(|v|v.active_id.as_ref()){
+  fresh_for(&state,id,true).await?;
+  return Ok(snapshot(&state,Some(vault::load()?)).await);
+ }
+ Ok(snapshot(&state,v).await)
+}
 #[tauri::command]
 pub async fn account_login(state:tauri::State<'_,AuthState>)->Result<AccountStatus,String>{
-    let _op=state.operation.try_lock().map_err(|_|"Operación de cuenta en curso.")?;
-    let mut v=vault::for_login()?;state.cancel.store(false,Ordering::Release);
+    state.cancel.store(false,Ordering::Release);
+    let _op=timeout(Duration::from_secs(30),state.operation.lock()).await.map_err(|_|"Otra operación está tardando demasiado. Reintenta.")?;
+    if state.cancel.load(Ordering::Acquire){return Err("Inicio de sesión cancelado.".into());}
+    let mut v=vault::for_login()?;
     let client=http()?;let (code,verifier,redirect)=browser_code(&state).await?;
     let ms=exchange(&client,&[("client_id",CLIENT_ID),("grant_type","authorization_code"),("code",&code),("redirect_uri",&redirect),("code_verifier",&verifier),("scope",SCOPE)]).await?;
     let (a,s)=complete(&client,ms,None,&v.hwid).await?;
@@ -177,7 +189,7 @@ pub async fn fresh_for(state:&AuthState,id:&str,activate:bool)->Result<Session,S
 }
 #[tauri::command]
 pub async fn account_switch(state:tauri::State<'_,AuthState>,id:Option<String>)->Result<AccountStatus,String>{
-    let _op=state.operation.try_lock().map_err(|_|"Operación de cuenta en curso.")?;
+    let _op=timeout(Duration::from_secs(30),state.operation.lock()).await.map_err(|_|"Otra operación está tardando demasiado. Reintenta.")?;
     let id=id.or(vault::load()?.active_id).ok_or("No hay cuenta guardada.")?;
     fresh_for(&state,&id,true).await?;Ok(snapshot(&state,Some(vault::load()?)).await)
 }

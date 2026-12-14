@@ -242,7 +242,7 @@ fn register_paths(store:&Selection,paths:Vec<PathBuf>,kind:&str)->Result<Value,S
     rows.push(json!({"filePath":key,"fileName":filename,"folderName":folder,"isFolder":true,"size":size,"sha1":sha}));continue;
    }
    let prefix=name(path.file_name().and_then(|s|s.to_str()).ok_or("Nombre inválido.")?)?;
-   let mut children=Vec::new();let mut total=0;walk_folder(&path,&path,&mut children,0,&mut total)?;
+   let mut children=Vec::new();let mut total=0;if kind=="mod"{let mut visited=0;walk_mod_folder(&path,&mut children,0,&mut visited,&mut ignored)?;}else{walk_folder(&path,&path,&mut children,0,&mut total)?;}
    for (child,rel,size) in children{let folder=if kind=="config"{rel.rsplit_once('/').map(|(p,_)|format!("{prefix}/{p}")).unwrap_or_else(||prefix.clone())}else{String::new()};files.push((child,size,folder));}
   }else if m.is_file(){files.push((path,m.len(),String::new()));}else{ignored+=1;}
  }
@@ -301,3 +301,9 @@ fn jar_metadata(b:&[u8])->Value{
 #[cfg(test)]
 mod drop_tests{use super::*;#[test]fn metadata_reads_authors(){use std::io::Write;let mut z=zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));z.start_file("fabric.mod.json",zip::write::SimpleFileOptions::default()).unwrap();z.write_all(br#"{"id":"test","name":"Test","authors":["Alice",{"name":"Bob"}]}"#).unwrap();let b=z.finish().unwrap().into_inner();assert_eq!(jar_metadata(&b)["authors"],json!(["Alice","Bob"]));}
 #[test]fn folder_registers_jars_not_text(){let p=std::env::temp_dir().join(format!("sg-drop-{:032x}",rand::random::<u128>()));std::fs::create_dir_all(&p).unwrap();std::fs::write(p.join("a.jar"),b"test").unwrap();std::fs::write(p.join("readme.txt"),b"text").unwrap();let s=Selection::default();let v=register_paths(&s,vec![p.clone()],"mod").unwrap();assert_eq!(v["files"].as_array().unwrap().len(),1);assert_eq!(v["ignored"],1);std::fs::remove_dir_all(p).unwrap();}}
+
+fn walk_mod_folder(dir:&std::path::Path,rows:&mut Vec<(PathBuf,String,u64)>,depth:usize,visited:&mut usize,ignored:&mut usize)->Result<(),String>{
+ if depth>24{return Err("Carpeta demasiado profunda.".into());}
+ for entry in std::fs::read_dir(dir).map_err(|_|"Carpeta no disponible.")?{let entry=entry.map_err(|_|"Archivo no disponible.")?;*visited+=1;if *visited>10000{return Err("Demasiadas entradas en la carpeta.".into());}let path=entry.path();let m=std::fs::symlink_metadata(&path).map_err(|_|"Archivo no disponible.")?;if !plain(&m){*ignored+=1;continue;}if m.is_dir(){walk_mod_folder(&path,rows,depth+1,visited,ignored)?;}else if m.is_file()&&m.len()>0&&m.len()<=MAX&&path.extension().and_then(|e|e.to_str()).is_some_and(|e|e.eq_ignore_ascii_case("jar")){if rows.len()>=200{return Err("Selecciona hasta 200 mods por lote.".into());}rows.push((path,String::new(),m.len()));}else{*ignored+=1;}}
+ Ok(())
+}

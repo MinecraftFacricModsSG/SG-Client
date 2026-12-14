@@ -12,7 +12,7 @@ fn route(op:&str,id:Option<&str>,secondary:Option<&str>)->Result<String,String>{
  "instance-stats"=>format!("/api/instances/{}/stats",checked(id)?),
  "permissions"=>"/api/permissions".into(),
  "bans"=>"/api/bans".into(),
- "audit"=>"/api/admin/audit-log".into(),
+ "audit"=>"/api/admin/audit-log?limit=5000".into(),
  "stats"=>"/api/admin/stats".into(),
  "instance-permissions"=>format!("/api/instances/{}/permissions",checked(id)?),
  "whitelist"=>format!("/api/instances/{}/whitelist",checked(id)?),
