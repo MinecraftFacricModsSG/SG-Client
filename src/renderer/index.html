@@ -348,10 +348,10 @@
 
         <div class="admin-toolbar"><input id="permissions-search" type="search" placeholder="Search users or permissions" aria-label="Search users or permissions"><select id="permissions-filter"><option value="">All permissions</option><option>Admin</option><option>Library Admin</option><option>Whitelist Management</option><option>Create Instance</option><option>Delete Instance</option></select><span class="muted small" id="permissions-count"></span></div>
         <p id="permissions-error" class="error-text"></p>
-        <table class="data-table">
+        <div class="admin-table-scroll" tabindex="0" aria-label="Permissions table"><table class="data-table admin-data-table" id="permissions-admin-table">
           <thead><tr><th></th><th>User</th><th>Permission</th><th></th></tr></thead>
           <tbody id="permissions-table-body"></tbody>
-        </table>
+        </table></div>
 
         <header class="content-header" style="margin-top: 32px;">
           <div>
@@ -363,10 +363,10 @@
 
         <div class="admin-toolbar"><input id="bans-search" type="search" placeholder="Search users, reasons or moderators" aria-label="Search users, reasons or moderators"><span class="muted small" id="bans-count"></span></div>
         <p id="bans-error" class="error-text"></p>
-        <table class="data-table">
+        <div class="admin-table-scroll" tabindex="0" aria-label="Blacklist table"><table class="data-table admin-data-table" id="bans-admin-table">
           <thead><tr><th></th><th>User</th><th>Reason</th><th>Banned by</th><th></th></tr></thead>
           <tbody id="bans-table-body"></tbody>
-        </table>
+        </table></div>
 
         <header class="content-header" style="margin-top: 32px;">
           <div>
@@ -375,12 +375,12 @@
           </div>
         </header>
 
-        <div class="admin-toolbar"><input id="audit-search" type="search" placeholder="Search activity, actor or target" aria-label="Search activity, actor or target"><select id="audit-filter"><option value="">All actions</option><option value="permission.">Permissions</option><option value="ban.">Blacklist</option><option value="library.">Files</option><option value="instance">Instances</option><option value="whitelist.">Whitelist</option><option value="configFile.">Config</option></select><span class="muted small" id="audit-count"></span></div>
+        <div class="admin-toolbar"><input id="audit-search" type="search" placeholder="Search activity, actor or target" aria-label="Search activity, actor or target"><select id="audit-filter"><option value="">All actions</option><option value="permission.">Permissions</option><option value="ban.">Blacklist</option><option value="library.">Files</option><option value="instance">Instances</option><option value="whitelist.">Whitelist</option><option value="configFile.">Config</option></select><details class="admin-columns"><summary>Columns <span aria-hidden="true">⌄</span></summary><div id="audit-columns-menu" class="admin-columns-menu"><label><input type="checkbox" data-audit-col="0" checked> When</label><label><input type="checkbox" data-audit-col="1" checked> User</label><label><input type="checkbox" data-audit-col="2" checked> Action</label><label><input type="checkbox" data-audit-col="3" checked> Target</label><label><input type="checkbox" data-audit-col="4" checked> Details</label></div></details><button type="button" id="audit-refresh" class="btn btn-ghost btn-small">Refresh <span aria-hidden="true">↻</span></button><span class="muted small" id="audit-count"></span></div>
         <p id="audit-error" class="error-text"></p>
-        <table class="data-table">
-          <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
+        <div class="admin-table-scroll" tabindex="0" aria-label="Audit log table"><table class="data-table admin-data-table" id="audit-admin-table">
+          <thead><tr><th data-audit-col="0">When</th><th data-audit-col="1">Who</th><th data-audit-col="2">Action</th><th data-audit-col="3">Target</th><th data-audit-col="4">Details</th></tr></thead>
           <tbody id="audit-table-body"></tbody>
-        </table><div class="admin-toolbar admin-pager"><button id="audit-prev" class="btn btn-ghost btn-small">Previous</button><span id="audit-page">1 / 1</span><button id="audit-next" class="btn btn-ghost btn-small">Next</button></div>
+        </table></div><div class="admin-toolbar admin-pager"><button id="audit-prev" class="btn btn-ghost btn-small">Previous</button><span id="audit-page">1 / 1</span><button id="audit-next" class="btn btn-ghost btn-small">Next</button></div>
       </div>
     </section>
 
@@ -1010,8 +1010,8 @@
       <div id="lib-picked-list" class="lib-picked-list"></div>
 
       <div id="lib-upload-progress" class="lib-upload-progress">
-        <div class="progress-bar-track"><div id="lib-upload-progress-fill" class="progress-bar-fill"></div></div>
-        <div class="upload-meter-top"><span id="lib-upload-progress-label" class="muted small" aria-live="polite"></span><strong id="lib-upload-percent">0%</strong></div><div id="lib-upload-file" class="muted small"></div><button id="lib-upload-stop" type="button" class="btn btn-ghost btn-small">Stop after current file</button>
+        <div class="lib-upload-ring" id="lib-upload-ring" aria-hidden="true"><span class="lib-upload-ring-center"><strong id="lib-upload-percent">0%</strong></span></div>
+        <div class="lib-upload-copy"><span id="lib-upload-progress-label" class="small" role="status"></span><div id="lib-upload-file" class="muted small"></div></div><button id="lib-upload-stop" type="button" class="btn btn-ghost btn-small">Stop after current file</button>
       </div>
 
       <p id="lib-modal-error" class="error-text"></p>

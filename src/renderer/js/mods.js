@@ -548,7 +548,7 @@ function libItemBanner(item) {
   if (item.status === 'done') return `<div class="up-banner up-ok">${ICON.check}<span>${item.mode === 'update' ? 'Updated' : 'Uploaded'}</span></div>`;
   if (item.status === 'skipped') return `<div class="up-banner up-muted"><span>Skipped</span></div>`;
   if (item.status === 'failed') return `<div class="up-banner up-bad">${ICON.warn}<span>${escapeHtml(item.error || 'Failed')}</span></div>`;
-  if (item.status === 'uploading') return `<div class="up-banner up-info"><span class="spinner"></span><span>Uploading…</span></div>`;
+  if (item.status === 'uploading') return `<div class="up-banner up-info"><span class="lib-upload-spinner" aria-hidden="true"></span><span>Uploading…</span></div>`;
 
   if(item.queueConflict)return `<div class="up-banner up-warn">${ICON.warn}<span>Another version of this mod is in the queue. Remove it before adding this version.</span></div>`;
   if (!item.match) {
@@ -674,11 +674,13 @@ function openLibraryUploadModal(files = []) {
   state.libUploadItems = [];
   state.libUploading = false;
   $('#lib-modal-error').textContent = '';
-  $('#lib-upload-progress').classList.remove('active');
+  $('#lib-upload-progress').classList.remove('active','is-transferring','is-inspecting');updateLibUploadRing(0,0);
   renderLibraryUploadList();
   $('#library-modal').classList.add('active');
   if (files.length) addLibraryUploadFiles(files);
 }
+
+function updateLibUploadRing(done,total){const percent=total?Math.round(done/total*100):0;$('#lib-upload-ring').style.setProperty('--upload-pct',`${percent}%`);$('#lib-upload-percent').textContent=`${percent}%`;}
 
 async function submitLibraryUploads() {
   if (state.libUploading || state.libInspecting || !libCanManage()) return;
@@ -694,7 +696,7 @@ async function submitLibraryUploads() {
   $('#lib-upload-stop').classList.remove('hidden');$('#lib-upload-stop').disabled=false;
   $('#lib-modal-error').textContent = '';
   const progress = $('#lib-upload-progress');
-  progress.classList.add('active');
+  progress.classList.add('active','is-transferring');
 
   let uploaded = 0;
   let updated = 0;
@@ -706,7 +708,7 @@ async function submitLibraryUploads() {
     const item = work[i];
     item.status = 'uploading';
     item.error = '';
-    $('#lib-upload-progress-fill').style.width = `${Math.round((i / work.length) * 100)}%`;
+    updateLibUploadRing(i,work.length);
     $('#lib-upload-progress-label').textContent = `Processed ${i} of ${work.length} · ${formatBytes(confirmedBytes)} confirmed of ${formatBytes(totalBytes)}`;
     $('#lib-upload-percent').textContent=`${Math.round(i/work.length*100)}%`;
     $('#lib-upload-file').textContent=`Uploading ${item.fileName}…`;
@@ -744,10 +746,11 @@ async function submitLibraryUploads() {
       item.error = result.error || 'Upload failed';
       failed += 1;
     }
-    processed++;$('#lib-upload-progress-fill').style.width=`${Math.round(processed/work.length*100)}%`;$('#lib-upload-percent').textContent=`${Math.round(processed/work.length*100)}%`;
+    processed++;updateLibUploadRing(processed,work.length);
   }
 
   state.libUploading = false;
+  progress.classList.remove('is-transferring');
   $('#lib-upload-progress-label').textContent=`${processed} / ${work.length} processed · ${formatBytes(confirmedBytes)} confirmed`;
   $('#lib-upload-file').textContent=state.libStopRequested?'Queue paused':failed?'Some files need review':'Completed';$('#lib-upload-stop').classList.add('hidden');
   await loadLibraries();

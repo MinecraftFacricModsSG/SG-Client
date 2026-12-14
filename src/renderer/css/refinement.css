@@ -270,3 +270,53 @@ body.sg-light #view-instance-play #btn-play.is-preparing::before,body.reduce-mot
 
 /* 2.0.8 administration and transfer feedback */
 #view-permissions .content{max-width:1200px;margin:0 auto}#view-permissions .content-header{gap:16px}#view-permissions .stats-panel{border-radius:16px;padding:14px;background:rgba(139,92,246,.06);border:1px solid rgba(167,139,250,.18)}.admin-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0;padding:10px;border-radius:12px;background:rgba(139,92,246,.06);border:1px solid rgba(167,139,250,.15)}.admin-toolbar input{flex:1;min-width:160px}.admin-toolbar input,.admin-toolbar select{border:1px solid rgba(167,139,250,.28);background:var(--surface,#1c1927);color:inherit;border-radius:8px;padding:9px}.admin-pager{justify-content:flex-end}.admin-chip{display:inline-block;padding:5px 9px;border-radius:8px;background:rgba(139,92,246,.16);border:1px solid rgba(167,139,250,.26);font-size:12px}.admin-chip-warn{background:rgba(239,68,68,.10);border-color:rgba(239,68,68,.28)}#view-permissions .data-table td{padding:12px 9px;overflow-wrap:anywhere;vertical-align:middle}#view-permissions .data-table tbody tr:hover{background:rgba(139,92,246,.07)}#view-permissions .table-avatar{width:34px;height:34px;border-radius:8px;image-rendering:pixelated}.admin-empty{text-align:center;padding:32px!important;opacity:.7}#library-modal .lib-upload-progress{border:1px solid rgba(167,139,250,.3);border-radius:14px;background:rgba(139,92,246,.09);padding:14px;gap:8px}#library-modal .lib-upload-progress.active{display:flex;flex-direction:column}#library-modal .progress-bar-track{height:10px;overflow:hidden;border-radius:20px;background:rgba(139,92,246,.18)}#library-modal .progress-bar-fill{background:linear-gradient(90deg,#7650d5,#b79bf8);transition:width .3s ease;border-radius:20px}.upload-meter-top{display:flex;justify-content:space-between;align-items:center;gap:12px}.upload-meter-top strong{font-size:18px;color:#b99af9;font-variant-numeric:tabular-nums}#lib-upload-file{overflow-wrap:anywhere}#lib-upload-stop{align-self:flex-end}.is-inspecting .progress-bar-fill{width:30%!important;animation:sg-scan 1.2s ease-in-out infinite alternate}@keyframes sg-scan{from{transform:translateX(-100%)}to{transform:translateX(330%)}}@media(prefers-reduced-motion:reduce){.is-inspecting .progress-bar-fill{animation:none}#library-modal .progress-bar-fill{transition:none}}
+
+/* Compact administration tables and bounded upload indicators. */
+#view-permissions .content{max-width:none;width:100%;box-sizing:border-box}
+#view-permissions .content-header h1{font-size:19px;letter-spacing:0}
+#view-permissions .stats-panel{border-radius:8px;background:var(--bg-elevated);border:1px solid var(--border);padding:10px}
+#view-permissions .admin-toolbar{display:flex;flex-wrap:nowrap;gap:8px;align-items:center;background:none;border:0;border-radius:0;padding:0;margin:12px 0}
+#view-permissions .admin-toolbar input[type=search]{flex:1 1 180px;width:0;min-width:100px}
+#view-permissions .admin-toolbar select{flex:0 1 auto;width:auto;max-width:170px;min-width:0}
+#view-permissions .admin-toolbar input[type=search],#view-permissions .admin-toolbar select,#view-permissions .admin-columns summary,#view-permissions .admin-toolbar .btn{height:34px;min-height:34px;box-sizing:border-box;border-radius:5px;background:var(--bg-elevated);border:1px solid var(--border);color:var(--text);font-size:12px}
+#view-permissions .admin-toolbar input:focus,#view-permissions .admin-toolbar select:focus{outline:1px solid #a78bfa;outline-offset:0}
+#view-permissions .admin-toolbar .btn,#view-permissions .admin-toolbar>span{flex:none;white-space:nowrap}
+#view-permissions .admin-table-scroll{overflow:auto;max-height:460px;border:1px solid var(--border);border-radius:6px;scrollbar-width:thin}
+#view-permissions .admin-data-table{width:100%;border-collapse:separate;border-spacing:0;margin:0;min-width:570px;table-layout:auto}
+#view-permissions #audit-admin-table{min-width:720px}
+#view-permissions .admin-data-table th{position:sticky;top:0;z-index:1;background:var(--bg-elevated);color:var(--text);font-weight:600;text-align:left;white-space:nowrap;font-size:12px;padding:11px 12px;border-bottom:1px solid var(--border)}
+#view-permissions .admin-data-table td{font-size:12px;padding:9px 12px;line-height:1.5;border:0;vertical-align:middle;overflow-wrap:normal}
+#view-permissions .admin-data-table tbody tr:nth-child(even){background:var(--bg-elevated)}
+#view-permissions .admin-data-table tbody tr:hover{background:var(--bg-hover)}
+#view-permissions .admin-data-table .admin-username,#view-permissions #permissions-admin-table td:nth-child(2),#view-permissions #bans-admin-table td:nth-child(2){white-space:nowrap;min-width:145px;word-break:normal;overflow-wrap:normal}
+#view-permissions .admin-data-table .table-avatar{width:26px;height:26px;border-radius:5px}
+#view-permissions .admin-chip{background:none;border:1px solid var(--border);border-radius:4px;padding:2px 6px;color:var(--text);font-size:11px;white-space:nowrap}
+#view-permissions .admin-chip-warn{color:#e59a9e}
+#view-permissions .audit-date{min-width:105px;white-space:nowrap;color:var(--text-muted)}
+#view-permissions .audit-action{font-family:monospace;font-size:11px;white-space:nowrap;color:var(--text)}
+#view-permissions .audit-target{min-width:105px;max-width:220px;overflow-wrap:anywhere!important}
+#view-permissions .audit-details{min-width:160px;max-width:360px;color:var(--text-muted);overflow-wrap:anywhere!important}
+#view-permissions .audit-detail summary{cursor:pointer;list-style-position:inside}
+#view-permissions .audit-detail[open] div{padding-top:6px;white-space:pre-wrap;user-select:text}
+#view-permissions .admin-columns{position:relative;flex:none;z-index:5}
+#view-permissions .admin-columns summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;padding:0 10px}
+#view-permissions .admin-columns summary::-webkit-details-marker{display:none}
+#view-permissions .admin-columns-menu{position:absolute;right:0;top:calc(100% + 5px);min-width:150px;background:var(--bg-elevated);border:1px solid var(--border);border-radius:6px;padding:7px;box-shadow:0 6px 20px #0004}
+#view-permissions .admin-columns-menu label{display:flex;align-items:center;gap:8px;padding:6px;font-size:12px;white-space:nowrap}
+#view-permissions .admin-columns-menu input{width:14px;height:14px;flex:none;min-width:0;margin:0;padding:0;accent-color:#9870e0}
+#view-permissions .admin-data-table [hidden]{display:none!important}
+#view-permissions .admin-pager{justify-content:flex-end}
+@media(max-width:880px){#view-permissions .admin-toolbar{flex-wrap:wrap}#view-permissions .admin-toolbar input[type=search]{flex-basis:150px}}
+#library-modal .up-banner .lib-upload-spinner{box-sizing:border-box;display:inline-block;width:16px;height:16px;min-width:16px;max-width:16px;flex:0 0 16px;border:2px solid rgba(167,139,250,.22);border-top-color:#a78bfa;border-radius:50%;animation:lib-ring-spin .85s linear infinite;transform-origin:center}
+#library-modal .up-banner .spinner{flex:0 0 14px;min-width:14px;max-width:14px}
+#library-modal .lib-upload-progress.active{display:flex;flex-direction:row;align-items:center;gap:12px;padding:12px;border-radius:10px;background:var(--bg-elevated);border:1px solid var(--border)}
+#library-modal .lib-upload-ring{--upload-pct:0%;position:relative;display:grid;place-items:center;width:50px;height:50px;flex:0 0 50px;border-radius:50%;background:conic-gradient(#a78bfa var(--upload-pct),rgba(167,139,250,.15) 0)}
+#library-modal .lib-upload-ring-center{width:42px;height:42px;display:grid;place-items:center;border-radius:50%;background:var(--bg-elevated)}
+#library-modal #lib-upload-percent{font-size:11px;font-variant-numeric:tabular-nums;color:var(--text)}
+#library-modal .is-inspecting .lib-upload-ring{background:rgba(167,139,250,.15)}
+#library-modal .is-inspecting .lib-upload-ring::after,#library-modal .is-transferring .lib-upload-ring::after{content:"";position:absolute;inset:-3px;border:2px solid transparent;border-top-color:#a78bfa;border-radius:50%;animation:lib-ring-spin .85s linear infinite;pointer-events:none}
+#library-modal .lib-upload-copy{display:flex;flex-direction:column;gap:4px;flex:1;min-width:0}
+#library-modal #lib-upload-stop{align-self:center;flex:none;white-space:normal}
+@keyframes lib-ring-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#library-modal .lib-upload-spinner,#library-modal .lib-upload-ring::after{animation:none}}
+body.reduce-motion #library-modal .lib-upload-spinner,body.reduce-motion #library-modal .lib-upload-ring::after{animation:none}

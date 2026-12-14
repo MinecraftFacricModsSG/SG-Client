@@ -1169,6 +1169,9 @@ function makeDropZone(el, onFiles, { multiple = true } = {}) {
 /* ---------------- Global permissions ---------------- */
 const adminRows={permissions:[],bans:[],audit:[]};
 let auditPage=0;
+const auditHiddenCols=new Set();
+function applyAuditColumns(){document.querySelectorAll('#audit-admin-table [data-audit-col]').forEach(el=>{el.hidden=auditHiddenCols.has(Number(el.dataset.auditCol));});const empty=$('#audit-table-body td[colspan]');if(empty)empty.colSpan=5-auditHiddenCols.size;}
+function auditDate(value){const d=new Date(value);if(!Number.isFinite(d.getTime()))return {label:'—',full:''};const sec=(Date.now()-d.getTime())/1000;const full=d.toLocaleString();if(sec<0||sec>=604800)return {label:d.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'}),full};const units=sec>=86400?[86400,'day']:sec>=3600?[3600,'hour']:sec>=60?[60,'minute']:[1,'second'];return {label:new Intl.RelativeTimeFormat(undefined,{numeric:'auto'}).format(-Math.floor(sec/units[0]),units[1]),full};}
 function adminMatches(row,query){return Object.values(row).filter(v=>typeof v==='string').join(' ').toLowerCase().includes(query.toLowerCase());}
 function adminEmpty(body,n,label){body.innerHTML=`<tr><td colspan="${n}" class="admin-empty">${escapeHtml(label)}</td></tr>`;}
 function adminFilter(kind){const q=$('#'+kind+'-search').value.trim();return adminRows[kind].filter(r=>adminMatches(r,q));}
@@ -1195,6 +1198,7 @@ async function loadPermissions() {
   $('#permissions-error').textContent = '';
 
   adminRows.permissions=result.permissions;
+  const filter=$('#permissions-filter'),old=filter.value;filter.replaceChildren(new Option('All permissions',''),...[...new Set(result.permissions.map(r=>r.type))].sort().map(t=>new Option(t,t)));filter.value=[...filter.options].some(o=>o.value===old)?old:'';
   renderPermissionsAdmin();
 }
 function renderPermissionsAdmin(){
@@ -1220,6 +1224,9 @@ function initPermissionsView() {
   $('#bans-search').addEventListener('input',renderBansAdmin);
   $('#audit-search').addEventListener('input',()=>{auditPage=0;renderAuditAdmin();});
   $('#audit-filter').addEventListener('change',()=>{auditPage=0;renderAuditAdmin();});
+  $('#audit-columns-menu').addEventListener('change',e=>{const el=e.target;if(!el.matches('input[data-audit-col]'))return;const col=Number(el.dataset.auditCol);if(!el.checked&&auditHiddenCols.size===4){el.checked=true;return;}if(el.checked)auditHiddenCols.delete(col);else auditHiddenCols.add(col);applyAuditColumns();});
+  $('#audit-refresh').addEventListener('click',async e=>{const b=e.currentTarget;b.disabled=true;try{await loadAuditLog();}finally{b.disabled=false;}});
+  document.addEventListener('click',e=>{const menu=$('.admin-columns');if(menu?.open&&!menu.contains(e.target))menu.open=false;});
   $('#audit-prev').addEventListener('click',()=>{auditPage=Math.max(0,auditPage-1);renderAuditAdmin();});
   $('#audit-next').addEventListener('click',()=>{auditPage++;renderAuditAdmin();});
   $('#admin-refresh').addEventListener('click',async e=>{const b=e.currentTarget;b.disabled=true;try{await Promise.all([loadPermissions(),loadBans(),loadAuditLog()]);}finally{b.disabled=false;}});
@@ -1389,23 +1396,23 @@ async function loadAuditLog() {
 
   adminRows.audit=result.entries;auditPage=0;renderAuditAdmin();
 }
-function renderAuditAdmin(){const tbody=$('#audit-table-body');tbody.innerHTML='';const kind=$('#audit-filter').value;const rows=adminFilter('audit').filter(r=>!kind||r.action.startsWith(kind)).sort((a,b)=>b.at-a.at);adminCount('audit',rows.length);const pages=Math.max(1,Math.ceil(rows.length/30));auditPage=Math.min(auditPage,pages-1);$('#audit-page').textContent=`${auditPage+1} / ${pages}`;$('#audit-prev').disabled=auditPage===0;$('#audit-next').disabled=auditPage>=pages-1;
+function renderAuditAdmin(){const tbody=$('#audit-table-body');tbody.innerHTML='';const kind=$('#audit-filter').value;const rows=adminFilter('audit').filter(r=>!kind||r.action.startsWith(kind)).sort((a,b)=>new Date(b.at)-new Date(a.at));adminCount('audit',rows.length);const pages=Math.max(1,Math.ceil(rows.length/30));auditPage=Math.min(auditPage,pages-1);$('#audit-page').textContent=`${auditPage+1} / ${pages}`;$('#audit-prev').disabled=auditPage===0;$('#audit-next').disabled=auditPage>=pages-1;
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="muted small" style="text-align:center; padding:24px 0;">No activity logged yet.</td></tr>';
+    adminEmpty(tbody,5,'No matching activity.');applyAuditColumns();
     return;
   }
 
   rows.slice(auditPage*30,auditPage*30+30).forEach((entry) => {
-    const tr = document.createElement('tr');
+    const tr = document.createElement('tr');const date=auditDate(entry.at);const detail=String(entry.details||'—');
     tr.innerHTML = `
-      <td class="muted small">${new Date(entry.at).toLocaleString()}</td>
-      <td>${escapeHtml(entry.actor)}</td>
-      <td><span class="admin-chip ${/delete|remove|ban.create/.test(entry.action)?'admin-chip-warn':''}">${escapeHtml(AUDIT_ACTION_LABELS[entry.action] || entry.action)}</span></td>
-      <td>${escapeHtml(entry.target || '—')}</td>
-      <td class="muted small">${escapeHtml(entry.details || '—')}</td>
+      <td data-audit-col="0" class="audit-date" title="${escapeHtml(date.full)}">${escapeHtml(date.label)}</td>
+      <td data-audit-col="1" class="admin-username">${escapeHtml(entry.actor||'—')}</td>
+      <td data-audit-col="2"><span class="audit-action" title="${escapeHtml(entry.action)}">${escapeHtml(AUDIT_ACTION_LABELS[entry.action] || entry.action)}</span></td>
+      <td data-audit-col="3" class="audit-target">${escapeHtml(entry.target || '—')}</td>
+      <td data-audit-col="4" class="audit-details">${detail.length>65?`<details class="audit-detail"><summary>${escapeHtml(detail.slice(0,65))}…</summary><div>${escapeHtml(detail)}</div></details>`:escapeHtml(detail)}</td>
     `;
     tbody.appendChild(tr);
-  });
+  });applyAuditColumns();
 }
 
 /* ---------------- Libraries / mods ---------------- */
