@@ -86,3 +86,14 @@ test('native-only channel updates manifest last and restores previous files afte
  activate({stable,backup,upload,inspect});assert.equal(order.at(-1),path.join(next,'native-latest.json'));
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('publication recovery explicitly identifies the verified run and draft',()=>{
+ const {recoveryMarker}=require('../scripts/recover-native-candidates');
+ assert.deepEqual(recoveryMarker('Retry [recover-native:123:456]'),{run:'123',draft:'456'});
+ assert.throws(()=>recoveryMarker('[recover-native:abc:456]'));
+ assert.throws(()=>recoveryMarker('[recover-native:1:2] [recover-native:3:4]'));
+ const publisher=read('scripts/publish-native-only.js');
+ assert.match(publisher,/candidate=createDraft\(tag,/);
+ assert.match(publisher,/releaseById\(candidate.id,tag\)/);
+ assert.match(publisher,/await uploadCandidate\(candidate.id,file\)/);
+});

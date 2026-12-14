@@ -300,26 +300,44 @@ jobs:
           echo 'Candidates verified. Only an explicitly approved publication job can update the public channel. Automated tests do not replace real platform QA.' >> "$GITHUB_STEP_SUMMARY"
   publish:
     needs: [check, windows, unix, verify]
-    if: needs.verify.result == 'success' && (github.event_name == 'workflow_dispatch' && inputs.publish == true || github.event_name == 'push' && contains(github.event.head_commit.message, '[test-native]') && contains(github.event.head_commit.message, '[native-only]') && contains(github.event.head_commit.message, '[publish-native]'))
+    if: always() && !cancelled() && github.ref == 'refs/heads/dev/rust-tauri' && ((needs.verify.result == 'success' && (github.event_name == 'workflow_dispatch' && inputs.publish == true || github.event_name == 'push' && contains(github.event.head_commit.message, '[test-native]') && contains(github.event.head_commit.message, '[native-only]') && contains(github.event.head_commit.message, '[publish-native]'))) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[recover-native:') && contains(github.event.head_commit.message, '[publish-native]') && needs.check.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: production-release
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: sg-client-native-production
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+      - name: Validate recovery source and reuse verified artifacts
+        id: recovery
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[recover-native:')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SG_RECOVERY_MESSAGE: ${{ github.event.head_commit.message }}
+        run: node scripts/recover-native-candidates.js
       - uses: actions/download-artifact@v4
+        if: steps.recovery.outcome == 'skipped'
         with:
           path: candidates
       - if: github.event_name == 'workflow_dispatch'
         run: npm ci --ignore-scripts --prefer-offline
+      - if: steps.recovery.outcome == 'success'
+        run: node --test test/nativeRelease204.test.js test/nativeUnixBridge.test.js
       - name: Verify and publish approved artifacts
         env:
           GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
           SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
           SG_RELEASE_APPROVED: ${{ vars.SG_RELEASE_APPROVED }}
           SG_MAC_ADHOC_APPROVED: ${{ vars.SG_MAC_ADHOC_APPROVED }}
-          SG_NATIVE_AUTO_APPROVED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-native]') && contains(github.event.head_commit.message, '[native-only]') && contains(github.event.head_commit.message, '[test-native]') }}
+          SG_NATIVE_AUTO_APPROVED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-native]') && contains(github.event.head_commit.message, '[native-only]') && (contains(github.event.head_commit.message, '[test-native]') || steps.recovery.outcome == 'success') }}
+          SG_NATIVE_SOURCE_RUN: ${{ steps.recovery.outputs.run }}
+          SG_NATIVE_DRAFT_ID: ${{ steps.recovery.outputs.draft }}
           SG_MAC_ADHOC_REQUESTED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[mac-adhoc]') }}
         run: |
           if [ "$SG_NATIVE_AUTO_APPROVED" = true ]; then

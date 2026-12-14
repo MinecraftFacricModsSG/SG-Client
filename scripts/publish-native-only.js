@@ -32,6 +32,25 @@ function release(tag,optional=false){
   throw e;
  }
 }
+function releaseById(id,tag){
+ assert.match(String(id),/^\d+$/);
+ const row=JSON.parse(cli('api','repos/'+repo+'/releases/'+id));
+ assert.equal(row.tag_name,tag,'Release ID does not match requested version');
+ assert.equal(String(row.id),String(id));
+ return row;
+}
+function createDraft(tag,notes){
+ const row=JSON.parse(cli('api','--method','POST','repos/'+repo+'/releases','-f','tag_name='+tag,'-f','name=SG-Client '+native,'-f','body='+notes,'-F','draft=true','-F','prerelease=false','-f','make_latest=false'));
+ assert.equal(row.tag_name,tag);assert.equal(row.draft,true);assert.match(String(row.id),/^\d+$/);
+ return row;
+}
+async function uploadCandidate(id,file){
+ assert.match(String(id),/^\d+$/);
+ const url='https://uploads.github.com/repos/'+repo+'/releases/'+id+'/assets?name='+encodeURIComponent(path.basename(file));
+ const response=await fetch(url,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+process.env.GH_TOKEN,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/octet-stream'},body:fs.readFileSync(file),signal:AbortSignal.timeout(300000)});
+ if(!response.ok)throw Error('Release asset upload failed: '+path.basename(file)+' HTTP '+response.status);
+ const row=await response.json();assert.ok(sameAsset(row,file),'Uploaded asset digest differs: '+path.basename(file));
+}
 function latestTag(){return JSON.parse(cli('api','repos/'+repo+'/releases/latest')).tag_name;}
 function collect(root,out,version,key){
  const merged=merge(root,key,version,out);
@@ -88,7 +107,7 @@ function activate({stable,backup,upload,inspect}){
   throw Error('Publication stopped; previous stable manifests restored.',{cause:e});
  }
 }
-function publish(root,backup){
+async function publish(root,backup){
  assert.equal(process.env.SG_NATIVE_AUTO_APPROVED,'true','Explicit native publication marker required');
  assert.equal(process.env.GITHUB_EVENT_NAME,'push');assert.equal(process.env.GITHUB_REF,'refs/heads/dev/rust-tauri');
  assert.ok(process.env.GH_TOKEN&&process.env.SG_BRIDGE_PUBLIC_KEY,'Missing release credentials');
@@ -102,18 +121,17 @@ function publish(root,backup){
   verifyRemote(before,names.map(n=>path.join(backup,n)));
   const old=validateBackup(backup,key),order=compareVersions(native,old);
   assert.ok(order>=0,'Refusing to downgrade the stable channel');
-  let candidate=release(tag,true);
+  let candidate=process.env.SG_NATIVE_DRAFT_ID?releaseById(process.env.SG_NATIVE_DRAFT_ID,tag):release(tag,true);
   if(order===0){verifyRemote(before,stable);assert.ok(candidate&&!candidate.draft&&!candidate.prerelease);verifyRemote(candidate,assets);console.log('Native release already published and verified.');return;}
   if(!candidate){
-   gh('release','create',tag,'--draft','--latest=false','--title','SG-Client '+native,'--notes','Signed native launcher. '+(adhoc?'macOS ad-hoc signed; NOT notarized by Apple. ':'')+'Build '+process.env.GITHUB_RUN_ID);
-   candidate=release(tag);
+   candidate=createDraft(tag,'Signed native launcher. '+(adhoc?'macOS ad-hoc signed; NOT notarized by Apple. ':'')+'Build '+(process.env.SG_NATIVE_SOURCE_RUN||process.env.GITHUB_RUN_ID));
   }
   // A rerun may finish a previously created draft, but never replace mismatching binaries.
   for(const row of candidate.assets){const local=assets.find(f=>path.basename(f)===row.name);assert.ok(local&&sameAsset(row,local),'Existing asset differs; refusing to overwrite '+row.name);}
-  for(const file of assets)if(!candidate.assets.some(a=>a.name===path.basename(file))){assert.ok(candidate.draft,'Public release is incomplete');gh('release','upload',tag,file);}
-  verifyRemote(release(tag),assets);
-  if(candidate.draft)gh('release','edit',tag,'--draft=false','--prerelease=false','--latest=false');
-  const published=release(tag);assert.ok(!published.draft&&!published.prerelease,'Native release not public');verifyRemote(published,assets);
+  for(const file of assets)if(!candidate.assets.some(a=>a.name===path.basename(file))){assert.ok(candidate.draft,'Public release is incomplete');await uploadCandidate(candidate.id,file);}
+  verifyRemote(releaseById(candidate.id,tag),assets);
+  if(candidate.draft)cli('api','--method','PATCH','repos/'+repo+'/releases/'+candidate.id,'-F','draft=false','-F','prerelease=false','-f','make_latest=false');
+  const published=releaseById(candidate.id,tag);assert.ok(!published.draft&&!published.prerelease,'Native release not public');verifyRemote(published,assets);
   assert.equal(latestTag(),previousLatest,'Electron Latest changed unexpectedly');
   // Detect external/manual publication since the initial snapshot.
   verifyRemote(release('native-stable'),names.map(n=>path.join(backup,n)));
@@ -121,5 +139,5 @@ function publish(root,backup){
   console.log('Published '+tag+' and all five stable manifests. Electron Latest preserved.');
  }finally{fs.rmSync(out,{recursive:true,force:true});}
 }
-if(require.main===module)publish(process.argv[2],process.argv[3]);
+if(require.main===module)publish(process.argv[2],process.argv[3]).catch(e=>{console.error(e.message);process.exitCode=1;});
 module.exports={compareVersions,sameAsset,verifyRemote,activate,collect};
