@@ -18,6 +18,14 @@ const NEO:&str="https://maven.neoforged.net/releases/net/neoforged/neoforge";
 
 fn valid_version(s:&str)->bool{!s.is_empty()&&s.len()<=80&&!s.contains("..")&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+-".contains(&b))&&s.as_bytes()[0].is_ascii_alphanumeric()}
 fn version(s:&str)->Result<&str,String>{if valid_version(s){Ok(s)}else{Err("Versión inválida.".into())}}
+fn release_parts(s:&str)->Option<(u32,u32,u32)>{
+ let parts:Vec<_>=s.split('.').collect();
+ if !(2..=3).contains(&parts.len())||parts.iter().any(|p|p.is_empty()||!p.bytes().all(|b|b.is_ascii_digit())||(p.len()>1&&p.starts_with('0'))){return None;}
+ Some((parts[0].parse().ok()?,parts[1].parse().ok()?,parts.get(2).unwrap_or(&"0").parse().ok()?))
+}
+pub(crate) fn supported_release(s:&str)->bool{
+ release_parts(s).is_some_and(|(major,minor,_)|(major==1&&minor>=20)||(major>=26&&minor>=1))
+}
 fn hash(s:&str)->Result<String,String>{if s.len()==40&&s.bytes().all(|b|b.is_ascii_hexdigit()){Ok(s.to_ascii_lowercase())}else{Err("SHA-1 inválido.".into())}}
 fn field<'a>(v:&'a Value,k:&str)->Result<&'a str,String>{v[k].as_str().filter(|s|!s.is_empty()).ok_or_else(||format!("Metadatos incompletos: {k}."))}
 fn trusted(raw:&str)->Result<Url,String>{
@@ -260,7 +268,7 @@ async fn install_loader(app:&AppHandle,c:&Client,root:&Path,id:&str,loader:&str,
 }
 async fn vanilla(c:&Client,mc:&str)->Result<Value,String>{
  let m=metadata(c,MANIFEST,None).await?;
- let e=m["versions"].as_array().and_then(|a|a.iter().find(|v|v["id"]==mc)).ok_or("Minecraft no encontrado.")?;
+ let e=m["versions"].as_array().and_then(|a|a.iter().find(|v|v["id"]==mc&&v["type"]=="release")).ok_or("Versión oficial de Minecraft no encontrada.")?;
  let v=metadata(c,field(e,"url")?,Some(field(e,"sha1")?)).await?;
  if v["id"]!=mc{return Err("Versión de Minecraft incorrecta.".into());}Ok(v)
 }
@@ -309,10 +317,12 @@ async fn runtime(app:&AppHandle,c:&Client,root:&Path,id:&str,v:&Value)->Result<(
 }
 fn forge_url(loader:&str,mc:&str,lv:&str)->Result<String,String>{
  version(mc)?;version(lv)?;
- let parts:Vec<_>=mc.split('.').collect();if parts.len()<2||parts[0]!="1"{return Err("Versión Forge/NeoForge no admitida.".into());}
- let minor=parts[1].parse::<u32>().map_err(|_|"Minecraft inválido.")?;let patch=parts.get(2).unwrap_or(&"0").parse::<u32>().map_err(|_|"Minecraft inválido.")?;
- if minor<20||(minor==20&&patch<if loader=="forge"{1}else{2}){return Err("Versión de Minecraft demasiado antigua.".into());}
- let (base,full)=match loader{"forge"=>(FORGE,format!("{mc}-{lv}")),"neoforge"=>{if !lv.starts_with(&format!("{minor}.{patch}.")){return Err("NeoForge no coincide con Minecraft.".into());}(NEO,lv.into())},_=>return Err("Loader inválido.".into())};
+ let (major,minor,patch)=release_parts(mc).filter(|_|supported_release(mc)).ok_or("Versión de Minecraft no admitida.")?;
+ if major==1&&minor==20&&patch<if loader=="forge"{1}else{2}{return Err("Versión de Minecraft demasiado antigua para este loader.".into());}
+ let (base,full)=match loader{
+ "forge"=>{if lv.split('.').next().and_then(|x|x.parse::<u32>().ok()).is_none_or(|n|n<1){return Err("Versión Forge inválida; selecciona una versión oficial.".into());}(FORGE,format!("{mc}-{lv}"))},
+ "neoforge"=>{let prefix=if major==1{format!("{minor}.{patch}.")}else{format!("{major}.{minor}.{patch}.")};if !lv.starts_with(&prefix){return Err("NeoForge no coincide con Minecraft.".into());}(NEO,lv.into())},
+ _=>return Err("Loader inválido.".into())};
  Ok(format!("{base}/{full}/{loader}-{full}-installer.jar"))
 }
 #[tauri::command]
@@ -348,10 +358,15 @@ fn vanilla_on_classpath(loader:&str)->bool{loader!="neoforge"}
 pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prepared,String>{
  if crate::platform::Platform::current().is_none(){return Err("Plataforma no admitida.".into());}
  let mc=version(field(i,"mcVersion")?)?;
+ if !supported_release(mc){return Err("Se requiere Minecraft 1.20 o posterior, incluidas las versiones 26.x.".into());}
  let loader=i["loader"].as_str().unwrap_or(if i["fabricVersion"].as_str().is_some_and(|s|!s.is_empty()){"fabric"}else{"vanilla"});
- let lv=i["loaderVersion"].as_str().or_else(||i["fabricVersion"].as_str()).unwrap_or("");
+ let lv=i["loaderVersion"].as_str().filter(|s|!s.is_empty()).or_else(||if loader=="fabric"{i["fabricVersion"].as_str()}else{None}).unwrap_or("");
  if !["vanilla","fabric","forge","neoforge"].contains(&loader){return Err("Loader no admitido.".into());}
  if loader!="vanilla"{version(lv)?;}
+ if matches!(loader,"forge"|"neoforge"){
+  forge_url(loader,mc,lv)?;
+  if !loader_versions(c,loader,Some(mc)).await?.iter().any(|v|v==lv){return Err(format!("La versión {lv} de {loader} no está publicada para Minecraft {mc}. Edita la instancia y elige una versión compatible."));}
+ }
  let root=crate::storage::data_root()?.join("native-game");fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear directorio de juego.")?;
  if !fs::symlink_metadata(&root).await.map_err(|_|"Directorio no disponible.")?.file_type().is_dir(){return Err("Directorio de juego no seguro.".into());}
  let v=vanilla(&c,mc).await?;
@@ -395,12 +410,14 @@ pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prep
 }
 #[tauri::command]
 pub async fn game_versions(loader:Option<String>,mc:Option<String>)->Result<Vec<String>,String>{
- let c=auth::http()?;let loader=loader.as_deref().unwrap_or("minecraft");
+ let c=auth::http()?;loader_versions(&c,loader.as_deref().unwrap_or("minecraft"),mc.as_deref()).await
+}
+async fn loader_versions(c:&Client,loader:&str,mc:Option<&str>)->Result<Vec<String>,String>{
  match loader{
- "minecraft"=>{let m=metadata(&c,MANIFEST,None).await?;Ok(m["versions"].as_array().ok_or("Versiones inválidas.")?.iter().filter(|v|v["type"]=="release").filter_map(|v|v["id"].as_str().map(str::to_owned)).collect())},
+ "minecraft"=>{let m=metadata(&c,MANIFEST,None).await?;Ok(m["versions"].as_array().ok_or("Versiones inválidas.")?.iter().filter(|v|v["type"]=="release").filter_map(|v|v["id"].as_str().filter(|s|supported_release(s)).map(str::to_owned)).collect())},
  "vanilla"=>Ok(vec![]),
- "fabric"=>{let m=metadata(&c,"https://meta.fabricmc.net/v2/versions/loader",None).await?;Ok(m.as_array().ok_or("Versiones Fabric inválidas.")?.iter().filter_map(|v|v["version"].as_str().filter(|s|valid_version(s)).map(str::to_owned)).collect())},
- "forge"|"neoforge"=>{let mc=version(mc.as_deref().unwrap_or(""))?;let base=if loader=="forge"{FORGE}else{NEO};let xml=bytes(&c,&format!("{base}/maven-metadata.xml"),MAX_META).await?;let xml=std::str::from_utf8(&xml).map_err(|_|"Versiones inválidas.")?;
+ "fabric"=>{let url=if let Some(mc)=mc.filter(|s|!s.is_empty()){version(mc)?;if !supported_release(mc){return Ok(vec![]);}format!("https://meta.fabricmc.net/v2/versions/loader/{mc}")}else{"https://meta.fabricmc.net/v2/versions/loader".into()};let m=metadata(c,&url,None).await?;Ok(m.as_array().ok_or("Versiones Fabric inválidas.")?.iter().filter_map(|v|v["loader"]["version"].as_str().or_else(||v["version"].as_str()).filter(|s|valid_version(s)).map(str::to_owned)).collect())},
+ "forge"|"neoforge"=>{let mc=version(mc.unwrap_or(""))?;let base=if loader=="forge"{FORGE}else{NEO};let xml=bytes(&c,&format!("{base}/maven-metadata.xml"),MAX_META).await?;let xml=std::str::from_utf8(&xml).map_err(|_|"Versiones inválidas.")?;
  let mut rows=Vec::new();for part in xml.split("<version>").skip(1){if let Some((v,_))=part.split_once("</version>"){if !valid_version(v){continue;}let lv=if loader=="forge"{v.strip_prefix(&format!("{mc}-")).unwrap_or("")}else{v};if forge_url(loader,mc,lv).is_ok(){rows.push(lv.to_owned());}}}rows.reverse();Ok(rows)},
  _=>Err("Loader inválido.".into())
  }
@@ -422,5 +439,6 @@ mod tests{
  #[test]fn rejects_unsafe_paths(){for p in ["../x","C:/x","a\\b","a/CON.txt","a/../b","a//b","a/x."]{assert!(safe_relative(p).is_err(),"{p}");}assert!(safe_relative("a/b.jar").is_ok());}
  #[test]fn trusted_origins(){assert!(trusted(MANIFEST).is_ok());assert!(trusted("https://piston-meta.mojang.com.evil.example/a").is_err());assert!(trusted("http://piston-meta.mojang.com/a").is_err());}
  #[test]fn neoforge_does_not_load_unpatched_client(){assert!(!vanilla_on_classpath("neoforge"));for loader in ["vanilla","fabric","forge"]{assert!(vanilla_on_classpath(loader));}}
+ #[test]fn calendar_releases(){for v in ["1.20","1.21.11","26.1","26.4","26.4.1","27.1"]{assert!(supported_release(v),"{v}");}for v in ["1.19.4","26.0","26.4-pre1","26.04","26.4.1.2","25.4","../x"]{assert!(!supported_release(v),"{v}");}assert!(forge_url("forge","26.4","67.0.3").unwrap().ends_with("forge-26.4-67.0.3-installer.jar"));assert!(forge_url("forge","26.4","0.19.5").is_err());assert!(forge_url("neoforge","26.4","26.4.0.9-beta").is_ok());assert!(forge_url("neoforge","26.4","26.4.1.9-beta").is_err());assert!(forge_url("neoforge","26.1.2","26.1.2.10").is_ok());}
  #[test]fn loader_compatibility(){assert!(forge_url("forge","1.21.1","52.1.0").unwrap().ends_with("forge-1.21.1-52.1.0-installer.jar"));assert!(forge_url("neoforge","1.21.1","21.1.99").is_ok());assert!(forge_url("neoforge","1.21.1","21.0.99").is_err());}
 }

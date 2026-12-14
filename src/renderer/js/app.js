@@ -854,10 +854,10 @@ async function loadLoaderVersions() {
   $('#form-loader-version-field').classList.toggle('hidden', loader === 'vanilla');
   const list = $('#fabric-version-list');
   list.innerHTML = '';
-  if (loader === 'vanilla' || (!mc && loader !== 'fabric')) return;
+  if (loader === 'vanilla' || !mc) return;
   const result = await window.sg.meta.loaderVersions(loader, mc);
   if (request !== loaderListRequest) return;
-  if (result.ok) result.versions.forEach(v=>{const opt=document.createElement('option');opt.value=v;list.appendChild(opt);});
+  if (result.ok) {result.versions.forEach(v=>{const opt=document.createElement('option');opt.value=v;list.appendChild(opt);});if(!result.versions.length)$('#form-error').textContent='No compatible loader versions found.';}
   else $('#form-error').textContent = result.error;
 }
 function resetForm() {
@@ -1015,7 +1015,7 @@ function initInstanceForm() {
   $('#form-discord-enabled').addEventListener('change', updateDiscordFieldsState);
   const loaderChanged = () => { $('#form-fabric-version').value=''; $('#form-error').textContent=''; loadLoaderVersions().catch(err=>{$('#form-error').textContent=err.message;}); };
   $('#form-loader').addEventListener('change', loaderChanged);
-  $('#form-mc-version').addEventListener('change', () => { if ($('#form-loader').value !== 'fabric') loaderChanged(); });
+  $('#form-mc-version').addEventListener('change', loaderChanged);
 
   $('#btn-pick-icon').addEventListener('click', () => pickAndUploadImage({
     maxW: 256, maxH: 256, previewSel: '#form-icon-preview', previewLabel: 'Icon', assign: (url) => { state.formIcon = url; }
@@ -1061,11 +1061,20 @@ function initInstanceForm() {
 
     $('#btn-form-submit').disabled = true;
 
-    const result = state.formMode === 'create'
-      ? await window.sg.instances.create(payload)
-      : await window.sg.instances.update(state.editingId, payload);
-
-    $('#btn-form-submit').disabled = false;
+    let result;
+    try {
+      if(window.sg.nativePreview&&loader!=='vanilla'){
+        const versions=await window.sg.meta.loaderVersions(loader,mcVersion);
+        if(!versions.ok||!versions.versions.includes(loaderVersion)){
+          $('#form-error').textContent=versions.error||'Choose a compatible loader version from the list.';
+          return;
+        }
+      }
+      result = state.formMode === 'create'
+        ? await window.sg.instances.create(payload)
+        : await window.sg.instances.update(state.editingId, payload);
+    }catch(e){result={ok:false,error:String(e?.message||e)};}
+    finally{$('#btn-form-submit').disabled = false;}
 
     if (!result.ok) {
       $('#form-error').textContent = result.error || 'Could not save the instance.';

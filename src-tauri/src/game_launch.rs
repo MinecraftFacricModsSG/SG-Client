@@ -286,8 +286,8 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  if !access_allowed(&c,&s.backend_token,id,&i).await?{return Err("Esta cuenta no tiene permiso para jugar. Revisa la whitelist de la instancia.".into());}
  let loader=i["loader"].as_str().unwrap_or(if i["fabricVersion"].as_str().is_some_and(|s|!s.is_empty()){"fabric"}else{"vanilla"});
  if !["vanilla","fabric","forge","neoforge"].contains(&loader){return Err("Loader no compatible.".into());}
- let mc=i["mcVersion"].as_str().unwrap_or("");let parts:Vec<_>=mc.split('.').collect();
- if parts.first()!=Some(&"1")||parts.get(1).and_then(|s|s.parse::<u32>().ok()).unwrap_or(0)<20{return Err("El arranque experimental requiere Minecraft 1.20 o posterior (serie 1.x).".into());}
+ let mc=i["mcVersion"].as_str().unwrap_or("");
+ if !game_prepare::supported_release(mc){return Err("Se requiere Minecraft 1.20 o posterior, incluidas las versiones 26.x.".into());}
  event(app,id,"checking","Preparando Java y Minecraft…");
  let p=game_prepare::prepare_for(app,&c,id,&i).await?;
  if stop.load(Ordering::Acquire){return Err("Inicio cancelado.".into());}
