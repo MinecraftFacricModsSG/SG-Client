@@ -237,6 +237,8 @@ async fn install_loader(app:&AppHandle,c:&Client,root:&Path,id:&str,loader:&str,
  let run=|flag:&str|{
   let executable=crate::platform::Platform::current().map(|p|p.console_java(java)).unwrap_or_else(||java.to_owned());
   let mut command=tokio::process::Command::new(executable);
+  #[cfg(windows)]
+  command.creation_flags(0x08000000);
   command.arg("-Djava.awt.headless=true").arg("-jar").arg(&jar).arg(flag).arg(root).current_dir(jar.parent().unwrap_or(root))
    .env_remove("JAVA_TOOL_OPTIONS").env_remove("JDK_JAVA_OPTIONS").env_remove("_JAVA_OPTIONS")
    .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);

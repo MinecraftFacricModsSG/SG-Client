@@ -33,3 +33,11 @@ test('bridge repairs known shortcuts without forwarding the handoff nonce',()=>{
  assert.match(s,/Unexpected shortcut target/);
  assert.ok(s.indexOf('repairNativeShortcuts(app,exe);')<s.indexOf("await fsp.writeFile(path.join(data,'bridge-complete.json')"));
 });
+
+test('native Java installer and game launch suppress Windows console creation',()=>{
+ const prepare=read('src-tauri/src/game_prepare.rs');
+ const game=read('src-tauri/src/game_launch.rs');
+ assert.match(prepare,/Command::new\(executable\);\s*#\[cfg\(windows\)\]\s*command\.creation_flags\(0x08000000\);/);
+ assert.match(game,/#\[cfg\(windows\)\]\s*command\.creation_flags\(0x08000000\);[\s\S]*?command\.spawn\(\)/);
+ assert.match(read('src-tauri/src/java_settings.rs'),/#\[cfg\(windows\)\]\s*\{cmd\.creation_flags\(0x08000000\);\}/);
+});
