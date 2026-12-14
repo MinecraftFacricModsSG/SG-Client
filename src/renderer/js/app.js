@@ -485,6 +485,7 @@ function initPlayView() {
   // This listener is global (not tied to which view is showing) so progress
   // keeps being tracked correctly even if you navigate away and come back.
   window.sg.instances.onLaunchProgress((data) => {
+    if(data.phase==='diagnostic'){const warnings=Array.isArray(data.warnings)?data.warnings:[];if(warnings.length)showToast(warnings.slice(0,3).join(' · ')+(warnings.length>3?' (+'+(warnings.length-3)+')':''),'info');return;}
     if (data.phase === 'crash-reported') {
       showToast(data.message, 'info');
       return;
@@ -816,12 +817,14 @@ function initContextMenu() {
     } else if (action === 'repair') {
       const instance = state.instances.find((i) => i.id === id);
       const confirmed = await showConfirm(
-        `This deletes the hidden cache for "${instance?.displayName}" and forces a full re-download next time it's launched. Use this if something seems broken.`,
+        window.sg.nativePreview ? progressText('Se verificarán Java, Minecraft y los mods; solo se descargarán archivos faltantes o dañados. No se borrarán mundos.','Java, Minecraft and mods will be checked. Only missing or damaged files will be downloaded. Worlds are preserved.') : `This deletes the hidden cache for "${instance?.displayName}" and forces a full re-download next time it's launched. Use this if something seems broken.`,
         { title: 'Repair instance', confirmText: 'Repair' }
       );
       if (confirmed) {
+        if(window.sg.nativePreview)showToast(progressText('Verificando y reparando archivos…','Checking and repairing files…'),'info');
         const result = await window.sg.instances.repair(id);
-        if (result.ok) showToast('Instance repaired — next launch will re-download everything', 'success');
+        if(result.ok&&window.sg.nativePreview){showToast(progressText('Archivos verificados.','Files verified.')+(result.warnings?.length?' '+result.warnings.slice(0,3).join(' · '):''),result.warnings?.length?'info':'success');}
+        else if (result.ok) showToast('Instance repaired — next launch will re-download everything', 'success');
         else showToast(result.error || 'Could not repair the instance', 'error');
       }
     } else if (action === 'clone') {
@@ -2282,13 +2285,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.sg.instances.running().then((r) => {
     if (r && r.ok) r.running.forEach((x) => {state.runningIds.add(x.id);state.instanceProgress.set(x.id,{phase:'playing',startedAt:x.startedAt});});
   }).catch(() => {});
-  checkSession().then(async()=>{
-    if(!window.sg.nativePreview)return;
+  (async()=>{
+    if(!window.sg.nativePreview){await checkSession();return;}
+    // Signed updater needs no Microsoft or Keychain credentials. Check first.
     try {
       const r=await window.sg.updater.install();
       if(r?.ok===false){console.warn('Update check unavailable');showToast('Update unavailable. You can continue using the launcher.','info');}
+      if(r?.updated===true)return;
     } catch(e) {console.warn('Update check failed',e);}
     finally {document.getElementById('native-update-banner')?.remove();}
+    await checkSession();
     await window.sg.cleanupElectron().catch(e=>console.warn('Electron cleanup deferred',e));
-  }).catch(e=>showToast(e.message||String(e),'error'));
+  })().catch(e=>showToast(e.message||String(e),'error'));
 });

@@ -47,6 +47,12 @@ fn crypt(bytes:&[u8],protect:bool)->Result<Vec<u8>,String>{
     use rand::RngCore;
     let namespace=if cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-'){"preview"}else{"stable"};
     let entry=keyring::Entry::new("com.carlitossg.sgclient.native",namespace).map_err(|_|"Almacén de credenciales no disponible.")?;
+    #[cfg(target_os="macos")]
+    static SESSION_KEY:std::sync::Mutex<Option<Vec<u8>>>=std::sync::Mutex::new(None);
+    #[cfg(target_os="macos")]
+    let mut session_key=SESSION_KEY.lock().map_err(|_|"Almacén de credenciales ocupado.")?;
+    #[cfg(target_os="macos")]
+    if let Some(key)=session_key.as_ref(){return if protect{crate::cache_crypto::encrypt(bytes,key)}else{crate::cache_crypto::decrypt(bytes,key)};}
     let key=match entry.get_secret(){
         Ok(key) if key.len()==32=>key,
         Ok(_)=>return Err("Clave de credenciales inválida.".into()),
@@ -58,6 +64,8 @@ fn crypt(bytes:&[u8],protect:bool)->Result<Vec<u8>,String>{
         },
         Err(_)=>return Err("Desbloquea el almacén de credenciales del sistema; no se han cambiado tus cuentas.".into()),
     };
+    #[cfg(target_os="macos")]
+    { *session_key=Some(key.clone()); }
     if protect{crate::cache_crypto::encrypt(bytes,&key)}else{crate::cache_crypto::decrypt(bytes,&key)}
 }
 #[cfg(not(any(windows,target_os="macos",target_os="linux")))]

@@ -15,6 +15,15 @@
         "trafficLightPosition": {
           "x": 14,
           "y": 15
+        },
+        "transparent": true,
+        "windowEffects": {
+          "effects": [
+            "liquidGlassRegular",
+            "sidebar"
+          ],
+          "state": "followsWindowActiveState",
+          "radius": 16
         }
       }
     ]

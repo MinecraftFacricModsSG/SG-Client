@@ -58,7 +58,7 @@ async function dispatch(channel,...args){
  case 'data:move':return wrap(()=>invoke('storage_move',{reset:args[0]?.reset===true}));
  case 'data:location':return wrap(()=>invoke('storage_location'));
  case 'storage:clean':return wrap(()=>invoke('storage_clean',{action:args[0],id:args[1]??null}));
- case 'instances:repair':return wrap(()=>invoke('storage_clean',{action:'instance-cache',id:args[0]}));
+ case 'instances:repair':return wrap(()=>invoke('game_prepare',{id:args[0]}));
  case 'app:clear-cache':return wrap(()=>invoke('storage_clean',{action:'cache',id:null}));
  case 'app:open-game-folder':return wrap(()=>invoke('storage_open'));
  case 'lan:status':return {ok:true,status:{enabled:false,peers:[],receivedBytes:0,servedBytes:0}};

@@ -41,21 +41,32 @@ async fn verified(path:&Path,hash:&str,key:&[u8])->bool{
  let k=key.to_vec();let h=hash.to_owned();
  tokio::task::spawn_blocking(move||cache_crypto::decrypt(&bytes,&k).is_ok_and(|data|cache_crypto::hash_matches(&data,&h))).await.unwrap_or(false)
 }
-async fn download(client:&Client,file:&File,counter:&crate::transfer::Counter)->Result<Vec<u8>,String>{
+async fn download(client:&Client,file:&File,counter:&crate::transfer::Counter,bytes:&mut Vec<u8>)->Result<(),String>{
  let url=file.url.clone().ok_or("No hay URL directa compatible para este archivo.")?;
  // Links are signed; don't send account bearer tokens to file servers.
  let rate=crate::download_limit::rate();
- let mut res=client.get(url).timeout(crate::download_limit::timeout(rate,180,MAX_FILE)).send().await.map_err(|_|"Error de conexión al descargar.")?;
- if !res.status().is_success(){return Err(format!("Descarga: HTTP {}.",res.status().as_u16()));}
- if res.content_length().is_some_and(|s|s>MAX_FILE){return Err("Descarga demasiado grande.".into());}
- let mut bytes=Vec::new();while let Some(c)=res.chunk().await.map_err(|_|"Descarga incompleta.")?{
-  if bytes.len() as u64+c.len() as u64>MAX_FILE{return Err("Descarga demasiado grande.".into());}
+ if file.size.is_none(){bytes.clear();}
+ let offset=bytes.len() as u64;
+ if offset>0&&file.size==Some(offset){
+  if cache_crypto::hash_matches(bytes,&file.hash){return Ok(());}bytes.clear();return Err("Hash de descarga incorrecto.".into());
+ }
+ let mut req=client.get(url).timeout(crate::download_limit::timeout(rate,180,MAX_FILE));
+ if offset>0{req=req.header(reqwest::header::RANGE,format!("bytes={offset}-"));}
+ let mut res=req.send().await.map_err(|_|"Error de conexión al descargar.")?;
+ if res.status()==reqwest::StatusCode::OK{bytes.clear();}
+ else if offset>0&&res.status()==reqwest::StatusCode::PARTIAL_CONTENT{
+  if !crate::resume::valid_range(res.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v|v.to_str().ok()),offset,file.size.unwrap_or(0)){bytes.clear();return Err("Rango HTTP incorrecto.".into());}
+ }else{if res.status()==reqwest::StatusCode::RANGE_NOT_SATISFIABLE{bytes.clear();}return Err(format!("Descarga: HTTP {}.",res.status().as_u16()));}
+ if res.content_length().is_some_and(|s|s>MAX_FILE){bytes.clear();return Err("Descarga demasiado grande.".into());}
+ while let Some(c)=res.chunk().await.map_err(|_|"Descarga incompleta.")?{
+  if bytes.len() as u64+c.len() as u64>MAX_FILE||file.size.is_some_and(|s|bytes.len() as u64+c.len() as u64>s){bytes.clear();return Err("Descarga demasiado grande.".into());}
   counter.add(c.len());
   crate::download_limit::pace(rate,c.len()).await;
   bytes.extend_from_slice(&c);
  }
- if file.size.is_some_and(|s|s!=bytes.len() as u64)||!cache_crypto::hash_matches(&bytes,&file.hash){return Err("El archivo no coincide con su hash o tamaño.".into());}
- Ok(bytes)
+ if file.size.is_some_and(|s|s!=bytes.len() as u64){return Err("Descarga incompleta.".into());}
+ if !cache_crypto::hash_matches(bytes,&file.hash){bytes.clear();return Err("El archivo no coincide con su hash.".into());}
+ Ok(())
 }
 fn legacy_cache(id:&str)->Option<PathBuf>{
  let root=dirs::config_dir()?.join("SG-Client");
@@ -67,10 +78,10 @@ async fn save(path:&Path,bytes:&[u8])->Result<(),String>{
  if tokio::fs::rename(&tmp,path).await.is_err(){let _=tokio::fs::remove_file(&tmp).await;return Err("No se pudo guardar caché.".into());}
  Ok(())
 }
-async fn one(c:Client,file:File,dir:PathBuf,old:Option<PathBuf>,key:Arc<Vec<u8>>,counter:crate::transfer::Counter)->Result<bool,String>{
+async fn one(c:Client,file:File,dir:PathBuf,sources:Arc<Vec<PathBuf>>,key:Arc<Vec<u8>>,counter:crate::transfer::Counter)->Result<bool,String>{
  let dest=dir.join(&file.hash);
  if verified(&dest,&file.hash,&key).await{return Ok(true);}
- if let Some(old)=old{
+ for old in sources.iter(){
   let from=old.join(&file.hash);
   if verified(&from,&file.hash,&key).await{
    // Re-read and authenticate before writing to prevent a changed source being accepted.
@@ -84,10 +95,10 @@ async fn one(c:Client,file:File,dir:PathBuf,old:Option<PathBuf>,key:Arc<Vec<u8>>
    }
   }
  }
- let mut err=String::new();
+ let mut err=String::new();let mut data=Vec::new();
  for attempt in 0..3{
-  match download(&c,&file,&counter).await{
-   Ok(data)=>{let k=key.clone();let encrypted=tokio::task::spawn_blocking(move||cache_crypto::encrypt(&data,&k)).await.map_err(|_|"Error cifrando caché.")??;save(&dest,&encrypted).await?;return Ok(false);}
+  match download(&c,&file,&counter,&mut data).await{
+   Ok(())=>{let k=key.clone();let encrypted=tokio::task::spawn_blocking(move||cache_crypto::encrypt(&data,&k)).await.map_err(|_|"Error cifrando caché.")??;save(&dest,&encrypted).await?;return Ok(false);}
    Err(e)=>err=e
   }
   if attempt<2{tokio::time::sleep(Duration::from_millis(600*(attempt+1))).await;}
@@ -111,11 +122,17 @@ pub async fn sync_manifest(app:&AppHandle,client:&Client,id:&str,m:&Value,key:Ve
  let entries=files(m)?;
  let key=Arc::new(key);let dir=crate::storage::data_root()?.join("native-cache").join(id);
  tokio::fs::create_dir_all(&dir).await.map_err(|_|"No se pudo crear caché nativa.")?;
- let old=legacy_cache(id);let total=entries.len();let total_bytes=entries.iter().try_fold(0u64,|n,d|Some(n.checked_add(d.size?)?));let mut iter=entries.into_iter();
+ // Cross-instance reuse is permitted only when the currently authorized
+ // instance's encryption key authenticates the bytes and its manifest hash matches.
+ let mut sources=Vec::new();if let Some(old)=legacy_cache(id){sources.push(old);}
+ if let Some(parent)=dir.parent(){if let Ok(mut rows)=tokio::fs::read_dir(parent).await{
+  for _ in 0..256{let Ok(Some(row))=rows.next_entry().await else{break;};if row.path()!=dir&&row.file_type().await.is_ok_and(|t|t.is_dir()&&!t.is_symlink()){sources.push(row.path());}}
+ }}
+ let sources=Arc::new(sources);let total=entries.len();let total_bytes=entries.iter().try_fold(0u64,|n,d|Some(n.checked_add(d.size?)?));let mut iter=entries.into_iter();
  let mut meter=crate::transfer::Meter::new();let shared_counter=meter.counter.clone();let mut reused_bytes=0u64;let mut verified_bytes=0u64;
  let mut tasks=tokio::task::JoinSet::new();let mut p=Progress{id:id.to_owned(),done:0,total,reused:0,downloaded:0,transfer:meter.sample(total_bytes,0,0,false)};
  let _=app.emit("native-cache-progress",p.clone());
- let spawn=|tasks:&mut tokio::task::JoinSet<(Result<bool,String>,u64)>,f:File|{let(c,dir,old,key,counter)=(client.clone(),dir.clone(),old.clone(),key.clone(),shared_counter.clone());let size=f.size.unwrap_or(0);tasks.spawn(async move{(one(c,f,dir,old,key,counter).await,size)});};
+ let spawn=|tasks:&mut tokio::task::JoinSet<(Result<bool,String>,u64)>,f:File|{let(c,dir,sources,key,counter)=(client.clone(),dir.clone(),sources.clone(),key.clone(),shared_counter.clone());let size=f.size.unwrap_or(0);tasks.spawn(async move{(one(c,f,dir,sources,key,counter).await,size)});};
  for _ in 0..WORKERS{if let Some(f)=iter.next(){spawn(&mut tasks,f);}}
  let mut tick=tokio::time::interval(Duration::from_millis(500));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
  while !tasks.is_empty(){tokio::select!{

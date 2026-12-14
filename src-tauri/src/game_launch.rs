@@ -111,6 +111,24 @@ fn plain_metadata(m:&std::fs::Metadata)->bool{
  #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return false;}}
  !m.file_type().is_symlink()
 }
+pub(crate) async fn scan_managed(id:&str,manifest:&Value,key:&[u8],loader:&str)->Result<Vec<String>,String>{
+ let cache=crate::storage::data_root()?.join("native-cache").join(id);
+ let manifest=manifest.clone();let key=key.to_vec();let loader=loader.to_owned();
+ tokio::task::spawn_blocking(move||{
+  let mut mods=crate::diagnostics::Mods::default();
+  for row in manifest["files"].as_array().ok_or("Manifiesto inválido.")?{
+   let raw=row["path"].as_str().ok_or("Archivo sin ruta.")?;
+   let rel=game_prepare::safe_relative(raw)?;
+   if managed_kind(row,raw,&rel)?!="mods"{continue;}
+   let sha=row["sha1"].as_str().filter(|s|s.len()==40&&s.bytes().all(|b|b.is_ascii_hexdigit())).ok_or("Archivo sin hash.")?.to_ascii_lowercase();
+   let path=cache.join(&sha);let m=std::fs::symlink_metadata(&path).map_err(|_|"Mod no disponible.")?;
+   if !m.file_type().is_file()||m.len()>128*1024*1024+28{return Err("Caché de mod inválida.".into());}
+   let b=std::fs::read(path).map_err(|_|"Mod no disponible.")?;let plain=cache_crypto::decrypt(&b,&key)?;
+   if !cache_crypto::hash_matches(&plain,&sha){return Err("Mod alterado.".into());}
+   mods.inspect(&plain,&loader);
+  }Ok(mods.finish())
+ }).await.map_err(|_|"Diagnóstico interrumpido.".to_owned())?
+}
 async fn materialize(id:&str,stage:&Stage,manifest:&Value,key:&[u8],loader:&str)->Result<(),String>{
  let rows=manifest["files"].as_array().ok_or("Manifiesto inválido.")?;
  let cache=crate::storage::data_root()?.join("native-cache").join(id);
@@ -243,12 +261,12 @@ fn detail_access(detail:&Value)->Option<bool>{
 fn listed_access(rows:&Value,id:&str)->bool{
  rows.as_array().and_then(|a|a.iter().find(|r|r["id"].as_str()==Some(id))).is_some_and(|r|r["canPlay"]==true&&r["archived"]!=true)
 }
-async fn access_allowed(c:&reqwest::Client,token:&str,id:&str,detail:&Value)->Result<bool,String>{
+pub(crate) async fn access_allowed(c:&reqwest::Client,token:&str,id:&str,detail:&Value)->Result<bool,String>{
  if let Some(v)=detail_access(detail){return Ok(v);}
  let rows=auth::json_response(auth::backend(c,"/api/instances",Some(token)).timeout(Duration::from_secs(10)),"Permisos de instancia").await?;
  Ok(listed_access(&rows,id))
 }
-async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,session:Session,stage:Stage,reservation:Reservation){
+async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,session:Session,stage:Stage,reservation:Reservation,mut stderr:tokio::task::JoinHandle<Vec<u8>>,launch_time:SystemTime){
  let c=auth::http().ok();let started=Instant::now();let mut verify=Instant::now();let mut heartbeat=Instant::now();
  if let Some(c)=&c{server_event(c,&session.backend_token,&id,"start").await;server_event(c,&session.backend_token,&id,"launch-event").await;}
  let mut crashed=false;
@@ -271,6 +289,8 @@ async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,se
  };
  // Ensure process is closed before cleaning only the directories owned by this alpha.
  let _=child.wait().await;
+ let diagnosis=if crashed{crate::diagnostics::crash_reason(&stage.root,launch_time,&mut stderr).await}else{stderr.abort();None};
+ let message=diagnosis.unwrap_or(message);
  if let Some(c)=&c{server_event(c,&session.backend_token,&id,"stop").await;}
  record_time(&id,started.elapsed().as_millis() as u64);
  let _=fs::write(stage.root.join("sg-preview-last.txt"),format!("{message}\nDuración: {} s\n",started.elapsed().as_secs())).await;
@@ -278,7 +298,7 @@ async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,se
  let rpc_games=app.state::<GameState>().inner().clone();tauri::async_runtime::spawn(async move{crate::discord::refresh(&rpc_games).await;});
  if !app.state::<GameState>().has_jobs(){if let Some(w)=app.get_webview_window("main"){let _=w.show();}}
 }
-async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,stop:&Arc<AtomicBool>,join:bool)->Result<(Child,Session,Stage,Value),String>{
+async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,stop:&Arc<AtomicBool>,join:bool)->Result<(Child,Session,Stage,Value,tokio::task::JoinHandle<Vec<u8>>,SystemTime),String>{
  let _op=state.operation.try_lock().map_err(|_|"Otra operación de cuenta o preparación está en curso.")?;
  let c=auth::http()?;let mut s=auth::launch_session(state,account).await?;
  let get=|token:&str,path:String|auth::backend(&c,&path,Some(token));
@@ -309,6 +329,8 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  // Signed URLs can rotate, so compare actual managed content and behavior, not download URLs.
  let fingerprint=|v:&Value|v["files"].as_array().map(|rows|rows.iter().map(|r|json!([r["path"],r["sha1"],r["size"],r["category"],r["isFolder"],r["active"],r["templateOnly"]])).collect::<Vec<_>>());
  if fingerprint(&manifest)!=fingerprint(&final_manifest){return Err("Los archivos de la instancia cambiaron; vuelve a preparar.".into());}
+ let warnings=scan_managed(id,&manifest,&key,loader).await?;
+ if !warnings.is_empty(){let _=app.emit("native-launch-progress",json!({"instanceId":id,"phase":"diagnostic","warnings":warnings}));}
  let stage=stage_dirs(id).await?;
  for jar in &p.native_jars{let b=fs::read(jar).await.map_err(|_|"Librería nativa no disponible.")?;let dest=stage.root.join("natives");tokio::task::spawn_blocking(move||unzip(&b,&dest,true)).await.map_err(|_|"Extracción interrumpida.")??;}
  materialize(id,&stage,&manifest,&key,loader).await?;
@@ -318,16 +340,18 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  if server.is_some_and(|v|v.len()>255||v.starts_with('-')||v.chars().any(|c|c.is_whitespace()||c.is_control())){return Err("Dirección de servidor inválida.".into());}
  let argv=launch_args(&p,&stage,&s,loader,&prefs,server)?;
  event(app,id,"launching","Iniciando Minecraft nativo…");
- let mut command=Command::new(&p.java);command.args(argv).current_dir(&stage.root).env_remove("JAVA_TOOL_OPTIONS").env_remove("JDK_JAVA_OPTIONS").env_remove("_JAVA_OPTIONS").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+ let mut command=Command::new(&p.java);command.args(argv).current_dir(&stage.root).env_remove("JAVA_TOOL_OPTIONS").env_remove("JDK_JAVA_OPTIONS").env_remove("_JAVA_OPTIONS").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
  #[cfg(windows)]
  command.creation_flags(0x08000000);
  #[cfg(target_os="linux")]
  if std::env::var_os("APPIMAGE").is_some(){for k in ["APPIMAGE","APPDIR","OWD","ARGV0","LD_LIBRARY_PATH","LD_PRELOAD"]{command.env_remove(k);}}
+ let launch_time=SystemTime::now();
  let mut child=command.spawn().map_err(|_|"No se pudo iniciar Java.")?;
- for _ in 0..10{tokio::time::sleep(Duration::from_millis(500)).await;if stop.load(Ordering::Acquire){let _=child.kill().await;return Err("Inicio cancelado.".into());}if child.try_wait().map_err(|_|"No se pudo supervisar Java.")?.is_some(){return Err("Minecraft se cerró durante el arranque. Revisa los logs de la instancia.".into());}}
+ let mut stderr=tokio::spawn(crate::diagnostics::stderr_tail(child.stderr.take().ok_or("No se pudo supervisar Java.")?));
+ for _ in 0..10{tokio::time::sleep(Duration::from_millis(500)).await;if stop.load(Ordering::Acquire){let _=child.kill().await;stderr.abort();return Err("Inicio cancelado.".into());}if child.try_wait().map_err(|_|"No se pudo supervisar Java.")?.is_some(){return Err(crate::diagnostics::crash_reason(&stage.root,launch_time,&mut stderr).await.unwrap_or("Minecraft se cerró durante el arranque. Revisa los logs de la instancia.").into());}}
  let java=p.profile.pointer("/javaVersion/majorVersion").and_then(Value::as_u64);
  let _=crate::system_report::record_last(&latest,java);
- Ok((child,s,stage,latest))
+ Ok((child,s,stage,latest,stderr,launch_time))
 }
 #[tauri::command]
 pub async fn game_play(app:AppHandle,state:tauri::State<'_,AuthState>,games:tauri::State<'_,GameState>,id:String,account_id:Option<String>,join:Option<bool>)->Result<(),String>{
@@ -340,12 +364,12 @@ pub async fn game_play(app:AppHandle,state:tauri::State<'_,AuthState>,games:taur
  let result=prepare_and_start(&app,&state,&id,&account,&stop,join.unwrap_or(true)).await;
  match result{
   Err(e)=>{event(&app,&id,"error",&e);Err(e)},
-  Ok((child,s,stage,instance))=>{
+  Ok((child,s,stage,instance,stderr,launch_time))=>{
    {let mut j=g.jobs.lock().map_err(|_|"Gestor no disponible.")?;let job=j.get_mut(&id).ok_or("Juego no registrado.")?;job.running=true;job.info.started_at=now();job.info.username=s.profile.name.clone();job.info.name=instance["displayName"].as_str().unwrap_or(&id).into();if instance["discordEnabled"].as_bool()==Some(true){job.rpc=Some(crate::discord::Activity{name:job.info.name.clone(),started:job.info.started_at});}job.info.icon=instance["icon"].as_str().or_else(||instance["thumbnail"].as_str()).map(str::to_owned);}
    let started=g.jobs.lock().ok().and_then(|j|j.get(&id).map(|x|x.info.started_at)).unwrap_or_else(now);let _=app.emit("native-launch-progress",json!({"instanceId":id,"phase":"playing","message":"Minecraft en ejecución.","startedAt":started}));
    let rpc_games=g.clone();tauri::async_runtime::spawn(async move{crate::discord::refresh(&rpc_games).await;});
    if let Ok(prefs)=settings::native_settings_get(){if let Some(w)=app.get_webview_window("main"){match prefs["onLaunch"].as_str(){Some("minimize")=>{let _=w.minimize();},Some("hide")=>{let _=w.hide();},_=>{}}}}
-   tauri::async_runtime::spawn(monitor(app.clone(),id,child,stop,s,stage,reservation));
+   tauri::async_runtime::spawn(monitor(app.clone(),id,child,stop,s,stage,reservation,stderr,launch_time));
    Ok(())
   }
  }

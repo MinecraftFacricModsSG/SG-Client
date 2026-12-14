@@ -121,21 +121,60 @@ async fn one(c:Client,root:PathBuf,legacy:Option<PathBuf>,d:Download,counter:cra
   if copy_legacy_file(&old,&d.relative,&tmp,&h,d.size).await.is_ok()&&fs::rename(&tmp,&dest).await.is_ok(){return Ok(true);}
   let _=fs::remove_file(&tmp).await;
  }
+ // Only public official artifacts may be persisted partially. The expected
+ // content hash is part of the partial filename; nothing is executed until verified.
+ let partial=dest.with_extension(format!("sg-{h}.part"));
  let rate=crate::download_limit::rate();
- let result=async{
-  let mut r=c.get(trusted(&d.url)?).timeout(crate::download_limit::timeout(rate,240,MAX_FILE)).send().await.map_err(|_|"No se pudo descargar archivo.")?;
-  if !r.status().is_success(){return Err(format!("Descarga: HTTP {}.",r.status().as_u16()));}
-  let mut out=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).await.map_err(|_|"No se pudo crear archivo temporal.")?;
-  let mut digest=Sha1::new();let mut n=0u64;
-  while let Some(chunk)=r.chunk().await.map_err(|_|"Descarga incompleta.")?{counter.add(chunk.len());n+=chunk.len() as u64;if n>MAX_FILE||d.size.is_some_and(|s|n>s){return Err("Tamaño de descarga inválido.".into());}crate::download_limit::pace(rate,chunk.len()).await;digest.update(&chunk);out.write_all(&chunk).await.map_err(|_|"Error escribiendo archivo.")?;}
-  if hex::encode(digest.finalize())!=h||d.size.is_some_and(|s|s!=n){return Err("Archivo descargado no coincide con SHA-1 o tamaño.".into());}
-  out.sync_all().await.map_err(|_|"No se pudo guardar archivo.")?;drop(out);
-  fs::rename(&tmp,&dest).await.map_err(|_|"No se pudo instalar archivo verificado.")?;
-  Ok(false)
- }.await;
- if result.is_err(){let _=fs::remove_file(&tmp).await;}
- result
+ let mut last=String::new();
+ for attempt in 0..3{
+  let result=async{
+   let mut offset=match fs::symlink_metadata(&partial).await{
+    Ok(m) if m.file_type().is_file()=>m.len(),
+    Ok(_)=>return Err("Archivo parcial inseguro.".to_owned()),
+    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>0,
+    Err(_)=>return Err("No se pudo leer archivo parcial.".to_owned()),
+   };
+   if offset>MAX_FILE||d.size.is_none()||d.size.is_some_and(|n|offset>n){
+    if fs::symlink_metadata(&partial).await.is_ok(){fs::remove_file(&partial).await.map_err(|_|"No se pudo reiniciar descarga.")?;}
+    offset=0;
+   }
+   if offset>0&&d.size==Some(offset){
+    if valid_file(&partial,&h,d.size).await{fs::rename(&partial,&dest).await.map_err(|_|"No se pudo instalar archivo verificado.")?;return Ok(false);}
+    fs::remove_file(&partial).await.map_err(|_|"No se pudo reparar archivo parcial.")?;offset=0;
+   }
+   let mut request=c.get(trusted(&d.url)?).timeout(crate::download_limit::timeout(rate,240,MAX_FILE));
+   if offset>0{request=request.header(reqwest::header::RANGE,format!("bytes={offset}-"));}
+   let mut r=request.send().await.map_err(|_|"No se pudo descargar archivo.")?;
+   if offset>0&&r.status()==reqwest::StatusCode::PARTIAL_CONTENT{
+    if !crate::resume::valid_range(r.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v|v.to_str().ok()),offset,d.size.unwrap_or(0)){
+     fs::remove_file(&partial).await.map_err(|_|"No se pudo reiniciar descarga.")?;return Err("Rango HTTP incorrecto; se reiniciará la descarga.".into());
+    }
+   }else if r.status()==reqwest::StatusCode::OK{
+    if offset>0||fs::symlink_metadata(&partial).await.is_ok(){fs::remove_file(&partial).await.map_err(|_|"No se pudo reiniciar descarga.")?;}
+    offset=0;
+   }else{
+    if offset>0&&r.status()==reqwest::StatusCode::RANGE_NOT_SATISFIABLE{let _=fs::remove_file(&partial).await;}
+    return Err(format!("Descarga: HTTP {}.",r.status().as_u16()));
+   }
+   let mut out=fs::OpenOptions::new().write(true).append(offset>0).create_new(offset==0).open(&partial).await.map_err(|_|"No se pudo abrir archivo parcial.")?;
+   let mut n=offset;
+   while let Some(chunk)=r.chunk().await.map_err(|_|"Descarga incompleta.")?{
+    counter.add(chunk.len());n+=chunk.len() as u64;
+    if n>MAX_FILE||d.size.is_some_and(|s|n>s){drop(out);let _=fs::remove_file(&partial).await;return Err("Tamaño de descarga inválido.".into());}
+    crate::download_limit::pace(rate,chunk.len()).await;out.write_all(&chunk).await.map_err(|_|"Error escribiendo archivo.")?;
+   }
+   out.sync_all().await.map_err(|_|"No se pudo guardar archivo.")?;drop(out);
+   if d.size.is_some_and(|s|s!=n){return Err("Descarga incompleta.".into());}
+   if !valid_file(&partial,&h,d.size).await{let _=fs::remove_file(&partial).await;return Err("Archivo descargado no coincide con SHA-1 o tamaño.".into());}
+   fs::rename(&partial,&dest).await.map_err(|_|"No se pudo instalar archivo verificado.")?;
+   Ok(false)
+  }.await;
+  match result{Ok(v)=>return Ok(v),Err(e)=>last=e}
+  if attempt<2{tokio::time::sleep(Duration::from_millis(600*(attempt+1))).await;}
+ }
+ Err(last)
 }
+
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
 struct Progress{ id:String,stage:String,done:usize,total:usize,reused:usize,#[serde(flatten)] transfer:crate::transfer::Transfer }
@@ -326,14 +365,27 @@ fn forge_url(loader:&str,mc:&str,lv:&str)->Result<String,String>{
  Ok(format!("{base}/{full}/{loader}-{full}-installer.jar"))
 }
 #[tauri::command]
-pub async fn game_prepare(app:AppHandle,state:tauri::State<'_,AuthState>,id:String)->Result<Value,String>{
+pub async fn game_prepare(app:AppHandle,state:tauri::State<'_,AuthState>,games:tauri::State<'_,crate::game_launch::GameState>,id:String)->Result<Value,String>{
  if crate::platform::Platform::current().is_none(){return Err("Plataforma no admitida.".into());}
  if !instances::valid_id(&id){return Err("Instancia inválida.".into());}
  let _guard=state.operation.try_lock().map_err(|_|"Otra operación está en curso.")?;
  let token=auth::token(&state).await?;let c=auth::http()?;
  let i=auth::json_response(auth::backend(&c,&format!("/api/instances/{id}"),Some(&token)),"Instancia").await?;
- if i["canPlay"].as_bool()!=Some(true)||i["archived"].as_bool()==Some(true){return Err("La cuenta no tiene permiso para jugar esta instancia.".into());}
- Ok(prepare_for(&app,&c,&id,&i).await?.summary)
+ if !crate::game_launch::access_allowed(&c,&token,&id,&i).await?{return Err("La cuenta no tiene permiso para jugar esta instancia.".into());}
+ if games.has_jobs(){return Err("Cierra Minecraft antes de reparar.".into());}
+ let prepared=prepare_for(&app,&c,&id,&i).await?;
+ let manifest=auth::json_response(auth::backend(&c,&format!("/api/instances/{id}/manifest"),Some(&token)),"Manifiesto").await?;
+ let rows=manifest["files"].as_array().ok_or("Manifiesto inválido.")?;
+ let mut key=vec![];
+ let managed=if rows.is_empty(){json!({"files":0,"reused":0,"downloaded":0})}else{
+  let k=auth::json_response(auth::backend(&c,&format!("/api/instances/{id}/encryption-key"),Some(&token)),"Clave").await?;
+  key=hex::decode(k["key"].as_str().ok_or("Clave inválida.")?).map_err(|_|"Clave inválida.")?;
+  if key.len()!=32{return Err("Clave inválida.".into());}
+  crate::cache_sync::sync_manifest(&app,&c,&id,&manifest,key.clone()).await?
+ };
+ let loader=i["loader"].as_str().unwrap_or(if i["fabricVersion"].as_str().is_some_and(|s|!s.is_empty()){"fabric"}else{"vanilla"});
+ let warnings=crate::game_launch::scan_managed(&id,&manifest,&key,loader).await?;
+ Ok(json!({"official":prepared.summary,"managed":managed,"warnings":warnings}))
 }
 pub struct Prepared {pub root:PathBuf,pub java:PathBuf,pub profile:Value,pub classpath:Vec<PathBuf>,pub native_jars:Vec<PathBuf>,pub asset_id:String,pub summary:Value}
 fn key(v:&Value)->String{

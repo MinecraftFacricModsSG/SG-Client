@@ -9,6 +9,8 @@ mod auth;
 mod instances;
 mod cache_crypto;
 mod cache_sync;
+mod resume;
+mod diagnostics;
 mod renderer_api;
 mod game_prepare;
 mod admin;

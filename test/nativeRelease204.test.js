@@ -146,3 +146,15 @@ test('macOS updates reuse the installed bundle after the old process exits',()=>
  assert.doesNotMatch(sh,/\/usr\/bin\/open\s+-n/);
  assert.doesNotMatch(sh,/defaults write|killall Dock/);
 });
+
+test('repair uses verified preparation instead of deleting cache; update precedes login',()=>{
+ const bridge=read('src/renderer/js/tauriBridge.js'),app=read('src/renderer/js/app.js');
+ assert.match(bridge,/case 'instances:repair':return wrap\(\(\)=>invoke\('game_prepare'/);
+ const startup=app.slice(app.indexOf('// Signed updater needs no Microsoft'));
+ assert.ok(startup.indexOf('window.sg.updater.install()')<startup.indexOf('await checkSession()'));
+ assert.match(read('src-tauri/src/vault.rs'),/SESSION_KEY/);
+ assert.match(read('src-tauri/src/game_prepare.rs'),/sync_manifest/);
+ const mac=JSON.parse(read('src-tauri/tauri.macos.conf.json'));
+ assert.equal(mac.app.windows[0].transparent,true);
+ assert.deepEqual(mac.app.windows[0].windowEffects.effects,['liquidGlassRegular','sidebar']);
+});

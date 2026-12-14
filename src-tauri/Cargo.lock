@@ -4072,7 +4072,7 @@ dependencies = [
 
 [[package]]
 name = "sg-client"
-version = "2.0.14"
+version = "2.1.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4098,6 +4098,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tokio",
+ "toml",
  "windows-sys 0.61.2",
  "zip 2.6.1",
 ]
