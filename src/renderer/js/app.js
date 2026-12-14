@@ -576,7 +576,7 @@ async function refreshInstances() {
   renderInstanceGrids();
 }
 
-const DEFAULT_ICON = 'assets/icon.png';
+const DEFAULT_ICON = 'assets/icon-glass.svg';
 const DEFAULT_BANNER = 'assets/thumb-default.png';
 
 // Las imágenes de instancia ahora viven como archivos servidos por el

@@ -4,7 +4,7 @@
  let running=[],launching=[],modal='',busy=false,lastFocus=null,seq=0,lastInstanceId=null,accountSignature='',savedAccounts=[];
  function node(tag,cls,text){const el=document.createElement(tag);if(cls)el.className=cls;if(text!=null)el.textContent=text;return el;}
  function btn(label,fn,cls='btn btn-ghost btn-small'){const b=node('button',cls,t(label));b.type='button';b.addEventListener('click',fn);return b;}
- function avatar(name){const im=node('img');im.alt='';im.src='https://mc-heads.net/avatar/'+encodeURIComponent(name||'Steve')+'/96';im.onerror=()=>{im.onerror=null;im.src='assets/icon.png';};return im;}
+ function avatar(name){const im=node('img');im.alt='';im.src='https://mc-heads.net/avatar/'+encodeURIComponent(name||'Steve')+'/96';im.onerror=()=>{im.onerror=null;im.src='assets/icon-glass.svg';};return im;}
  function elapsed(ms){let n=Math.max(0,Math.floor((Date.now()-ms)/1000));return [Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(x=>String(x).padStart(2,'0')).join(':');}
  function close(){if(busy)return;modal='';q('#ws-modal').classList.remove('active');lastFocus?.focus();}
  function startModal(name,title){if(busy)return false;if(!modal)lastFocus=document.activeElement;modal=name;q('#ws-modal-title').textContent=t(title);q('#ws-modal').dataset.panel=name;q('#ws-modal-body').replaceChildren();q('#ws-modal-error').textContent='';q('#ws-modal').classList.add('active');q('#ws-modal-close').focus({preventScroll:true});return true;}
@@ -75,7 +75,7 @@
   if(state.playingInstance?.id||lastInstanceId)supportRow('Open instance folder','Local game files.','Open',()=>window.sg.instances.openFolder(state.playingInstance?.id||lastInstanceId));
   if(state.profile)body().append(btn('Report a problem',()=>{close();q('#btn-report-bug-home').click();},'btn btn-primary'));
  }
- function about(){if(!startModal('about','About'))return;const row=node('div','ws-about-brand'),im=node('img');im.src='assets/icon.png';im.alt='';const main=node('div','ws-row-main');main.append(node('strong','','SG-Client'),node('small','','v'+window.sg.config.appVersion+' · Carlitos_sg'));row.append(im,main);body().append(row,node('p','muted','Independent Minecraft launcher. Not an official Minecraft product or approved by Mojang or Microsoft.'));
+ function about(){if(!startModal('about','About'))return;const row=node('div','ws-about-brand'),im=node('img');im.src='assets/icon-glass.svg';im.alt='';const main=node('div','ws-row-main');main.append(node('strong','','SG-Client'),node('small','','v'+window.sg.config.appVersion+' · Carlitos_sg'));row.append(im,main);body().append(row,node('p','muted','Independent Minecraft launcher. Not an official Minecraft product or approved by Mojang or Microsoft.'));
   const links=node('div','ws-about-links');for(const [label,view] of [['Terms of service','terms'],['Privacy policy','privacy'],['Third-party licenses','licenses']])links.append(btn(label,()=>legal(view)));links.append(btn('Open website',()=>window.sg.shell.openExternal('https://carlitossg.com')));body().append(links);
  }
  const legalContent={

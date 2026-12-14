@@ -111,3 +111,23 @@ test('macOS shared Electron recovery requires migration and explicit consent wit
  assert.doesNotMatch(section,/remove_dir_all|sudo/);
  assert.match(read('src-tauri/src/electron_cleanup.rs'),/recover_shared_mac\(&root,&cleanup_app\)/);
 });
+
+test('rounded glass icon preserves original SG artwork on every native platform',()=>{
+ const svg=read('assets/icon-glass.svg');
+ assert.equal(svg,read('src/renderer/assets/icon-glass.svg'));
+ const png=fs.readFileSync(path.join(__dirname,'../assets/icon.png')).toString('base64');
+ assert.ok(svg.includes('data:image/png;base64,'+png));
+ assert.match(svg,/<clipPath[^>]*><rect[^>]*rx="196"/);
+ const workflow=read('.github/workflows/release.yml');
+ assert.equal((workflow.match(/tauri icon assets\/icon-glass\.svg/g)||[]).length,2);
+});
+test('titlebar uses a single authorized Tauri drag mechanism and legal links stay available',()=>{
+ const cap=JSON.parse(read('src-tauri/capabilities/default.json'));
+ assert.deepEqual(cap.windows,['main']);
+ assert.ok(cap.permissions.includes('core:window:allow-start-dragging'));
+ assert.doesNotMatch(read('src/renderer/js/tauriBridge.js'),/titlebar-drag.*addEventListener\('mousedown'/);
+ const html=read('src/renderer/index.html');
+ assert.match(html,/class="titlebar-drag" data-tauri-drag-region/);
+ assert.doesNotMatch(html,/class="ws-home-links"/);
+ assert.match(html,/class="settings-legal-links"[^>]*>[\s\S]*data-ws-open="terms"[\s\S]*data-ws-open="privacy"/);
+});

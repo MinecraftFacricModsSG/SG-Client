@@ -68,7 +68,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      - run: npx --yes --package @tauri-apps/cli@2 tauri icon assets/icon.png
+      - run: npx --yes --package @tauri-apps/cli@2 tauri icon assets/icon-glass.svg
       - name: Validate cleanup PowerShell syntax
         shell: powershell
         run: |
@@ -164,7 +164,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      - run: npx --yes --package @tauri-apps/cli@2 tauri icon assets/icon.png
+      - run: npx --yes --package @tauri-apps/cli@2 tauri icon assets/icon-glass.svg
       - name: Verify HWID parity and Rust tests
         shell: bash
         run: |

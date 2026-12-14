@@ -326,3 +326,21 @@ body.platform-mac.native-preview .titlebar-drag{padding-left:88px;box-sizing:bor
 body.platform-mac.native-preview .titlebar-logo{flex-shrink:0}
 body.platform-mac.native-preview .titlebar-version{white-space:nowrap}
 body.platform-mac.native-preview .titlebar-controls{display:none}
+
+/* Shared glass-inspired SG identity; no native transparency dependency. */
+.sg-brand-icon{width:28px;height:28px;object-fit:contain;display:block;flex:0 0 28px;pointer-events:none;user-select:none}
+.titlebar-drag{flex:1;min-width:0;user-select:none}
+.titlebar-logo{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.titlebar-version{background:transparent!important;color:var(--text-muted);opacity:.85;user-select:none}
+.native-preview .titlebar{background:linear-gradient(180deg,rgba(167,139,250,.045),transparent),var(--bg-app);border-bottom:1px solid var(--border)}
+#view-home .instance-card{border-radius:16px;overflow:hidden}
+#view-home .instance-card-thumb{border-radius:0}
+#view-home .home-search-row{border-radius:12px}
+#view-home .user-chip .btn,#view-home .home-tool{border-radius:9px}
+.settings-legal-card{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:16px;padding:16px}
+.settings-legal-brand{display:flex;gap:12px;align-items:center}
+.settings-legal-brand img{width:48px;height:48px;flex:none}
+.settings-legal-brand h2{font-size:15px;margin:0 0 4px}
+.settings-legal-brand p{margin:0}
+.settings-legal-links{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.settings-legal-links .btn{white-space:normal}

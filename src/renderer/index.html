@@ -12,7 +12,7 @@
 
   <div class="titlebar">
     <div class="titlebar-drag" data-tauri-drag-region>
-      <span class="titlebar-logo"><span class="sg-mark" aria-hidden="true">SG</span><span class="titlebar-logo-word">SG-Client</span></span>
+      <span class="titlebar-logo"><img class="sg-brand-icon" src="assets/icon-glass.svg" alt="" aria-hidden="true" draggable="false"><span class="titlebar-logo-word">SG-Client</span></span>
       <span class="titlebar-version" id="titlebar-version"></span>
     </div>
     <div class="workspace-title-actions"><button id="ws-running-toggle" class="ws-title-btn hidden" type="button" aria-expanded="false" aria-controls="ws-running"><i class="ws-running-indicator" aria-hidden="true"></i>Running <span id="ws-running-count">0</span></button></div>
@@ -146,7 +146,6 @@
           <h2 class="section-title">Archived instances</h2>
           <div id="grid-archived" class="instances-grid"></div>
         </section>
-        <div class="ws-home-links"><button class="ws-link" data-ws-open="terms">Terms of service</button><span>·</span><button class="ws-link" data-ws-open="privacy">Privacy policy</button></div>
       </div>
     </section>
 
@@ -847,6 +846,7 @@
           </section>
         </div>
 
+        <section class="settings-card settings-legal-card"><div class="settings-legal-brand"><img src="assets/icon-glass.svg" alt="" draggable="false"><div><h2>SG-Client</h2><p class="muted small">Independent Minecraft launcher</p></div></div><div class="settings-legal-links"><button class="btn btn-ghost btn-small" type="button" data-ws-open="about">About</button><button class="btn btn-ghost btn-small" type="button" data-ws-open="terms">Terms of service</button><button class="btn btn-ghost btn-small" type="button" data-ws-open="privacy">Privacy policy</button><button class="btn btn-ghost btn-small" type="button" data-ws-open="licenses">Third-party licenses</button></div></section>
         <p id="settings-error" class="error-text" role="alert"></p>
         <div class="settings-footer">
           <button id="btn-settings-save" class="btn btn-primary" type="button">Save settings</button>

@@ -322,7 +322,6 @@ window.addEventListener('unhandledrejection',e=>{e.preventDefault();if(typeof sh
 document.addEventListener('DOMContentLoaded',()=>{
  document.body.classList.add('native-preview');
 
- document.querySelector('.titlebar-drag')?.addEventListener('mousedown',e=>{if(e.button===0)invoke('renderer_window',{action:'drag'}).catch(()=>{});});
  // Keep familiar controls, explicitly prevent actions that are not native yet.
  const disabled=[];
  document.addEventListener('click',e=>{const target=e.target.closest('button,[data-action]');if(!target)return;if(disabled.includes(target.id)){e.preventDefault();e.stopImmediatePropagation();if(typeof showToast==='function')showToast(pending,'error');}},true);
