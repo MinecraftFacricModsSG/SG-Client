@@ -55,5 +55,34 @@ test('macOS uses native traffic lights while Windows and Linux retain custom chr
 test('explicit native-only push skips Electron build and verification without publishing',()=>{
  const workflow=read('.github/workflows/release.yml');
  assert.equal((workflow.match(/inputs\.native_only != true && \(github\.event_name != 'push' \|\| !contains\(github\.event\.head_commit\.message, '\[native-only\]'\)\)/g)||[]).length,8);
- assert.match(workflow,/if: github\.event_name == 'workflow_dispatch' && inputs\.publish == true/);
+ assert.match(workflow,/github\.event_name == 'workflow_dispatch' && inputs\.publish == true/);assert.match(workflow,/contains\(github\.event\.head_commit\.message, '\[publish-native\]'\)/);
+});
+
+test('native-only publisher verifies remote hashes and refuses version downgrade',()=>{
+ const {compareVersions,verifyRemote}=require('../scripts/publish-native-only');
+ assert.equal(compareVersions('2.0.11','2.0.10'),1);assert.equal(compareVersions('2.0.9','2.0.10'),-1);
+ assert.throws(()=>compareVersions('2.0.11-beta','2.0.10'));
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'sg-remote-'));
+ try{const file=path.join(dir,'file.bin');fs.writeFileSync(file,'test');
+ const a={name:'file.bin',size:4,state:'uploaded',digest:'sha256:'+crypto.createHash('sha256').update('test').digest('hex')};
+ verifyRemote({assets:[a]},[file]);assert.throws(()=>verifyRemote({assets:[{...a,digest:'sha256:bad'}]},[file]));}
+ finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('native-only channel updates manifest last and restores previous files after failure',()=>{
+ const {activate}=require('../scripts/publish-native-only');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'sg-stable-')),backup=path.join(dir,'old'),next=path.join(dir,'new');
+ try{
+ fs.mkdirSync(backup);fs.mkdirSync(next);
+ const names=['native-bridge.json','native-bridge-darwin-x64.json','native-bridge-darwin-arm64.json','native-bridge-linux-x64.json','native-latest.json'];
+ const assets=new Map(),order=[];
+ const info=file=>{const b=fs.readFileSync(file);return {name:path.basename(file),size:b.length,state:'uploaded',digest:'sha256:'+crypto.createHash('sha256').update(b).digest('hex')};};
+ for(const n of names){fs.writeFileSync(path.join(backup,n),'old '+n);fs.writeFileSync(path.join(next,n),'new '+n);assets.set(n,info(path.join(backup,n)));}
+ let fail=true;
+ const upload=file=>{const a=info(file);order.push(file);assets.set(a.name,a);if(fail&&file===path.join(next,names[4])){fail=false;throw Error('simulated network failure');}};
+ const inspect=()=>({assets:[...assets.values()]});
+ const stable=names.map(n=>path.join(next,n));
+ assert.throws(()=>activate({stable,backup,upload,inspect}),/previous stable manifests restored/);
+ for(const n of names)assert.deepEqual(assets.get(n),info(path.join(backup,n)));
+ activate({stable,backup,upload,inspect});assert.equal(order.at(-1),path.join(next,'native-latest.json'));
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

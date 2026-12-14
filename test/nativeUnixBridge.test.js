@@ -42,7 +42,7 @@ test('one CI execution selects all platforms without duplicate Windows/Unix buil
  assert.doesNotMatch(workflow,/--publish always/);
  assert.match(validation,/publish:\s*\n[^\n]*\n\s*type: boolean\s*\n\s*default: false/);
  assert.match(publication,/needs: \[check, windows, unix, verify\]/);
- assert.match(publication,/if: github\.event_name == 'workflow_dispatch' && inputs\.publish == true && needs\.verify\.result == 'success'/);
+ assert.match(publication,/if: needs\.verify\.result == 'success' && \(github\.event_name == 'workflow_dispatch' && inputs\.publish == true/);assert.match(publication,/contains\(github\.event\.head_commit\.message, '\[publish-native\]'\)/);
  assert.match(publication,/environment: production-release/);
  assert.match(publication,/GH_TOKEN: \$\{\{ secrets\.RELEASES_REPO_TOKEN \}\}/);
  assert.equal((workflow.match(/RELEASES_REPO_TOKEN/g)||[]).length,1);

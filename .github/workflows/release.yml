@@ -297,10 +297,10 @@ jobs:
           path: verified/*
       - run: |
           echo '### Candidate builds only' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Nothing has been published. Real 1.2.4 migration, restart, secure storage, Minecraft launch and Apple notarization require approval before release.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Candidates verified. Only an explicitly approved publication job can update the public channel. Automated tests do not replace real platform QA.' >> "$GITHUB_STEP_SUMMARY"
   publish:
     needs: [check, windows, unix, verify]
-    if: github.event_name == 'workflow_dispatch' && inputs.publish == true && needs.verify.result == 'success'
+    if: needs.verify.result == 'success' && (github.event_name == 'workflow_dispatch' && inputs.publish == true || github.event_name == 'push' && contains(github.event.head_commit.message, '[test-native]') && contains(github.event.head_commit.message, '[native-only]') && contains(github.event.head_commit.message, '[publish-native]'))
     runs-on: ubuntu-latest
     environment: production-release
     steps:
@@ -311,11 +311,25 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: candidates
-      - run: npm ci --ignore-scripts --prefer-offline
+      - if: github.event_name == 'workflow_dispatch'
+        run: npm ci --ignore-scripts --prefer-offline
       - name: Verify and publish approved artifacts
         env:
           GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
           SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
           SG_RELEASE_APPROVED: ${{ vars.SG_RELEASE_APPROVED }}
           SG_MAC_ADHOC_APPROVED: ${{ vars.SG_MAC_ADHOC_APPROVED }}
-        run: node scripts/publish-approved-release.js candidates
+          SG_NATIVE_AUTO_APPROVED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-native]') && contains(github.event.head_commit.message, '[native-only]') && contains(github.event.head_commit.message, '[test-native]') }}
+          SG_MAC_ADHOC_REQUESTED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[mac-adhoc]') }}
+        run: |
+          if [ "$SG_NATIVE_AUTO_APPROVED" = true ]; then
+            node scripts/publish-native-only.js candidates native-stable-backup
+          else
+            node scripts/publish-approved-release.js candidates
+          fi
+      - uses: actions/upload-artifact@v4
+        if: failure() && github.event_name == 'push'
+        with:
+          name: native-stable-recovery
+          path: native-stable-backup/
+          if-no-files-found: ignore
