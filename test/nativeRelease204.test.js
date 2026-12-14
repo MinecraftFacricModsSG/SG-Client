@@ -41,3 +41,19 @@ test('native Java installer and game launch suppress Windows console creation',(
  assert.match(game,/#\[cfg\(windows\)\]\s*command\.creation_flags\(0x08000000\);[\s\S]*?command\.spawn\(\)/);
  assert.match(read('src-tauri/src/java_settings.rs'),/#\[cfg\(windows\)\]\s*\{cmd\.creation_flags\(0x08000000\);\}/);
 });
+
+test('macOS uses native traffic lights while Windows and Linux retain custom chrome',()=>{
+ const base=JSON.parse(read('src-tauri/tauri.conf.json'));
+ const mac=JSON.parse(read('src-tauri/tauri.macos.conf.json'));
+ assert.equal(base.app.windows[0].decorations,false);
+ const win=mac.app.windows[0];
+ for(const key of ['label','title','width','height','minWidth','minHeight','resizable'])assert.equal(win[key],base.app.windows[0][key]);
+ assert.equal(win.decorations,true);assert.equal(win.titleBarStyle,'Overlay');assert.equal(win.hiddenTitle,true);
+ assert.ok(win.trafficLightPosition.x>=0&&win.trafficLightPosition.y>=0);
+ assert.match(read('src/renderer/css/refinement.css'),/body\.platform-mac\.native-preview \.titlebar-drag\{padding-left:88px/);
+});
+test('explicit native-only push skips Electron build and verification without publishing',()=>{
+ const workflow=read('.github/workflows/release.yml');
+ assert.equal((workflow.match(/inputs\.native_only != true && \(github\.event_name != 'push' \|\| !contains\(github\.event\.head_commit\.message, '\[native-only\]'\)\)/g)||[]).length,8);
+ assert.match(workflow,/if: github\.event_name == 'workflow_dispatch' && inputs\.publish == true/);
+});

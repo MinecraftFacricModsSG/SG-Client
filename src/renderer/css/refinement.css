@@ -320,3 +320,9 @@ body.sg-light #view-instance-play #btn-play.is-preparing::before,body.reduce-mot
 @keyframes lib-ring-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){#library-modal .lib-upload-spinner,#library-modal .lib-upload-ring::after{animation:none}}
 body.reduce-motion #library-modal .lib-upload-spinner,body.reduce-motion #library-modal .lib-upload-ring::after{animation:none}
+
+/* Native macOS traffic lights occupy the leading edge of the overlay titlebar. */
+body.platform-mac.native-preview .titlebar-drag{padding-left:88px;box-sizing:border-box;min-width:0;flex:1}
+body.platform-mac.native-preview .titlebar-logo{flex-shrink:0}
+body.platform-mac.native-preview .titlebar-version{white-space:nowrap}
+body.platform-mac.native-preview .titlebar-controls{display:none}

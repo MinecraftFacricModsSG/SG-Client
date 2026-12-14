@@ -118,10 +118,10 @@ jobs:
           name: SG-Client-native-signed
           path: native-distribution/*
           if-no-files-found: error
-      - if: inputs.native_only != true
+      - if: inputs.native_only != true && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[native-only]'))
         run: npm ci --prefer-offline
       - name: Build final Electron bridge (not published)
-        if: inputs.native_only != true
+        if: inputs.native_only != true && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[native-only]'))
         shell: pwsh
         env:
           SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
@@ -134,7 +134,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path release/SG-Client-Setup.exe) -or -not (Test-Path release/latest.yml)) { throw 'Missing bridge installer or update metadata' }
       - uses: actions/upload-artifact@v4
-        if: inputs.native_only != true
+        if: inputs.native_only != true && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[native-only]'))
         with:
           name: SG-Client-electron-migration-bridge
           path: |
@@ -233,7 +233,7 @@ jobs:
           path: native-distribution/*
           if-no-files-found: error
       - name: Build Electron migration bridge (never publish)
-        if: inputs.native_only != true && (runner.os == 'Linux' || matrix.target == 'darwin-arm64' || (matrix.target == 'darwin-x64' && needs.check.outputs.all != 'true'))
+        if: inputs.native_only != true && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[native-only]')) && (runner.os == 'Linux' || matrix.target == 'darwin-arm64' || (matrix.target == 'darwin-x64' && needs.check.outputs.all != 'true'))
         env:
           SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -256,7 +256,7 @@ jobs:
             test -f release/latest-linux.yml
           fi
       - uses: actions/upload-artifact@v4
-        if: inputs.native_only != true && (runner.os == 'Linux' || matrix.target == 'darwin-arm64' || (matrix.target == 'darwin-x64' && needs.check.outputs.all != 'true'))
+        if: inputs.native_only != true && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[native-only]')) && (runner.os == 'Linux' || matrix.target == 'darwin-arm64' || (matrix.target == 'darwin-x64' && needs.check.outputs.all != 'true'))
         with:
           name: SG-Client-electron-${{ matrix.target }}
           path: |
@@ -283,13 +283,13 @@ jobs:
           SG_BRIDGE_PUBLIC_KEY: ${{ vars.SG_BRIDGE_PUBLIC_KEY }}
         run: node scripts/merge-native-candidates.js candidates verified
       - uses: actions/download-artifact@v4
-        if: inputs.native_only != true
+        if: inputs.native_only != true && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[native-only]'))
         with:
           pattern: SG-Client-electron-*
           path: candidates
-      - if: inputs.native_only != true
+      - if: inputs.native_only != true && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[native-only]'))
         run: npm ci --ignore-scripts
-      - if: inputs.native_only != true
+      - if: inputs.native_only != true && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[native-only]'))
         run: node scripts/verify-electron-candidate.js candidates verified
       - uses: actions/upload-artifact@v4
         with:
