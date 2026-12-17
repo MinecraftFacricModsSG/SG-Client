@@ -173,7 +173,7 @@ mod tests{use super::*;#[test]fn only_backend_downloads(){assert!(file_url("/api
   });
   let file=File{hash:"a94a8fe5ccb19ba61c4c0873d391e987982fbbd3".into(),size:Some(4),url:Some(url)};
   let counter=crate::transfer::Counter::default();let mut b=b"te".to_vec();
-  download(&Client::new(),&file,&counter,&mut b).await.unwrap();server.await.unwrap();
+  download(&Client::new(),&file,&counter,&mut b,0).await.unwrap();server.await.unwrap();
   assert_eq!(b,b"test");assert_eq!(counter.bytes(),2);
  }
 }
