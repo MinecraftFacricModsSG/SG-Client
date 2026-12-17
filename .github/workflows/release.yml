@@ -37,7 +37,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - run: node --test test/nativeBridge.test.js test/nativeMigrationBridge.test.js test/nativeReleaseManifests.test.js test/electronCleanup.test.js test/nativeRelease204.test.js test/nativeBridgeRecovery.test.js test/nativeUnixBridge.test.js test/nativeLayout211.test.js
+      - run: node --test test/nativeBridge.test.js test/nativeMigrationBridge.test.js test/nativeReleaseManifests.test.js test/electronCleanup.test.js test/nativeRelease204.test.js test/nativeBridgeRecovery.test.js test/nativeUnixBridge.test.js test/nativeLayout211.test.js test/nativePerformance212.test.js
       - name: Check required signing variables and lockfile
         env:
           SG_NATIVE_UPDATER_PUBLIC_KEY: ${{ vars.SG_NATIVE_UPDATER_PUBLIC_KEY }}

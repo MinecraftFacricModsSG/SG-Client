@@ -9,6 +9,8 @@ mod layout;
 mod app_log;
 mod recovery;
 mod maintenance;
+mod network;
+mod performance;
 mod auth;
 mod instances;
 mod cache_crypto;
@@ -43,7 +45,7 @@ const API: &str = "https://api-sgclient.carlitossg.com";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Probe { ok: bool, status: Option<u16>, ms: u64, detail: String }
+struct Probe { ok: bool, status: Option<u16>, ms: u64, detail: String, protocol: Option<String> }
 
 #[derive(Deserialize)]
 struct Health { ok: bool, service: String }
@@ -51,31 +53,27 @@ struct Health { ok: bool, service: String }
 #[tauri::command]
 async fn api_health() -> Probe {
     let start = Instant::now();
-    let result: Result<(bool, u16, &'static str), &'static str> = async {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(12))
-            .redirect(reqwest::redirect::Policy::none())
-            .https_only(true)
-            .user_agent(concat!("SG-Client/",env!("CARGO_PKG_VERSION")))
-            .build().map_err(|_| "No se pudo inicializar HTTPS")?;
-        let response = client.get(format!("{API}/api/health")).send().await
+    let result: Result<(bool, u16, &'static str, String), &'static str> = async {
+        let client = auth::http().map_err(|_| "No se pudo inicializar HTTPS")?;
+        let response = client.get(format!("{API}/api/health")).timeout(Duration::from_secs(12)).send().await
             .map_err(|_| "No se pudo conectar a la API")?;
         let status = response.status().as_u16();
-        if status != 200 { return Ok((false, status, "Respuesta HTTP inesperada")); }
+        let protocol=format!("{:?}",response.version());
+        if status != 200 { return Ok((false, status, "Respuesta HTTP inesperada",protocol)); }
         // The expected health payload is tiny; bound the bytes even for chunked bodies.
         let mut response = response;
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| "Respuesta incompleta")? {
-            if bytes.len() + chunk.len() > 4096 { return Ok((false,status,"Respuesta demasiado grande")); }
+            if bytes.len() + chunk.len() > 4096 { return Ok((false,status,"Respuesta demasiado grande",protocol)); }
             bytes.extend_from_slice(&chunk);
         }
         let valid = serde_json::from_slice::<Health>(&bytes).map(|h|h.ok && h.service=="sg-client-backend").unwrap_or(false);
-        Ok((valid,status,if valid {"API verificada"} else {"Respuesta no válida de SG-Client"}))
+        Ok((valid,status,if valid {"API verificada"} else {"Respuesta no válida de SG-Client"},protocol))
     }.await;
     let ms = start.elapsed().as_millis() as u64;
     match result {
-        Ok((ok,status,detail)) => Probe {ok,status:Some(status),ms,detail:detail.into()},
-        Err(detail) => Probe {ok:false,status:None,ms,detail:detail.into()},
+        Ok((ok,status,detail,protocol)) => Probe {ok,status:Some(status),ms,detail:detail.into(),protocol:Some(protocol)},
+        Err(detail) => Probe {ok:false,status:None,ms,detail:detail.into(),protocol:None},
     }
 }
 
@@ -110,6 +108,7 @@ fn legacy_status() -> Legacy {
 }
 
 fn main() {
+    performance::begin();
     #[cfg(any(target_os="macos",target_os="linux"))]
     if std::env::args().len()==2 && std::env::args().nth(1).as_deref()==Some("--import-legacy-vault") {
         std::process::exit(if vault::import_from_stdin().is_ok(){0}else{1});
@@ -149,7 +148,7 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window,event|{if let tauri::WindowEvent::DragDrop(drop)=event{uploads::native_drop(window,drop);}if let tauri::WindowEvent::CloseRequested{api,..}=event{if window.state::<game_launch::GameState>().has_jobs(){api.prevent_close();let _=window.hide();}}})
-        .invoke_handler(tauri::generate_handler![api_health, legacy_status, auth::account_status, auth::account_restore, auth::account_login, auth::account_cancel, auth::account_switch, auth::account_remove, instances::list_instances, instances::manifest_summary, cache_sync::prepare_cache, renderer_api::renderer_read, renderer_api::renderer_settings, renderer_api::renderer_window, renderer_api::renderer_external, renderer_api::renderer_diagnostics, game_prepare::game_prepare, game_prepare::game_versions, admin::renderer_mutate, settings::native_settings_get, settings::native_settings_save, settings::native_system_info, game_launch::game_play, game_launch::game_running, game_launch::game_stop, game_launch::game_open_folder, game_launch::game_playtime, renderer_api::renderer_bug_report, recovery::recovery_status, recovery::recovery_ready, recovery::recovery_restart, recovery::recovery_restore_settings, maintenance::maintenance_status, maintenance::maintenance_backup, maintenance::maintenance_cleanup, support::support_open_logs, support::support_copy_system, support::support_save_logs, skins::skin_profile, skins::skin_change, skins::skin_reset, skins::skin_cape, skins::wardrobe_list, skins::wardrobe_edit, skins::wardrobe_apply, skins::skin_pick, skins::skin_export, skins::skin_import_player, uploads::upload_pick, uploads::upload_take_drop, uploads::upload_pick_mod_folder, uploads::config_pick_folder, uploads::library_pick_folder, uploads::whitelist_pick_csv, uploads::upload_inspect, uploads::upload_file, uploads::image_pick, uploads::image_upload, modrinth::modrinth_credits, modrinth::modrinth_search, modrinth::modrinth_install, modrinth::modrinth_check_updates, modrinth::modrinth_apply_update, native_update::native_update, native_update::native_version, native_update::bridge_ready, electron_cleanup::cleanup_electron, mrpack::mrpack_import, mrpack::mrpack_export, java_settings::java_test, java_settings::java_pick, java_settings::java_status, storage::storage_usage, storage::storage_location, storage::storage_open, storage::storage_clean, storage::storage_move, gpu::gpu_report, hardware::hardware_compatibility])
+        .invoke_handler(tauri::generate_handler![api_health, legacy_status, auth::account_status, auth::account_restore, auth::account_login, auth::account_cancel, auth::account_switch, auth::account_remove, instances::list_instances, instances::manifest_summary, cache_sync::prepare_cache, renderer_api::renderer_read, renderer_api::renderer_settings, renderer_api::renderer_window, renderer_api::renderer_external, renderer_api::renderer_diagnostics, game_prepare::game_prepare, game_prepare::game_versions, admin::renderer_mutate, settings::native_settings_get, settings::native_settings_save, settings::native_system_info, game_launch::game_play, game_launch::game_running, game_launch::game_stop, game_launch::game_open_folder, game_launch::game_playtime, renderer_api::renderer_bug_report, recovery::recovery_status, recovery::recovery_ready, recovery::recovery_restart, recovery::recovery_restore_settings, performance::performance_sample, maintenance::maintenance_status, maintenance::maintenance_local_storage, maintenance::maintenance_backup, maintenance::maintenance_cleanup, support::support_open_logs, support::support_copy_system, support::support_save_logs, skins::skin_profile, skins::skin_change, skins::skin_reset, skins::skin_cape, skins::wardrobe_list, skins::wardrobe_edit, skins::wardrobe_apply, skins::skin_pick, skins::skin_export, skins::skin_import_player, uploads::upload_pick, uploads::upload_take_drop, uploads::upload_pick_mod_folder, uploads::config_pick_folder, uploads::library_pick_folder, uploads::whitelist_pick_csv, uploads::upload_inspect, uploads::upload_file, uploads::image_pick, uploads::image_upload, modrinth::modrinth_credits, modrinth::modrinth_search, modrinth::modrinth_install, modrinth::modrinth_check_updates, modrinth::modrinth_apply_update, native_update::native_update, native_update::native_version, native_update::bridge_ready, electron_cleanup::cleanup_electron, mrpack::mrpack_import, mrpack::mrpack_export, java_settings::java_test, java_settings::java_pick, java_settings::java_status, storage::storage_usage, storage::storage_location, storage::storage_open, storage::storage_clean, storage::storage_move, gpu::gpu_report, hardware::hardware_compatibility])
         .build(tauri::generate_context!())
         .expect("SG-Client failed to start")
         .run(|_,event|{if matches!(event,tauri::RunEvent::Exit){let _=recovery::ready();app_log::info("launcher","Launcher exited");}});

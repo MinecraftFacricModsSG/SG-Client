@@ -85,3 +85,25 @@ pub async fn maintenance_backup(app:AppHandle,state:State<'_,AuthState>,games:St
   Ok(json!({"canceled":false,"verifiedBytes":done,"path":target.to_string_lossy()}))
  }).await.map_err(|_|"Backup interrupted.")?
 }
+
+// This deliberately does not ask the backend which instances the account can
+// launch. No cached permissions, account tokens or private modpack contents
+// are exposed. It is useful even on the sign-in screen during an outage.
+#[tauri::command]
+pub async fn maintenance_local_storage()->Result<Value,String>{
+ tokio::task::spawn_blocking(||{
+  let root=storage::data_root()?;let instances=layout::instances_at(&root);let cache=layout::cache_at(&root);
+  let mut ids=std::collections::BTreeSet::new();
+  for folder in [&instances,&cache]{
+   layout::plain_dir(folder)?;
+   for entry in fs::read_dir(folder).ok().into_iter().flatten().filter_map(Result::ok){
+    if let Some(id)=entry.file_name().to_str().filter(|s|crate::instances::valid_id(s)){
+     if layout::metadata(&entry.path()).is_ok_and(|m|m.is_some_and(|m|m.is_dir())){ids.insert(id.to_owned());}
+    }
+   }
+  }
+  let mut rows=Vec::new();for id in ids{let data=storage::size(&instances.join(&id));let cached=storage::size(&cache.join(&id));rows.push(json!({"id":id,"bytes":data.saturating_add(cached),"cacheBytes":cached}));}
+  let game=layout::game_at(&root);let shared=["assets","libraries","versions","runtimes","installers"].into_iter().fold(0u64,|n,x|n.saturating_add(storage::size(&game.join(x))));
+  Ok(json!({"instances":rows,"sharedBytes":shared,"offline":true,"launchAllowed":false}))
+ }).await.map_err(|_|"Local storage inspection interrupted.")?
+}

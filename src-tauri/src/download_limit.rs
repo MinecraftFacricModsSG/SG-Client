@@ -2,7 +2,8 @@
 use std::time::Duration;
 use tokio::{sync::Mutex,time::{Instant,sleep_until}};
 static NEXT:Mutex<Option<Instant>>=Mutex::const_new(None);
-pub fn rate()->u64{crate::settings::native_settings_get().ok().and_then(|s|s["downloadLimitMbps"].as_u64()).unwrap_or(0).min(1000)*125000}
+fn mbps_to_bytes(n:f64)->u64{if n.is_finite(){(n.clamp(0.,1000.)*125000.).round() as u64}else{0}}
+pub fn rate()->u64{mbps_to_bytes(crate::settings::native_settings_get().ok().and_then(|s|s["downloadLimitMbps"].as_f64()).unwrap_or(0.))}
 pub fn timeout(rate:u64,default:u64,max:u64)->Duration{Duration::from_secs(if rate==0{default}else{default+max.saturating_mul(8).div_ceil(rate)})}
 pub async fn pace(rate:u64,n:usize){
  if rate==0||n==0{return;}
@@ -26,4 +27,4 @@ pub fn observed_workers(cap:usize,speed:u64,has_traffic:bool)->usize{
  cap.min(measured).max(1)
 }
 #[cfg(test)]
-mod adaptive_tests{use super::*;#[test]fn bounded(){assert_eq!(observed_workers(8,100_000,true),1);assert_eq!(observed_workers(8,2_000_000,true),4);assert_eq!(observed_workers(2,9_000_000,true),2);assert_eq!(observed_workers(8,0,false),2);assert_eq!(workers(8,100_000),1);}}
+mod adaptive_tests{use super::*;#[test]fn bounded(){assert_eq!(observed_workers(8,100_000,true),1);assert_eq!(observed_workers(8,2_000_000,true),4);assert_eq!(observed_workers(2,9_000_000,true),2);assert_eq!(observed_workers(8,0,false),2);assert_eq!(workers(8,100_000),1);assert_eq!(mbps_to_bytes(12.5),1_562_500);assert_eq!(mbps_to_bytes(0.),0);assert_eq!(mbps_to_bytes(f64::NAN),0);}}

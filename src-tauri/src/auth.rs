@@ -18,7 +18,16 @@ pub struct Session {pub profile:Profile,pub backend_token:String,pub permissions
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct AccountStatus {prepared:bool,active_id:Option<String>,accounts:Vec<Profile>,signed_in:bool,permissions:Vec<String>}
-pub fn http()->Result<Client,String>{Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(25)).user_agent(concat!("SG-Client/",env!("CARGO_PKG_VERSION"))).build().map_err(|_|"No se pudo inicializar HTTPS.".into())}
+// A single pool per process. Client::clone shares the connection/DNS machinery;
+ // credentials stay on individual requests, redirects remain disabled.
+ pub fn http()->Result<Client,String>{
+  static HTTP:std::sync::OnceLock<Result<Client,String>>=std::sync::OnceLock::new();
+  HTTP.get_or_init(||Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none())
+   .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
+   .pool_idle_timeout(Duration::from_secs(60)).pool_max_idle_per_host(4)
+   .user_agent(concat!("SG-Client/",env!("CARGO_PKG_VERSION"))).build()
+   .map_err(|_|"No se pudo inicializar HTTPS.".into())).clone()
+ }
 pub async fn json_response(request:RequestBuilder,stage:&str)->Result<Value,String>{
     let r=request.send().await.map_err(|_|{crate::app_log::error("network","API connection failed");format!("{stage}: no se pudo conectar.")})?;
     decode_json(r,stage).await

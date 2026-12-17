@@ -808,6 +808,18 @@
             <p class="muted small">Caches Java classes per instance so the game opens quicker after the first launch.</p>
           </section>
 
+          <section class="settings-card settings-card-wide hidden" id="settings-native-performance">
+            <div class="settings-card-header">
+              <div><h2 id="native-performance-title">Launcher performance</h2><p id="native-performance-scope" class="muted small">Native process only; excludes Minecraft and WebView.</p></div>
+              <button id="btn-native-performance" class="btn btn-ghost btn-small" type="button">Measure</button>
+            </div>
+            <div id="native-performance-results" class="native-performance-values" aria-live="polite">
+              <div><small id="native-perf-ram-label">Process RAM</small><strong id="native-perf-ram">—</strong></div>
+              <div><small id="native-perf-cpu-label">Process CPU</small><strong id="native-perf-cpu">—</strong></div>
+              <div><small id="native-perf-start-label">Startup until ready</small><strong id="native-perf-start">—</strong></div>
+            </div>
+            <p id="native-performance-error" class="error-text" role="alert"></p>
+          </section>
           <section class="settings-card settings-card-wide">
             <div class="settings-card-header">
               <div>

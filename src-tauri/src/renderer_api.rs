@@ -1,7 +1,7 @@
 //! Explicit native read routes for the original SG renderer. No arbitrary URL, HTTP method or shell commands.
 use crate::{auth::{self,AuthState},instances,API};
 use serde_json::{Value,json};
-use std::{path::PathBuf,time::{Duration,Instant}};
+use std::path::PathBuf;
 use tauri::WebviewWindow;
 
 fn checked(id:Option<&str>)->Result<&str,String>{id.filter(|s|instances::valid_id(s)).ok_or("Identificador inválido.".into())}
@@ -58,9 +58,11 @@ pub async fn renderer_diagnostics()->Result<Value,String>{
  let client=auth::http()?;
  let targets=[("SG-Client API",format!("{API}/api/health")),("Microsoft","https://login.microsoftonline.com/consumers/v2.0/.well-known/openid-configuration".into()),("Xbox Live","https://user.auth.xboxlive.com/user/authenticate".into()),("XSTS","https://xsts.auth.xboxlive.com/xsts/authorize".into()),("Minecraft","https://api.minecraftservices.com/minecraft/profile".into()),("Mojang","https://piston-meta.mojang.com/mc/game/version_manifest_v2.json".into()),("Assets","https://resources.download.minecraft.net/".into()),("Libraries","https://libraries.minecraft.net/".into()),("Fabric","https://meta.fabricmc.net/v2/versions/loader".into()),("Forge","https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml".into()),("NeoForge","https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml".into())];
  let mut jobs=tokio::task::JoinSet::new();
- for (name,url) in targets {let c=client.clone();jobs.spawn(async move{if name=="SG-Client API"{let r=crate::api_health().await;return json!({"name":name,"ok":r.ok,"status":r.status.unwrap_or(0),"ms":r.ms});}let start=Instant::now();let status=c.get(url).timeout(Duration::from_secs(8)).send().await.ok().map(|r|r.status().as_u16()).unwrap_or(0);
- json!({"name":name,"ok":if name=="SG-Client API"{status==200}else{(200..300).contains(&status)||[400,401,403,404,405].contains(&status)},"status":status,"ms":start.elapsed().as_millis() as u64})});}
+ for (name,url) in targets {let c=client.clone();jobs.spawn(async move{
+  if name=="SG-Client API"{crate::network::api_probe(&url).await}else{crate::network::probe(&c,name,&url).await}
+ });}
  let mut results=Vec::new();while let Some(r)=jobs.join_next().await{if let Ok(row)=r{results.push(row);}}
+ results.sort_by_key(|r|(!r["ok"].as_bool().unwrap_or(false),r["ms"].as_u64().unwrap_or(u64::MAX)));
  Ok(json!(results))
 }
 #[cfg(test)]

@@ -56,7 +56,12 @@ function showConfirm(message, { title = 'Are you sure?', confirmText = 'Confirm'
   });
 }
 
+const launcherNotices=[];
 function showToast(message, type = 'success') {
+  if(window.sg?.nativePreview){
+    launcherNotices.unshift({type:['error','success','info','warning'].includes(type)?type:'info',text:String(message).slice(0,500),at:Date.now()});
+    if(launcherNotices.length>30)launcherNotices.length=30;
+  }
   const container = $('#toast-container');
   if (!container) return;
 
@@ -309,6 +314,7 @@ let elapsedTimer = null;
 function startElapsedTimer(startedAt) {
   stopElapsedTimer();
   const tick = () => {
+    if(document.hidden)return;
     const s = Math.floor((Date.now() - startedAt) / 1000);
     const hh = Math.floor(s / 3600);
     const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
@@ -2138,6 +2144,19 @@ async function openSettings() {
 }
 
 function initSettingsView() {
+  if(window.sg.nativePreview){
+    $('#settings-native-performance').classList.remove('hidden');
+    const labels={'native-performance-title':['Rendimiento del launcher','Launcher performance'],'native-performance-scope':['Solo el proceso nativo; excluye Minecraft y WebView.','Native process only; excludes Minecraft and WebView.'],'btn-native-performance':['Medir','Measure'],'native-perf-ram-label':['RAM del proceso','Process RAM'],'native-perf-cpu-label':['CPU del proceso','Process CPU'],'native-perf-start-label':['Inicio hasta listo','Startup until ready']};
+    for(const [id,[es,en]] of Object.entries(labels))document.getElementById(id).textContent=progressText(es,en);
+    $('#btn-native-performance').addEventListener('click',async()=>{
+      const b=$('#btn-native-performance');if(b.disabled)return;b.disabled=true;$('#native-performance-error').textContent='';
+      try{const r=await window.sg.maintenance.performance();if(!r.ok)throw Error(r.error);
+        $('#native-perf-ram').textContent=Number.isFinite(r.rssBytes)?(r.rssBytes/1048576).toFixed(1)+' MB':'—';
+        $('#native-perf-cpu').textContent=Number.isFinite(r.cpuPercent)?r.cpuPercent.toFixed(2)+'%':'—';
+        $('#native-perf-start').textContent=Number.isFinite(r.startupReadyMs)?(r.startupReadyMs/1000).toFixed(2)+' s':'—';
+      }catch(e){$('#native-performance-error').textContent=e.message||String(e);}finally{b.disabled=false;}
+    });
+  }
   $('#btn-open-logs').addEventListener('click', () => window.sg.app.openLogs());
   $('#btn-open-game-folder').addEventListener('click', () => window.sg.app.openGameFolder());
   $('#btn-clear-cache').addEventListener('click', async () => {

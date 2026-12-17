@@ -352,3 +352,11 @@ body.platform-mac.native-preview .titlebar{background:rgba(17,16,25,.72)}
 body.platform-mac.native-preview .sidebar{background:rgba(20,17,29,.74)}
 @media(prefers-reduced-transparency:reduce){body.platform-mac.native-preview,body.platform-mac.native-preview .app-shell,body.platform-mac.native-preview .titlebar,body.platform-mac.native-preview .sidebar{background:var(--bg-app)}}
 body.platform-mac.native-preview.reduce-motion .titlebar,body.platform-mac.native-preview.reduce-motion .sidebar{background:var(--bg-app)}
+
+.ws-network-metrics{display:flex;flex-direction:column;align-items:flex-end;gap:3px;text-align:right;min-width:0;white-space:normal}
+.ws-network-metrics small{font-size:10px;font-weight:400;line-height:1.35}
+
+.native-performance-values{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
+.native-performance-values>div{padding:12px;border:1px solid var(--border,rgba(128,128,128,.2));border-radius:10px;display:flex;flex-direction:column;gap:6px}
+.native-performance-values small{opacity:.72;font-size:12px}
+.native-performance-values strong{font-size:22px;font-variant-numeric:tabular-nums}

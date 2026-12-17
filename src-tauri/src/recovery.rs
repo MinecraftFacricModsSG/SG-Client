@@ -42,7 +42,7 @@ pub fn ready()->Result<(),String>{remove_marker(&marker("startup-pending.json")?
 #[tauri::command]
 pub fn recovery_status()->Value{json!({"safeMode":active()})}
 #[tauri::command]
-pub fn recovery_ready()->Result<(),String>{ready()}
+pub fn recovery_ready()->Result<(),String>{ready()?;crate::performance::ready();Ok(())}
 #[tauri::command]
 pub async fn recovery_restart(app:AppHandle,state:State<'_,crate::auth::AuthState>,games:State<'_,crate::game_launch::GameState>,safe:bool)->Result<(),String>{
  let _guard=state.operation.try_lock().map_err(|_|"Wait for the current operation.")?;

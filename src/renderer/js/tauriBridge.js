@@ -104,6 +104,8 @@ async function dispatch(channel,...args){
  case 'instances:pick-image':try{return await invoke('image_pick');}catch(e){return {error:String(e)};}
  case 'instances:upload-image':try{return await invoke('image_upload',{dataUrl:args[0]});}catch(e){return {error:String(e)};}
  case 'update:install':return wrap(()=>invoke('native_update'));
+ case 'maintenance:performance':return wrap(()=>invoke('performance_sample'));
+ case 'maintenance:local-storage':return wrap(()=>invoke('maintenance_local_storage'));
  case 'maintenance:status':return wrap(()=>invoke('maintenance_status'));
  case 'maintenance:cleanup':return wrap(()=>invoke('maintenance_cleanup'));
  case 'maintenance:backup':return wrap(()=>invoke('maintenance_backup',{id:args[0]??null}));
@@ -173,7 +175,7 @@ window.sg = {
     export: (instanceId) => dispatch('mrpack:export', instanceId),
     onProgress: (cb) => subscribe('mrpack:progress', cb)
   },
-  maintenance:{status:()=>dispatch('maintenance:status'),cleanup:()=>dispatch('maintenance:cleanup'),backup:id=>dispatch('maintenance:backup',id)},
+  maintenance:{performance:()=>dispatch('maintenance:performance'),localStorage:()=>dispatch('maintenance:local-storage'),status:()=>dispatch('maintenance:status'),cleanup:()=>dispatch('maintenance:cleanup'),backup:id=>dispatch('maintenance:backup',id)},
   recovery:{status:()=>dispatch('recovery:status'),ready:()=>dispatch('recovery:ready'),restoreSettings:()=>dispatch('recovery:restore-settings'),restart:safe=>dispatch('recovery:restart',safe)},
   support: { hardware:()=>dispatch('support:hardware'), test:()=>dispatch('support:test'), system:()=>dispatch('support:system'), saveLogs:id=>dispatch('support:save-logs',id) },
   reports: {

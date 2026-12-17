@@ -67,11 +67,28 @@ async fn bytes(c:&Client,url:&str,limit:u64)->Result<Vec<u8>,String>{
  let mut v=Vec::new();while let Some(chunk)=r.chunk().await.map_err(|_|"Metadatos incompletos.")?{if v.len() as u64+chunk.len() as u64>limit{return Err("Metadatos demasiado grandes.".into());}v.extend_from_slice(&chunk);}
  Ok(v)
 }
-async fn metadata(c:&Client,url:&str,expected:Option<&str>)->Result<Value,String>{
- let b=bytes(c,url,MAX_META).await?;
- if let Some(h)=expected{if hex::encode(Sha1::digest(&b))!=hash(h)?{return Err("Hash de metadatos incorrecto.".into());}}
- serde_json::from_slice(&b).map_err(|_|"Metadatos JSON inválidos.".into())
-}
+// Only public metadata, never backend/private instance manifests, is cached.
+ // Short lifetime for mutable catalogs; immutable entries retain their expected
+ // hash in the cache key. Bounded RAM and no stale fallback on network failure.
+ async fn metadata(c:&Client,url:&str,expected:Option<&str>)->Result<Value,String>{
+  use std::{sync::Mutex,time::Instant,collections::VecDeque};
+  struct Cached{url:String,hash:Option<String>,at:Instant,value:Value}
+  static CACHE:Mutex<VecDeque<Cached>>=Mutex::new(VecDeque::new());
+  trusted(url)?;
+  let expected=expected.map(hash).transpose()?;
+  if let Ok(mut cache)=CACHE.lock(){
+   cache.retain(|e|e.at.elapsed()<Duration::from_secs(if e.hash.is_some(){300}else{60}));
+   if let Some(row)=cache.iter().find(|e|e.url==url&&e.hash==expected){return Ok(row.value.clone());}
+  }
+  let b=bytes(c,url,MAX_META).await?;
+  if let Some(h)=&expected{if hex::encode(Sha1::digest(&b))!=*h{return Err("Hash de metadatos incorrecto.".into());}}
+  let v:Value=serde_json::from_slice(&b).map_err(|_|"Metadatos JSON inválidos.")?;
+  if b.len()<=1024*1024{if let Ok(mut cache)=CACHE.lock(){
+   cache.retain(|e|e.url!=url||e.hash!=expected);while cache.len()>=4{cache.pop_front();}
+   cache.push_back(Cached{url:url.into(),hash:expected,at:Instant::now(),value:v.clone()});
+  }}
+  Ok(v)
+ }
 #[derive(Clone)]
 struct Download{url:String,relative:PathBuf,sha:Option<String>,size:Option<u64>}
 fn download(v:&Value,relative:PathBuf)->Result<Download,String>{
@@ -186,7 +203,7 @@ async fn batch(app:&AppHandle,c:&Client,root:&Path,id:&str,stage:&str,list:Vec<D
  for d in list{if let Some(old)=unique.get(&d.relative){if old.sha!=d.sha||old.url!=d.url{return Err("Destinos de descarga incompatibles.".into());}}else{unique.insert(d.relative.clone(),d);}}
  let total=unique.len();crate::app_log::count("downloads","Game files queued",total as u64);let total_bytes=unique.values().try_fold(0u64,|n,d|Some(n.checked_add(d.size?)?));
  let mut meter=crate::transfer::Meter::new();let mut reused_bytes=0u64;let mut verified_bytes=0u64;
- let mut iter=unique.into_values();let mut jobs=JoinSet::new();let mut p=Progress{id:id.into(),stage:stage.into(),done:0,total,reused:0,transfer:meter.sample(total_bytes,0,0,false)};
+ let mut ordered=unique.into_values().collect::<Vec<_>>();ordered.sort_by(|a,b|a.size.unwrap_or(u64::MAX).cmp(&b.size.unwrap_or(u64::MAX)).then_with(||a.relative.cmp(&b.relative)));let mut iter=ordered.into_iter();let mut jobs=JoinSet::new();let mut p=Progress{id:id.into(),stage:stage.into(),done:0,total,reused:0,transfer:meter.sample(total_bytes,0,0,false)};
  let _=app.emit("native-game-progress",p.clone());
  let shared_counter=meter.counter.clone();let rate=crate::download_limit::rate();let legacy=crate::legacy_data::legacy_game_root();
  let spawn=|jobs:&mut JoinSet<(Result<bool,String>,u64)>,d:Download|{let c=c.clone();let root=root.to_owned();let legacy=legacy.clone();let counter=shared_counter.clone();let size=d.size.unwrap_or(0);jobs.spawn(async move{(one(c,root,legacy,d,counter,rate).await,size)});};
@@ -443,7 +460,14 @@ pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prep
  }
  let component=version(v.pointer("/javaVersion/component").and_then(Value::as_str).unwrap_or("jre-legacy"))?;
  let platform=crate::platform::Platform::current().ok_or("Plataforma no admitida.")?;
- let java=custom.unwrap_or_else(||platform.runtime_java(&root.join("runtimes").join(component)));
+ let java=if let Some(custom)=custom{custom}else{
+  let java=platform.runtime_java(&root.join("runtimes").join(component));
+  // Official runtime artifacts are hash-verified by runtime() before this
+  // executable check. Never search or run unapproved third-party Java binaries.
+  let required=v.pointer("/javaVersion/majorVersion").and_then(Value::as_u64).unwrap_or(8);
+  let checked=crate::java_settings::verify(&java,Some(required)).await?;
+  PathBuf::from(checked["path"].as_str().ok_or("Java no disponible.")?)
+ };
  let client_path=PathBuf::from("versions").join(mc).join(format!("{mc}.jar"));
  let client_download=download(v.pointer("/downloads/client").ok_or("Cliente de Minecraft no disponible.")?,client_path.clone())?;
  if loader=="forge"||loader=="neoforge"{
@@ -461,8 +485,17 @@ pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prep
  let a=batch(&app,&c,&root,&id,"Librerías y cliente",libs).await?;sums.0+=a.0;sums.1+=a.1;
  let idx=v.get("assetIndex").ok_or("Índice de assets no disponible.")?;
  let asset_id=version(field(idx,"id")?)?;
- let index=metadata(&c,field(idx,"url")?,Some(field(idx,"sha1")?)).await?;
- let mut assets=vec![download(idx,PathBuf::from("assets/indexes").join(format!("{asset_id}.json")))?];
+ let index_rel=PathBuf::from("assets/indexes").join(format!("{asset_id}.json"));
+ let index_file=download(idx,index_rel.clone())?;
+ let index_result=batch(app,c,&root,id,"Asset index",vec![index_file]).await?;
+ sums.0+=index_result.0;sums.1+=index_result.1;
+ let index_path=parent(&root,&index_rel).await?;
+ let meta=fs::symlink_metadata(&index_path).await.map_err(|_|"Índice de assets no disponible.")?;
+ if !plain_file(&meta)||meta.len()>MAX_META{return Err("Índice de assets inválido.".into());}
+ let raw=fs::read(&index_path).await.map_err(|_|"No se pudo leer índice de assets.")?;
+ if raw.len() as u64>MAX_META||hex::encode(Sha1::digest(&raw))!=hash(field(idx,"sha1")?)?{return Err("Hash del índice de assets incorrecto.".into());}
+ let index:Value=serde_json::from_slice(&raw).map_err(|_|"Índice de assets inválido.")?;
+ let mut assets=Vec::new();
  let objs=index["objects"].as_object().ok_or("Índice de assets inválido.")?;
  if objs.len()>100000{return Err("Demasiados assets.".into());}
  for o in objs.values(){let h=hash(field(o,"hash")?)?;let rel=format!("assets/objects/{}/{}",&h[..2],h);assets.push(Download{url:format!("https://resources.download.minecraft.net/{}/{}",&h[..2],h),relative:PathBuf::from(rel),sha:Some(h),size:o["size"].as_u64()});}

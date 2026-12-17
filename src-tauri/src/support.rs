@@ -9,7 +9,7 @@ fn safe_tail(p:&Path,max:u64)->Option<String>{
  let mut f=fs::File::open(p).ok()?;let start=m.len().saturating_sub(max);f.seek(SeekFrom::Start(start)).ok()?;let mut b=Vec::new();f.take(max).read_to_end(&mut b).ok()?;
  let text=String::from_utf8_lossy(&b);
  // Drop entire lines mentioning credentials or headers; redact JWTs and long opaque values.
- let secret=regex::Regex::new(r"(?i)access.?token|refresh.?token|authorization|bearer|password|cookie|session.?id|--session|--xuid|--clientid|secret|api.?key").ok()?;
+ let secret=regex::Regex::new(r"(?i)access.?token|refresh.?token|authorization|bearer|password|cookie|session.?id|--session|--xuid|--clientid|secret|api.?key|(?:[?&]|\b)(?:sig|signature|token|auth|key|code|x-amz-signature|x-goog-signature)=|https?://[^\s]+\?[^\s]+").ok()?;
  let opaque=regex::Regex::new(r"[A-Za-z0-9_+/=-]{40,}(?:\.[A-Za-z0-9_+/=-]+)*").ok()?;
  let out=text.lines().filter(|l|!secret.is_match(l)).map(|l|opaque.replace_all(l,"[redacted]").into_owned()).collect::<Vec<_>>().join("\n");
  Some(out)
@@ -49,4 +49,4 @@ pub async fn support_save_logs(app:AppHandle,id:Option<String>)->Result<Value,St
  }).await.map_err(|_|"Exportación interrumpida.")?
 }
 #[cfg(test)]
-mod tests{use super::*;#[test]fn removes_secret_lines(){let d=std::env::temp_dir().canonicalize().unwrap().join(format!("sg-redact-{}.txt",std::process::id()));fs::write(&d,"ready\naccessToken=do-not-export\nhello\n").unwrap();let t=safe_tail(&d,4096).unwrap();let _=fs::remove_file(d);assert_eq!(t,"ready\nhello");}}
+mod tests{use super::*;#[test]fn removes_secret_lines(){let d=std::env::temp_dir().canonicalize().unwrap().join(format!("sg-redact-{}.txt",std::process::id()));fs::write(&d,"ready\naccessToken=do-not-export\nhttps://example.com/api/files?sig=shortsecret\nhello\n").unwrap();let t=safe_tail(&d,4096).unwrap();let _=fs::remove_file(d);assert_eq!(t,"ready\nhello");}}
