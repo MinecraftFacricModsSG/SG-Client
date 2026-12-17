@@ -20,11 +20,13 @@ pub struct Session {pub profile:Profile,pub backend_token:String,pub permissions
 pub struct AccountStatus {prepared:bool,active_id:Option<String>,accounts:Vec<Profile>,signed_in:bool,permissions:Vec<String>}
 pub fn http()->Result<Client,String>{Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(25)).user_agent(concat!("SG-Client/",env!("CARGO_PKG_VERSION"))).build().map_err(|_|"No se pudo inicializar HTTPS.".into())}
 pub async fn json_response(request:RequestBuilder,stage:&str)->Result<Value,String>{
-    let r=request.send().await.map_err(|_|format!("{stage}: no se pudo conectar."))?;
+    let r=request.send().await.map_err(|_|{crate::app_log::error("network","API connection failed");format!("{stage}: no se pudo conectar.")})?;
     decode_json(r,stage).await
 }
 async fn decode_json(mut r:reqwest::Response,stage:&str)->Result<Value,String>{
     let status=r.status();
+    let label=match stage{"XSTS"=>"Xbox XSTS HTTP status","Xbox"=>"Xbox HTTP status","Microsoft"=>"Microsoft HTTP status","Minecraft"=>"Minecraft HTTP status",_=>"API HTTP status"};
+    crate::app_log::count("network",label,status.as_u16() as u64);
     let mut data=Vec::new();
     while let Some(chunk)=r.chunk().await.map_err(|_|format!("{stage}: respuesta incompleta."))?{
         if data.len()+chunk.len()>16*1024*1024{return Err(format!("{stage}: respuesta demasiado grande."));}
@@ -152,22 +154,25 @@ pub async fn account_restore(state:tauri::State<'_,AuthState>)->Result<AccountSt
  let _op=timeout(Duration::from_secs(30),state.operation.lock()).await.map_err(|_|"Otra operación está tardando demasiado. Reintenta.")?;
  let v=vault::load_optional()?;
  if let Some(id)=v.as_ref().and_then(|v|v.active_id.as_ref()){
-  fresh_for(&state,id,true).await?;
+  crate::app_log::info("auth","Restoring saved account");
+  fresh_for(&state,id,true).await.map_err(|e|{crate::app_log::error("auth","Saved account restore failed");e})?;
+  crate::app_log::info("auth","Saved account restored");
   return Ok(snapshot(&state,Some(vault::load()?)).await);
  }
  Ok(snapshot(&state,v).await)
 }
 #[tauri::command]
 pub async fn account_login(state:tauri::State<'_,AuthState>)->Result<AccountStatus,String>{
+    crate::app_log::info("auth","Interactive login requested");
     state.cancel.store(false,Ordering::Release);
     let _op=timeout(Duration::from_secs(30),state.operation.lock()).await.map_err(|_|"Otra operación está tardando demasiado. Reintenta.")?;
     if state.cancel.load(Ordering::Acquire){return Err("Inicio de sesión cancelado.".into());}
     let mut v=vault::for_login()?;
-    let client=http()?;let (code,verifier,redirect)=browser_code(&state).await?;
+    let client=http()?;let (code,verifier,redirect)=browser_code(&state).await.map_err(|e|{crate::app_log::error("auth","Interactive login incomplete");e})?;
     let ms=exchange(&client,&[("client_id",CLIENT_ID),("grant_type","authorization_code"),("code",&code),("redirect_uri",&redirect),("code_verifier",&verifier),("scope",SCOPE)]).await?;
     let (a,s)=complete(&client,ms,None,&v.hwid).await?;
     v.accounts.retain(|old|old.profile.id!=a.profile.id);v.active_id=Some(a.profile.id.clone());v.accounts.push(a);vault::save(&v)?;
-    *state.session.lock().await=Some(s);Ok(snapshot(&state,Some(v)).await)
+    *state.session.lock().await=Some(s);crate::app_log::info("auth","Interactive login completed");Ok(snapshot(&state,Some(v)).await)
 }
 #[tauri::command]
 pub fn account_cancel(state:tauri::State<'_,AuthState>){state.cancel.store(true,Ordering::Release);}

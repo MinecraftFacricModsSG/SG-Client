@@ -11,7 +11,7 @@ pub struct Account { pub profile:Profile, pub refresh_token:String }
 pub struct Vault { pub version:u32, pub hwid:String, pub active_id:Option<String>, pub accounts:Vec<Account> }
 
 pub fn root()->Result<PathBuf,String>{
-    dirs::config_dir().map(|p|p.join(if cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-'){"SG-Client-Native-Preview"}else{"SG-Client-Native"})).ok_or("No se encontró AppData.".into())
+    crate::layout::config_root()
 }
 fn file()->Result<PathBuf,String>{Ok(root()?.join("native-vault.bin"))}
 pub fn valid_id(id:&str)->bool{id.len()==32 && id.bytes().all(|b|b.is_ascii_hexdigit())}
@@ -119,7 +119,7 @@ fn absent(p:&std::path::Path)->Result<bool,String>{
 fn check_clean_install(config:&std::path::Path,active_root:&std::path::Path)->Result<(),String>{
     // Do not mint a replacement identity for an existing installation. The
     // Electron handoff remains the only way to import legacy credentials.
-    if !absent(&config.join("SG-Client"))?{
+    if !absent(&config.join("SG-Client"))?||!absent(&config.join("CarlitosSG/SG-Client/config/recovery/previous-electron"))?{
         return Err("Se encontró SG-Client anterior. Migra las cuentas antes de iniciar sesión; no borres los datos anteriores.".into());
     }
     for name in ["SG-Client-Native","SG-Client-Native-Preview"]{
@@ -127,6 +127,10 @@ fn check_clean_install(config:&std::path::Path,active_root:&std::path::Path)->Re
         if dir!=active_root&&!absent(&dir)?{
             return Err("Se encontró otra instalación nativa. Conserva sus datos y usa la migración correspondiente.".into());
         }
+    }
+    for name in ["SG-Client","SG-Client-Preview"] {
+        let dir=config.join("CarlitosSG").join(name).join("config");
+        if dir!=active_root&&!absent(&dir.join("native-vault.bin"))?{return Err("Se encontró otra instalación nativa. Conserva sus cuentas.".into());}
     }
     Ok(())
 }

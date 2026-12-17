@@ -104,6 +104,13 @@ async function dispatch(channel,...args){
  case 'instances:pick-image':try{return await invoke('image_pick');}catch(e){return {error:String(e)};}
  case 'instances:upload-image':try{return await invoke('image_upload',{dataUrl:args[0]});}catch(e){return {error:String(e)};}
  case 'update:install':return wrap(()=>invoke('native_update'));
+ case 'maintenance:status':return wrap(()=>invoke('maintenance_status'));
+ case 'maintenance:cleanup':return wrap(()=>invoke('maintenance_cleanup'));
+ case 'maintenance:backup':return wrap(()=>invoke('maintenance_backup',{id:args[0]??null}));
+ case 'recovery:status':return wrap(()=>invoke('recovery_status'));
+ case 'recovery:ready':return wrap(()=>invoke('recovery_ready'));
+ case 'recovery:restore-settings':return wrap(()=>invoke('recovery_restore_settings'));
+ case 'recovery:restart':return wrap(()=>invoke('recovery_restart',{safe:args[0]===true}));
  case 'support:hardware':return wrap(()=>invoke('hardware_compatibility'));
  case 'support:system':return wrap(()=>invoke('support_copy_system'));
  case 'support:save-logs':return wrap(()=>invoke('support_save_logs',{id:args[0]??null}));
@@ -166,6 +173,8 @@ window.sg = {
     export: (instanceId) => dispatch('mrpack:export', instanceId),
     onProgress: (cb) => subscribe('mrpack:progress', cb)
   },
+  maintenance:{status:()=>dispatch('maintenance:status'),cleanup:()=>dispatch('maintenance:cleanup'),backup:id=>dispatch('maintenance:backup',id)},
+  recovery:{status:()=>dispatch('recovery:status'),ready:()=>dispatch('recovery:ready'),restoreSettings:()=>dispatch('recovery:restore-settings'),restart:safe=>dispatch('recovery:restart',safe)},
   support: { hardware:()=>dispatch('support:hardware'), test:()=>dispatch('support:test'), system:()=>dispatch('support:system'), saveLogs:id=>dispatch('support:save-logs',id) },
   reports: {
     sendBug: (params) => dispatch('reports:send-bug', params)

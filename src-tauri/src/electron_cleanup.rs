@@ -6,12 +6,7 @@ use tauri::AppHandle;
 use tauri::Manager;
 
 #[cfg(windows)]
-fn note(root:&std::path::Path, message:&str){
-    use std::io::Write;
-    if let Ok(mut f)=std::fs::OpenOptions::new().create(true).append(true).open(root.join("electron-cleanup.log")){
-        let _=writeln!(f,"{}",message);
-    }
-}
+fn note(_root:&std::path::Path,message:&'static str){crate::app_log::info("cleanup",message);}
 
 #[tauri::command]
 pub async fn cleanup_electron(app:AppHandle)->Result<bool,String>{
@@ -50,11 +45,15 @@ pub async fn cleanup_electron(app:AppHandle)->Result<bool,String>{
         if crate::native_update::signing_key().is_none(){defer!("Deferred: unsigned build");}
         let handoff=std::env::args().find_map(|s|s.strip_prefix("--bridge-ready=").map(str::to_owned));
         if handoff.as_ref().is_some_and(|n|n.len()!=32||!n.bytes().all(|b|b.is_ascii_hexdigit())){defer!("Deferred: invalid migration handoff");}
-        if root.join("electron-cleanup-complete.json").is_file(){defer!("Already completed");}
+        if handoff.is_some()&&!crate::layout::legacy_mode(){defer!("Deferred: existing migrated installation");}
+        if root.join("electron-cleanup-complete.json").is_file(){
+            let source=dirs::config_dir().map(|p|p.join("SG-Client"));
+            if crate::layout::legacy_mode()||!source.is_some_and(|p|p.is_dir())||root.join("recovery/previous-electron").exists(){defer!("Already completed");}
+        }
         // During the first native startup, the bridge writes its completion record
         // only after it has verified the native acknowledgement. Wait for that
         // exact nonce rather than requiring a second native launch.
-        let marker=root.join("bridge-complete.json");
+        let marker=if handoff.is_some(){crate::layout::legacy_root()?.join("bridge-complete.json")}else{root.join("bridge-complete.json")};
         let record=if let Some(nonce)=handoff.as_ref(){
             note(&root,"Waiting for migration handoff completion");
             let wait=async {
@@ -100,7 +99,7 @@ pub async fn cleanup_electron(app:AppHandle)->Result<bool,String>{
         let system=std::env::var_os("SystemRoot").ok_or("SystemRoot no disponible.")?;
         let ps=std::path::PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         use std::os::windows::process::CommandExt;
-        let script=format!("$nativePid = {};\n$cleanupVersion = '{}';\n{}",std::process::id(),env!("CARGO_PKG_VERSION"),include_str!("electron_cleanup.ps1"));
+        let script=format!("$nativePid = {};\n$cleanupVersion = '{}';\n$legacyLayout = ${};\n{}",std::process::id(),env!("CARGO_PKG_VERSION"),if crate::layout::legacy_mode(){"true"}else{"false"},include_str!("electron_cleanup.ps1"));
         // Detached worker waits for this process to exit before invoking the old uninstaller.
         let child=std::process::Command::new(ps).args(["-NoProfile","-NonInteractive","-Command",&script])
             .creation_flags(0x08000200).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();

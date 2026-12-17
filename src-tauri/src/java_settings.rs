@@ -40,7 +40,7 @@ pub async fn java_pick(app:AppHandle)->Result<Value,String>{
 }
 #[tauri::command]
 pub async fn java_status()->Result<Value,String>{
- let root=crate::storage::data_root()?.join("native-game/runtimes");let mut rows=Vec::new();
+ let root=crate::storage::game_root()?.join("runtimes");let mut rows=Vec::new();
  if let Ok(mut d)=tokio::fs::read_dir(root).await{while let Some(e)=d.next_entry().await.map_err(|_|"Java folder unavailable.")?{
   if !e.file_type().await.map_err(|_|"Java folder unavailable.")?.is_dir(){continue;}
   let platform=crate::platform::Platform::current().ok_or("Unsupported platform.")?;let exe=platform.console_java(&platform.runtime_java(&e.path()));if !exe.is_file(){continue;}
@@ -52,7 +52,7 @@ pub async fn java_status()->Result<Value,String>{
  let prefs=settings::native_settings_get()?;Ok(json!({"installed":rows,"mode":prefs["javaMode"]}))
 }
 pub async fn custom(required:u64)->Result<Option<PathBuf>,String>{
- let p=settings::native_settings_get()?;if p["javaMode"]!="custom"{return Ok(None);}
+ let p=crate::recovery::effective(settings::native_settings_get()?);if p["javaMode"]!="custom"{return Ok(None);}
  let path=p["javaPath"].as_str().ok_or("Choose a Java executable.")?;
  let r=verify(Path::new(path),Some(required)).await?;
  Ok(Some(PathBuf::from(r["path"].as_str().ok_or("Java unavailable.")?)))

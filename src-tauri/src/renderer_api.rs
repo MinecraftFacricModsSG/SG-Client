@@ -31,7 +31,7 @@ pub async fn renderer_read(state:tauri::State<'_,AuthState>,op:String,id:Option<
  let client=auth::http()?;
  auth::json_response(auth::backend(&client,&path,Some(&token)),"SG-Client").await
 }
-fn legacy_root()->Option<PathBuf>{dirs::config_dir().map(|p|p.join("SG-Client"))}
+fn legacy_root()->Option<PathBuf>{crate::layout::electron_root().ok()}
 #[tauri::command]
 pub fn renderer_settings()->Value{
  // Read existing preferences only; do not share a mutable settings file with Electron.

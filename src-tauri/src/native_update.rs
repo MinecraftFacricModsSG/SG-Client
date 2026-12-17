@@ -11,14 +11,7 @@ pub fn signing_key()->Option<&'static str>{
 }
 #[tauri::command]
 pub fn native_version()->&'static str { env!("CARGO_PKG_VERSION") }
-fn note(message:&str){
- use std::io::Write;
- if let Ok(root)=vault::root(){
-  if let Ok(mut file)=std::fs::OpenOptions::new().create(true).append(true).open(root.join("native-update.log")){
-   let _=writeln!(file,"{} {}",env!("CARGO_PKG_VERSION"),message);
-  }
- }
-}
+fn note(message:&'static str){crate::app_log::info("updater",message);}
 // LaunchServices must not see two copies of the same application during an update.
 #[cfg(target_os="macos")]
 fn mac_update_bundle()->Result<std::path::PathBuf,String>{
@@ -50,6 +43,7 @@ pub async fn native_update(app:AppHandle)->Result<Value,String>{
  static UPDATE:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_new(());
  let _update=UPDATE.try_lock().map_err(|_|"Ya se está comprobando una actualización.")?;
  let Some(key)=signing_key() else{return Ok(json!({"enabled":false,"updated":false}));};
+ if crate::recovery::active(){note("Automatic update deferred in safe mode");return Ok(json!({"enabled":false,"updated":false}));}
  if std::env::args().any(|s|s.starts_with("--bridge-ready=")){return Ok(json!({"enabled":false,"updated":false}));}
  // Linux packages installed by a package manager must be upgraded by that
  // package manager, not overwritten with an AppImage.
@@ -82,6 +76,8 @@ pub async fn native_update(app:AppHandle)->Result<Value,String>{
  #[cfg(target_os="macos")]
  let bundle=mac_update_bundle()?;
  note("Verified update; handing off to installer");
+ crate::recovery::settings_backup()?;
+ let _=crate::recovery::ready();
  update.install(bytes).map_err(|_|{note("Installer failed");"No se pudo instalar la actualización."})?;
  // Windows updater exits the process and asks NSIS to relaunch; do not race it.
  #[cfg(target_os="macos")]
@@ -104,7 +100,7 @@ pub async fn bridge_ready(app:AppHandle)->Result<(),String>{
  window.show().map_err(|_|"No se pudo mostrar el launcher.")?;
  let _=window.set_focus();
  if !window.is_visible().unwrap_or(false){return Err("Launcher no visible.".into());}
- let dir=vault::root()?;let p=dir.join(format!("handoff-{nonce}.json"));
+ let dir=crate::layout::legacy_root()?;crate::layout::ensure_dir(&dir)?;let p=dir.join(format!("handoff-{nonce}.json"));
  let body=json!({"nonce":nonce,"version":env!("CARGO_PKG_VERSION")});
  let tmp=p.with_extension("part");
  std::fs::write(&tmp,body.to_string()).map_err(|_|"No se pudo confirmar el inicio nativo.")?;

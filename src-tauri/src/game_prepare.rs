@@ -115,7 +115,7 @@ async fn copy_legacy_file(root:&Path,relative:&Path,tmp:&Path,hash:&str,size:Opt
  if n!=m.len()||size.is_some_and(|s|s!=n)||hex::encode(digest.finalize())!=hash{return Err("Legacy file hash mismatch".into());}
  out.sync_all().await.map_err(|_|"Legacy copy failed")?;Ok(())
 }
-async fn one(c:Client,root:PathBuf,legacy:Option<PathBuf>,d:Download,counter:crate::transfer::Counter)->Result<bool,String>{
+async fn one(c:Client,root:PathBuf,legacy:Option<PathBuf>,d:Download,counter:crate::transfer::Counter,rate:u64)->Result<bool,String>{
  let h=match d.sha{Some(h)=>h,None=>{let b=bytes(&c,&format!("{}.sha1",d.url),4096).await?;let s=std::str::from_utf8(&b).map_err(|_|"Checksum inválido.")?;hash(s.split_whitespace().next().unwrap_or(""))?}};
  let dest=parent(&root,&d.relative).await?;
  if valid_file(&dest,&h,d.size).await{return Ok(true);}
@@ -128,7 +128,6 @@ async fn one(c:Client,root:PathBuf,legacy:Option<PathBuf>,d:Download,counter:cra
  // Only public official artifacts may be persisted partially. The expected
  // content hash is part of the partial filename; nothing is executed until verified.
  let partial=dest.with_extension(format!("sg-{h}.part"));
- let rate=crate::download_limit::rate();
  let mut last=String::new();
  for attempt in 0..3{
   let result=async{
@@ -185,26 +184,32 @@ struct Progress{ id:String,stage:String,done:usize,total:usize,reused:usize,#[se
 async fn batch(app:&AppHandle,c:&Client,root:&Path,id:&str,stage:&str,list:Vec<Download>)->Result<(usize,usize),String>{
  let mut unique=HashMap::<PathBuf,Download>::new();
  for d in list{if let Some(old)=unique.get(&d.relative){if old.sha!=d.sha||old.url!=d.url{return Err("Destinos de descarga incompatibles.".into());}}else{unique.insert(d.relative.clone(),d);}}
- let total=unique.len();let total_bytes=unique.values().try_fold(0u64,|n,d|Some(n.checked_add(d.size?)?));
+ let total=unique.len();crate::app_log::count("downloads","Game files queued",total as u64);let total_bytes=unique.values().try_fold(0u64,|n,d|Some(n.checked_add(d.size?)?));
  let mut meter=crate::transfer::Meter::new();let mut reused_bytes=0u64;let mut verified_bytes=0u64;
  let mut iter=unique.into_values();let mut jobs=JoinSet::new();let mut p=Progress{id:id.into(),stage:stage.into(),done:0,total,reused:0,transfer:meter.sample(total_bytes,0,0,false)};
  let _=app.emit("native-game-progress",p.clone());
- let shared_counter=meter.counter.clone();let legacy=crate::legacy_data::legacy_game_root();
- let spawn=|jobs:&mut JoinSet<(Result<bool,String>,u64)>,d:Download|{let c=c.clone();let root=root.to_owned();let legacy=legacy.clone();let counter=shared_counter.clone();let size=d.size.unwrap_or(0);jobs.spawn(async move{(one(c,root,legacy,d,counter).await,size)});};
+ let shared_counter=meter.counter.clone();let rate=crate::download_limit::rate();let legacy=crate::legacy_data::legacy_game_root();
+ let spawn=|jobs:&mut JoinSet<(Result<bool,String>,u64)>,d:Download|{let c=c.clone();let root=root.to_owned();let legacy=legacy.clone();let counter=shared_counter.clone();let size=d.size.unwrap_or(0);jobs.spawn(async move{(one(c,root,legacy,d,counter,rate).await,size)});};
  // Clone the counter outside the closure so the meter can be sampled independently.
  let mut tick=tokio::time::interval(Duration::from_millis(500));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
- for _ in 0..WORKERS{if let Some(d)=iter.next(){spawn(&mut jobs,d);}}
+ let cap=crate::download_limit::workers(WORKERS,rate);let mut target=cap.min(2).max(1);
+ for _ in 0..target{if let Some(d)=iter.next(){spawn(&mut jobs,d);}}
  let mut error=None;
  while !jobs.is_empty(){
   tokio::select!{
-   _=tick.tick()=>{p.transfer=meter.sample(total_bytes,reused_bytes,verified_bytes,false);let _=app.emit("native-game-progress",p.clone());},
+   _=tick.tick()=>{p.transfer=meter.sample(total_bytes,reused_bytes,verified_bytes,false);
+    target=crate::download_limit::observed_workers(cap,p.transfer.bytes_per_second,p.transfer.received_bytes>0);
+    if error.is_none(){while jobs.len()<target{if let Some(d)=iter.next(){spawn(&mut jobs,d);}else{break;}}}
+    let _=app.emit("native-game-progress",p.clone());},
    result=jobs.join_next()=>{match result{Some(Ok((Ok(reused),size)))=>{p.done+=1;verified_bytes+=size;if reused{p.reused+=1;reused_bytes+=size;}},Some(Ok((Err(e),_)))=>{error=Some(e);},Some(Err(_))=>{error=Some("Descarga interrumpida.".into());},None=>break}
-    if error.is_none(){if let Some(d)=iter.next(){spawn(&mut jobs,d);}}
+    if error.is_none(){while jobs.len()<target{if let Some(d)=iter.next(){spawn(&mut jobs,d);}else{break;}}}
    }
   }
  }
  p.transfer=meter.sample(total_bytes,reused_bytes,verified_bytes,true);let _=app.emit("native-game-progress",p.clone());
- if let Some(e)=error{return Err(e);}
+ if let Some(e)=error{crate::app_log::error("downloads","Game file preparation failed");return Err(e);}
+ crate::app_log::count("downloads","Game files verified",total as u64);
+ crate::app_log::count("downloads","Game files reused",p.reused as u64);
  Ok((total,p.reused))
 }
 fn allowed(v:&Value)->bool{
@@ -377,6 +382,7 @@ pub async fn game_prepare(app:AppHandle,state:tauri::State<'_,AuthState>,games:t
  let i=auth::json_response(auth::backend(&c,&format!("/api/instances/{id}"),Some(&token)),"Instancia").await?;
  if !crate::game_launch::access_allowed(&c,&token,&id,&i).await?{return Err("La cuenta no tiene permiso para jugar esta instancia.".into());}
  if games.has_jobs(){return Err("Cierra Minecraft antes de reparar.".into());}
+ crate::recovery::settings_backup()?;
  let prepared=prepare_for(&app,&c,&id,&i).await?;
  let manifest=auth::json_response(auth::backend(&c,&format!("/api/instances/{id}/manifest"),Some(&token)),"Manifiesto").await?;
  let rows=manifest["files"].as_array().ok_or("Manifiesto inválido.")?;
@@ -423,7 +429,7 @@ pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prep
   forge_url(loader,mc,lv)?;
   if !loader_versions(c,loader,Some(mc)).await?.iter().any(|v|v==lv){return Err(format!("La versión {lv} de {loader} no está publicada para Minecraft {mc}. Edita la instancia y elige una versión compatible."));}
  }
- let root=crate::storage::data_root()?.join("native-game");fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear directorio de juego.")?;
+ let root=crate::storage::game_root()?;fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear directorio de juego.")?;
  if !fs::symlink_metadata(&root).await.map_err(|_|"Directorio no disponible.")?.file_type().is_dir(){return Err("Directorio de juego no seguro.".into());}
  let v=vanilla(&c,mc).await?;
  let custom=crate::java_settings::custom(v.pointer("/javaVersion/majorVersion").and_then(Value::as_u64).unwrap_or(8)).await?;

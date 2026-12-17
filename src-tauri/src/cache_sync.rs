@@ -42,10 +42,9 @@ async fn verified(path:&Path,hash:&str,key:&[u8],size:Option<u64>)->bool{
  let k=key.to_vec();let h=hash.to_owned();
  tokio::task::spawn_blocking(move||cache_crypto::decrypt(&bytes,&k).is_ok_and(|data|cache_crypto::hash_matches(&data,&h))).await.unwrap_or(false)
 }
-async fn download(client:&Client,file:&File,counter:&crate::transfer::Counter,bytes:&mut Vec<u8>)->Result<(),String>{
+async fn download(client:&Client,file:&File,counter:&crate::transfer::Counter,bytes:&mut Vec<u8>,rate:u64)->Result<(),String>{
  let url=file.url.clone().ok_or("No hay URL directa compatible para este archivo.")?;
  // Links are signed; don't send account bearer tokens to file servers.
- let rate=crate::download_limit::rate();
  if file.size.is_none(){bytes.clear();}
  let offset=bytes.len() as u64;
  if offset>0&&file.size==Some(offset){
@@ -70,10 +69,9 @@ async fn download(client:&Client,file:&File,counter:&crate::transfer::Counter,by
  Ok(())
 }
 fn legacy_cache(id:&str)->Option<PathBuf>{
- let root=dirs::config_dir()?.join("SG-Client");
- let path=std::fs::read(root.join("location.json")).ok().filter(|b|b.len()<16384).and_then(|b|serde_json::from_slice::<Value>(&b).ok()).and_then(|v|v["dataDir"].as_str().map(PathBuf::from)).filter(|p|p.is_absolute()&&p.is_dir()).unwrap_or(root);
- Some(path.join("instances").join(id).join(".cache"))
+ Some(crate::legacy_data::legacy_data_root().ok()?.join("instances").join(id).join(".cache"))
 }
+
 async fn save(path:&Path,bytes:&[u8])->Result<(),String>{
  use tokio::io::AsyncWriteExt;
  let tmp=path.with_extension(format!("sg-{:016x}.part",rand::random::<u64>()));
@@ -83,7 +81,7 @@ async fn save(path:&Path,bytes:&[u8])->Result<(),String>{
  if tokio::fs::rename(&tmp,path).await.is_err(){let _=tokio::fs::remove_file(&tmp).await;return Err("No se pudo guardar caché.".into());}
  Ok(())
 }
-async fn one(c:Client,file:File,dir:PathBuf,sources:Arc<Vec<PathBuf>>,key:Arc<Vec<u8>>,counter:crate::transfer::Counter)->Result<bool,String>{
+async fn one(c:Client,file:File,dir:PathBuf,sources:Arc<Vec<PathBuf>>,key:Arc<Vec<u8>>,counter:crate::transfer::Counter,rate:u64)->Result<bool,String>{
  let dest=dir.join(&file.hash);
  if verified(&dest,&file.hash,&key,file.size).await{return Ok(true);}
  for old in sources.iter(){
@@ -102,7 +100,7 @@ async fn one(c:Client,file:File,dir:PathBuf,sources:Arc<Vec<PathBuf>>,key:Arc<Ve
  }
  let mut err=String::new();let mut data=Vec::new();
  for attempt in 0..3{
-  match download(&c,&file,&counter,&mut data).await{
+  match download(&c,&file,&counter,&mut data,rate).await{
    Ok(())=>{let k=key.clone();let encrypted=tokio::task::spawn_blocking(move||cache_crypto::encrypt(&data,&k)).await.map_err(|_|"Error cifrando caché.")??;save(&dest,&encrypted).await?;return Ok(false);}
    Err(e)=>err=e
   }
@@ -125,7 +123,7 @@ pub async fn prepare_cache(app:AppHandle,state:tauri::State<'_,AuthState>,id:Str
 }
 pub async fn sync_manifest(app:&AppHandle,client:&Client,id:&str,m:&Value,key:Vec<u8>)->Result<Value,String>{
  let entries=files(m)?;
- let key=Arc::new(key);let dir=crate::storage::data_root()?.join("native-cache").join(id);
+ let key=Arc::new(key);let dir=crate::storage::cache_root()?.join(id);
  tokio::fs::create_dir_all(&dir).await.map_err(|_|"No se pudo crear caché nativa.")?;
  // Cross-instance reuse is permitted only when the currently authorized
  // instance's encryption key authenticates the bytes and its manifest hash matches.
@@ -133,22 +131,27 @@ pub async fn sync_manifest(app:&AppHandle,client:&Client,id:&str,m:&Value,key:Ve
  if let Some(parent)=dir.parent(){if let Ok(mut rows)=tokio::fs::read_dir(parent).await{
   for _ in 0..256{let Ok(Some(row))=rows.next_entry().await else{break;};if row.path()!=dir&&row.file_type().await.is_ok_and(|t|t.is_dir()&&!t.is_symlink()){sources.push(row.path());}}
  }}
- let sources=Arc::new(sources);let total=entries.len();let total_bytes=entries.iter().try_fold(0u64,|n,d|Some(n.checked_add(d.size?)?));let mut iter=entries.into_iter();
- let mut meter=crate::transfer::Meter::new();let shared_counter=meter.counter.clone();let mut reused_bytes=0u64;let mut verified_bytes=0u64;
+ let sources=Arc::new(sources);let total=entries.len();crate::app_log::count("cache","Managed files queued",total as u64);let total_bytes=entries.iter().try_fold(0u64,|n,d|Some(n.checked_add(d.size?)?));let mut iter=entries.into_iter();
+ let mut meter=crate::transfer::Meter::new();let shared_counter=meter.counter.clone();let rate=crate::download_limit::rate();let mut reused_bytes=0u64;let mut verified_bytes=0u64;
  let mut tasks=tokio::task::JoinSet::new();let mut p=Progress{id:id.to_owned(),done:0,total,reused:0,downloaded:0,transfer:meter.sample(total_bytes,0,0,false)};
  let _=app.emit("native-cache-progress",p.clone());
- let spawn=|tasks:&mut tokio::task::JoinSet<(Result<bool,String>,u64)>,f:File|{let(c,dir,sources,key,counter)=(client.clone(),dir.clone(),sources.clone(),key.clone(),shared_counter.clone());let size=f.size.unwrap_or(0);tasks.spawn(async move{(one(c,f,dir,sources,key,counter).await,size)});};
- for _ in 0..WORKERS{if let Some(f)=iter.next(){spawn(&mut tasks,f);}}
+ let spawn=|tasks:&mut tokio::task::JoinSet<(Result<bool,String>,u64)>,f:File|{let(c,dir,sources,key,counter)=(client.clone(),dir.clone(),sources.clone(),key.clone(),shared_counter.clone());let size=f.size.unwrap_or(0);tasks.spawn(async move{(one(c,f,dir,sources,key,counter,rate).await,size)});};
+ let cap=crate::download_limit::workers(WORKERS,rate);let mut target=cap.min(2).max(1);
+ for _ in 0..target{if let Some(f)=iter.next(){spawn(&mut tasks,f);}}
  let mut tick=tokio::time::interval(Duration::from_millis(500));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
  while !tasks.is_empty(){tokio::select!{
-  _=tick.tick()=>{p.transfer=meter.sample(total_bytes,reused_bytes,verified_bytes,false);let _=app.emit("native-cache-progress",p.clone());},
+  _=tick.tick()=>{p.transfer=meter.sample(total_bytes,reused_bytes,verified_bytes,false);
+   target=crate::download_limit::observed_workers(cap,p.transfer.bytes_per_second,p.transfer.received_bytes>0);
+   while tasks.len()<target{if let Some(f)=iter.next(){spawn(&mut tasks,f);}else{break;}}
+   let _=app.emit("native-cache-progress",p.clone());},
   result=tasks.join_next()=>{match result{
    Some(Ok((Ok(reused),size)))=>{p.done+=1;verified_bytes+=size;if reused{p.reused+=1;reused_bytes+=size;}else{p.downloaded+=1;}},
-   Some(Ok((Err(e),_)))=>{tasks.abort_all();while tasks.join_next().await.is_some(){}return Err(e);},
-   Some(Err(_))=>{tasks.abort_all();while tasks.join_next().await.is_some(){}return Err("Una descarga se interrumpió.".into());},None=>break
-  }if let Some(f)=iter.next(){spawn(&mut tasks,f);}}
+   Some(Ok((Err(e),_)))=>{crate::app_log::error("cache","Managed download failed");tasks.abort_all();while tasks.join_next().await.is_some(){}return Err(e);},
+   Some(Err(_))=>{crate::app_log::error("cache","Managed download interrupted");tasks.abort_all();while tasks.join_next().await.is_some(){}return Err("Una descarga se interrumpió.".into());},None=>break
+  }while tasks.len()<target{if let Some(f)=iter.next(){spawn(&mut tasks,f);}else{break;}}}
  }}
  p.transfer=meter.sample(total_bytes,reused_bytes,verified_bytes,true);let _=app.emit("native-cache-progress",p.clone());
+ crate::app_log::count("cache","Managed files verified",total as u64);
  Ok(serde_json::json!({"files":total,"reused":p.reused,"downloaded":p.downloaded}))
 }
 #[cfg(test)]

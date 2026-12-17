@@ -72,7 +72,7 @@ fn safe_tree(p:&Path,device:u64,allow_links:bool)->R<()> {
  if m.is_dir(){for x in io(fs::read_dir(p))?{safe_tree(&io(x)?.path(),device,allow_links)?;}}else if !m.is_file(){return Err(error("special file refused"));}Ok(())
 }
 fn remove_cache(p:&Path,home:&Path)->R<()> {if !exists(p)?{return Ok(());}let m=plain(p,home)?;if !m.is_dir(){return Err(error("unexpected cache type"));}safe_tree(p,m.dev(),false)?;io(fs::remove_dir_all(p))}
-fn note(root:&Path,s:&str){if let Ok(mut f)=fs::OpenOptions::new().create(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(root.join("electron-cleanup.log")){let _=writeln!(f,"Unix cleanup: {}",s);}}
+fn note(_root:&Path,s:&'static str){crate::app_log::info("cleanup",s);}
 fn native_path(home:&Path,mac:bool)->R<PathBuf>{
  let native=if mac{home.join("Applications/SG-Client Native/SG-Client.app")}else{home.join(".local/share/SG-Client Native/SG-Client.AppImage")};
  let expected=if mac{native.join("Contents/MacOS/sg-client")}else{native.clone()};plain(&expected,home)?;
@@ -155,8 +155,8 @@ pub fn recover_shared_mac(root:&Path,app:&tauri::AppHandle)->R<Option<bool>>{
  let migration:serde_json::Value=read_json(&root.join("bridge-complete.json"),&home)?;
  if !migration["version"].as_str().is_some_and(|v|version(v,"2"))||migration["completedAt"].as_u64().unwrap_or(0)==0{return Err(error("migration confirmation missing"));}
  native_path(&home,true)?;
- let id=match shared_bundle_identity(source){Ok(v)=>v,Err(e)=>{note(root,&format!("shared legacy preserved: {}",e));return Ok(Some(false));}};
- if let Err(e)=shared_legacy_idle(root,source){note(root,&format!("shared legacy deferred: {}",e));return Ok(Some(false));}
+ let id=match shared_bundle_identity(source){Ok(v)=>v,Err(_)=>{note(root,"Shared legacy preserved: validation failed");return Ok(Some(false));}};
+ if let Err(_)=shared_legacy_idle(root,source){note(root,"Shared legacy deferred: application not idle");return Ok(Some(false));}
  let yes=app.dialog().message("Your new SG-Client is authenticated and the previous Electron launcher is still installed in /Applications. Move only the old application to the Trash? This may affect other Mac users who use that app. Your Minecraft worlds, accounts and settings will be preserved.").title("SG-Client — finish migration").buttons(MessageDialogButtons::OkCancelCustom("Move to Trash".into(),"Keep old app".into())).blocking_show();
  if !yes{note(root,"shared legacy cleanup declined");return Ok(Some(false));}
  // Revalidate after the confirmation. Move reversibly; never recursively delete a shared bundle or request elevation.
@@ -166,15 +166,15 @@ pub fn recover_shared_mac(root:&Path,app:&tauri::AppHandle)->R<Option<bool>>{
  if !meta.is_dir()||meta.dev()!=id.0{return Err(error("Trash unavailable on the same volume; old application preserved"));}
  let destination=trash.join(format!("SG-Client Electron {}-{:032x}.app",id.2,rand::random::<u128>()));
  if exists(&destination)?{return Err(error("Trash destination occupied"));}
- if let Err(e)=fs::rename(source,&destination){
-  note(root,&format!("shared legacy move deferred: {}",e));
+ if fs::rename(source,&destination).is_err(){
+  note(root,"Shared legacy move deferred");
   app.dialog().message("macOS did not allow the old application to be moved automatically. You can move /Applications/SG-Client.app to the Trash in Finder. Keep the new launcher in your personal Applications folder.").title("SG-Client — migration").blocking_show();
   return Ok(Some(false));
  }
  note(root,"shared Electron application moved to Trash; account and game files preserved");
  Ok(Some(true))
 }
-pub fn cleanup(root:&Path)->R<bool>{if ONCE.swap(true,Ordering::AcqRel){return Ok(false);}match run(root){Ok(v)=>Ok(v),Err(e)=>{note(root,&format!("deferred: {}",e));Err(e)}}}
+pub fn cleanup(root:&Path)->R<bool>{if ONCE.swap(true,Ordering::AcqRel){return Ok(false);}match run(root){Ok(v)=>Ok(v),Err(e)=>{note(root,"Unix cleanup deferred");Err(e)}}}
 #[cfg(test)]mod tests{
  use super::*;
  #[test]fn only_known_user_installations(){let h=Path::new("/home/player");assert!(eligible(&h.join("Downloads/SG-Client.AppImage"),h,false));assert!(eligible(&h.join("Applications/SG-Client.app"),h,true));assert!(!eligible(Path::new("/Applications/SG-Client.app"),h,true));assert!(!eligible(&h.join(".local/share/SG-Client Native/SG-Client.AppImage"),h,false));assert!(!eligible(&h.join("Downloads/other.AppImage"),h,false));}

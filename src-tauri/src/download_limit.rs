@@ -11,3 +11,19 @@ pub async fn pace(rate:u64,n:usize){
 }
 #[cfg(test)]
 mod tests{use super::*;#[test]fn slow_connection_gets_time(){assert!(timeout(125000,240,512*1024*1024)>Duration::from_secs(240));}}
+
+// Bound parallel work by CPU and user-selected throughput. A small initial
+// fan-out avoids saturating slow links or low-core PCs.
+pub fn workers(max:usize,rate:u64)->usize{
+ let cpus=std::thread::available_parallelism().map(|n|n.get()).unwrap_or(2);
+ let network=if rate==0{max}else if rate<500_000{1}else if rate<2_000_000{2}else if rate<5_000_000{4}else{max};
+ max.min(network).min(cpus.max(2)).max(1)
+}
+
+pub fn observed_workers(cap:usize,speed:u64,has_traffic:bool)->usize{
+ if !has_traffic||speed==0{return cap.min(2).max(1);}
+ let measured=if speed<256_000{1}else if speed<1_000_000{2}else if speed<4_000_000{4}else{cap};
+ cap.min(measured).max(1)
+}
+#[cfg(test)]
+mod adaptive_tests{use super::*;#[test]fn bounded(){assert_eq!(observed_workers(8,100_000,true),1);assert_eq!(observed_workers(8,2_000_000,true),4);assert_eq!(observed_workers(2,9_000_000,true),2);assert_eq!(observed_workers(8,0,false),2);assert_eq!(workers(8,100_000),1);}}

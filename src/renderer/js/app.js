@@ -2047,7 +2047,7 @@ function renderConfigPickedFilesList() {
 
 /* ---------------- Settings ---------------- */
 
-const settingsState = { javaMode: 'auto', totalMemoryMb: 8192 };
+const settingsState = { javaMode: 'auto', totalMemoryMb: 8192, recommendedMemoryMb: null };
 
 function mbLabel(mb) {
   const gb = mb / 1024;
@@ -2065,7 +2065,7 @@ function syncMemoryUi(fromRange) {
   $('#settings-max-memory-label').classList.toggle('warn', share > 0.75);
   $('#settings-ram-hint').textContent = share > 0.75
     ? `That leaves little RAM for Windows and Discord (this PC has ${mbLabel(settingsState.totalMemoryMb)})`
-    : `How much RAM Minecraft can use (this PC has ${mbLabel(settingsState.totalMemoryMb)})`;
+    : `How much RAM Minecraft can use (this PC has ${mbLabel(settingsState.totalMemoryMb)})` + (settingsState.recommendedMemoryMb ? ` · Recommended baseline: ${mbLabel(settingsState.recommendedMemoryMb)}` : '');
   const pct = ((value - range.min) / (range.max - range.min)) * 100;
   range.style.setProperty('--fill', `${Math.max(0, Math.min(100, pct))}%`);
 }
@@ -2094,7 +2094,7 @@ async function loadJavaStatus() {
 }
 
 function applyReduceMotion(on) {
-  document.body.classList.toggle('reduce-motion', !!on);
+  document.body.classList.toggle('reduce-motion', !!on || window.sg.safeMode===true);
 }
 
 async function loadSettingsView() {
@@ -2104,7 +2104,8 @@ async function loadSettingsView() {
     return;
   }
 
-  if (sys && sys.ok) settingsState.totalMemoryMb = sys.totalMemoryMb;
+  if (sys && sys.ok && Number.isFinite(sys.totalMemoryMb)) settingsState.totalMemoryMb = sys.totalMemoryMb;
+  settingsState.recommendedMemoryMb = sys?.recommendedMemoryMb || null;
   const total = settingsState.totalMemoryMb;
   const maxSlider = Math.max(2048, Math.floor((total - 512) / 512) * 512);
   const range = $('#settings-max-memory-range');
@@ -2288,6 +2289,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   (async()=>{
     if(!window.sg.nativePreview){await checkSession();return;}
     // Signed updater needs no Microsoft or Keychain credentials. Check first.
+    const recovery=await window.sg.recovery.status();
+    window.sg.safeMode=recovery?.safeMode===true;
+    if(window.sg.safeMode){applyReduceMotion(true);showToast(progressText('Modo seguro activo. Abre Ayuda y comentarios para volver al modo normal.','Safe mode active. Open Help & feedback to return to normal mode.'),'info');}
     try {
       const r=await window.sg.updater.install();
       if(r?.ok===false){console.warn('Update check unavailable');showToast('Update unavailable. You can continue using the launcher.','info');}
@@ -2296,6 +2300,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     finally {document.getElementById('native-update-banner')?.remove();}
     await checkSession();
     window.sg.startupReady=true;
-    await window.sg.cleanupElectron().catch(e=>console.warn('Electron cleanup deferred',e));
+    await window.sg.recovery.ready().catch(()=>{});
+    if(!window.sg.safeMode){
+      await window.sg.cleanupElectron().catch(e=>console.warn('Electron cleanup deferred',e));
+      setTimeout(()=>window.sg.maintenance.cleanup().catch(()=>{}),20000);
+    }
   })().catch(e=>showToast(e.message||String(e),'error'));
 });

@@ -58,9 +58,13 @@ fn migrate(src:&Path,dst:&Path)->io::Result<()>{
  result
 }
 pub(crate) fn legacy_data_root()->Result<PathBuf,String>{
- let old=dirs::config_dir().ok_or("No se encontró AppData.")?.join("SG-Client");
+ let old=crate::layout::electron_root()?;
  let file=old.join("location.json");
- let data:PathBuf=match fs::read(&file){Ok(b)if b.len()<=16384=>{let l:serde_json::Value=serde_json::from_slice(&b).map_err(|_|"Ubicación anterior inválida.")?;match l["dataDir"].as_str(){Some(p)if Path::new(p).is_absolute()=>PathBuf::from(p),_=>return Err("Ubicación anterior inválida.".into())}},Err(e)if e.kind()==io::ErrorKind::NotFound=>old,_=>return Err("No se pudo leer la ubicación anterior.".into())};
+ let data:PathBuf=match fs::read(&file){Ok(b)if b.len()<=16384=>{let l:serde_json::Value=serde_json::from_slice(&b).map_err(|_|"Ubicación anterior inválida.")?;match l["dataDir"].as_str(){Some(p)if Path::new(p).is_absolute()=>{
+ let configured=PathBuf::from(p);
+ let original=dirs::config_dir().map(|base|base.join("SG-Client"));
+ if original.as_ref().is_some_and(|original|(configured.as_path()==original.as_path()||(cfg!(windows)&&configured.to_string_lossy().eq_ignore_ascii_case(&original.to_string_lossy())))&&!original.exists())&&old!=configured{old.clone()}else{configured}
+ },_=>return Err("Ubicación anterior inválida.".into())}},Err(e)if e.kind()==io::ErrorKind::NotFound=>old,_=>return Err("No se pudo leer la ubicación anterior.".into())};
  Ok(data)
 }
 pub(crate) fn legacy_game_root()->Option<PathBuf>{
