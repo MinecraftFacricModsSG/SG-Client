@@ -58,6 +58,7 @@ pub fn classify(s:&str)->Option<&'static str>{
  else if ["mixinapplyerror","mixintransformererror","invalidmixinexception","injectionerror","critical injection failure"].iter().any(|x|s.contains(*x)){Some("A Mixin failed. Review the crash log for the responsible mod and its compatible version.")}
  else if ["glfw error","failed to create window","opengl context","pixel format not accelerated"].iter().any(|x|s.contains(*x)){Some("Possible graphics driver or OpenGL problem. Check graphics compatibility.")}
  else if ["zipexception","invalid or corrupt jarfile","invalid loc header"].iter().any(|x|s.contains(*x)){Some("A JAR may be damaged. Run Repair instance.")}
+ else if s.contains("api.minecraftservices.com")&&(s.contains("connect timed out")||s.contains("sockettimeoutexception")){Some("Minecraft could not reach its official authentication or certificate service. Check the connection and try again; this does not necessarily mean the session expired.")}
  else{None}
 }
 pub fn fresh_log(root:&Path,started:std::time::SystemTime)->Option<&'static str>{
@@ -77,7 +78,7 @@ pub async fn crash_reason(root:&Path,started:std::time::SystemTime,task:&mut tok
  let stderr=match tokio::time::timeout(std::time::Duration::from_secs(2),&mut *task).await{Ok(Ok(b))=>classify(&String::from_utf8_lossy(&b)),_=>{task.abort();None}};
  stderr.or_else(||fresh_log(root,started))
 }
-#[cfg(test)]mod tests{use super::*;#[test]fn diagnoses_known_errors_without_echoing_tokens(){assert!(classify("OutOfMemoryError: secret").unwrap().contains("memory"));assert!(classify("MixinApplyError").is_some());assert!(classify("random error").is_none());}
+#[cfg(test)]mod tests{use super::*;#[test]fn diagnoses_known_errors_without_echoing_tokens(){assert!(classify("OutOfMemoryError: secret").unwrap().contains("memory"));assert!(classify("MixinApplyError").is_some());assert!(classify("random error").is_none());assert!(classify("Failed to POST https://api.minecraftservices.com/player/certificates: Connect timed out").unwrap().contains("certificate service"));assert!(classify("Connect timed out").is_none());}
 #[test]fn dependency_checks_are_advisory(){let mut m=Mods::default();m.add("example","1",false);m.require("example","geckolib");m.require("example","minecraft");assert_eq!(m.finish(),vec!["example: possible missing dependency geckolib"]);}}
 
 #[cfg(test)]mod metadata_tests{

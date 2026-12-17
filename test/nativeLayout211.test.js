@@ -5,8 +5,8 @@ const fs=require('node:fs');
 const read=p=>fs.readFileSync(require('node:path').join(__dirname,'..',p),'utf8');
 const rust=f=>read('src-tauri/src/'+f+'.rs');
 test('native version and new layout are consistent',()=>{
- assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version,'2.1.2');
- assert.match(read('src-tauri/Cargo.toml'),/version = "2\.1\.2"/);
+ assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version,'2.1.3');
+ assert.match(read('src-tauri/Cargo.toml'),/version = "2\.1\.3"/);
  assert.match(rust('layout'),/join\("CarlitosSG"\)/);
  assert.match(rust('vault'),/crate::layout::config_root\(\)/);
  assert.match(rust('storage'),/crate::layout::default_data\(\)/);

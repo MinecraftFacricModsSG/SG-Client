@@ -22,6 +22,7 @@ mod game_prepare;
 mod admin;
 mod settings;
 mod game_launch;
+mod stage_recovery;
 mod support;
 mod system_report;
 mod skins;

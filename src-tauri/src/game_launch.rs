@@ -35,15 +35,29 @@ struct Reservation{games:GameState,id:String}
 impl Drop for Reservation{fn drop(&mut self){if let Ok(mut j)=self.games.jobs.lock(){j.remove(&self.id);}}}
 struct Stage{root:PathBuf,owned:Vec<PathBuf>}
 impl Drop for Stage{
- fn drop(&mut self){for path in self.owned.iter().rev(){if path.starts_with(&self.root){let _=std::fs::remove_dir_all(path);}}}
+ fn drop(&mut self){for path in self.owned.iter().rev(){if path.starts_with(&self.root)&&crate::layout::metadata(path).is_ok_and(|m|m.is_some_and(|m|m.is_dir())){if std::fs::remove_dir_all(path).is_err(){crate::app_log::info("minecraft","Temporary files retained for recovery");}}}}
 }
 fn local_root(id:&str)->Result<PathBuf,String>{if !instances::valid_id(id){return Err("Instancia inválida.".into());}Ok(crate::storage::instances_root()?.join(id))}
-async fn stage_dirs(id:&str)->Result<Stage,String>{
+async fn stage_dirs(app:&AppHandle,id:&str,key:&[u8])->Result<Stage,String>{
  let root=local_root(id)?;let copy_root=root.clone();let copy_id=id.to_owned();tokio::task::spawn_blocking(move||crate::legacy_data::migrate_instance(&copy_id,&copy_root)).await.map_err(|_|"Migración interrumpida.")??;fs::create_dir_all(&root).await.map_err(|_|"No se pudo crear instancia.")?;
  let root_meta=fs::symlink_metadata(&root).await.map_err(|_|"Instancia no disponible.")?;
  if !plain_metadata(&root_meta)||!root_meta.is_dir(){return Err("Carpeta de instancia insegura.".into());}
+ // Recover only abandoned managed directory names after verifying no Java
+ // process is still alive. Unknown content is never loaded or erased.
+ let check_root=root.clone();
+ let pending=tokio::task::spawn_blocking(move||crate::stage_recovery::pending(&check_root)).await.map_err(|_|"Recuperación interrumpida.")??;
+ if !pending.is_empty(){
+  event(app,id,"checking","Recuperando archivos temporales de la sesión anterior…");
+  let java=crate::stage_recovery::any_java_running().await?;
+  let cache=crate::storage::cache_root()?.join(id);let move_root=root.clone();let key=key.to_vec();
+  let report=tokio::task::spawn_blocking(move||crate::stage_recovery::recover(&move_root,&cache,&key,java)).await.map_err(|_|"Recuperación interrumpida.")??;
+  crate::app_log::count("minecraft","Recovered staging folders",report.recovered as u64);
+  crate::app_log::count("minecraft","Verified duplicate bytes recovered",report.duplicates);
+  let message=if report.preserved{"Archivos temporales recuperados. Los archivos no identificados se conservaron en .sg-recovery dentro de la instancia."}else{"Archivos temporales recuperados y verificados."};
+  let _=app.emit("native-launch-progress",json!({"instanceId":id,"phase":"recovered","message":message,"preserved":report.preserved}));
+ }
  let mut stage=Stage{root:root.clone(),owned:vec![]};
- for name in ["mods",".active-mods","resourcepacks","shaderpacks","natives"]{
+ for name in crate::stage_recovery::DIRECTORIES{
   let p=root.join(name);
   // Refuse all pre-existing files (including manually added jars). Never erase user data.
   match fs::symlink_metadata(&p).await{
@@ -294,6 +308,20 @@ async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,se
  if let Some(c)=&c{server_event(c,&session.backend_token,&id,"stop").await;}
  record_time(&id,started.elapsed().as_millis() as u64);
  let _=fs::write(stage.root.join("sg-preview-last.txt"),format!("{message}\nDuración: {} s\n",started.elapsed().as_secs())).await;
+ // Windows may retain handles briefly after Java exits. Do not silently
+ // assume a recursive cleanup succeeded. The next launch recovers leftovers.
+ let mut stage=stage;
+ if child.try_wait().is_ok_and(|s|s.is_some()){
+  for _ in 0..3{
+   let paths=stage.owned.clone();
+   let pending=tokio::task::spawn_blocking(move||paths.into_iter().filter(|p|{
+    if crate::layout::metadata(p).is_ok_and(|m|m.is_some_and(|m|m.is_dir())){let _=std::fs::remove_dir_all(p);}
+    crate::layout::metadata(p).is_ok_and(|m|m.is_some())
+   }).collect::<Vec<_>>()).await;
+   if let Ok(paths)=pending{stage.owned=paths;}else{break;}
+   if stage.owned.is_empty(){break;}tokio::time::sleep(Duration::from_millis(250)).await;
+  }
+ }else{stage.owned.clear();crate::app_log::info("minecraft","Java still active; deferred staging cleanup");}
  drop(stage);drop(reservation);event(&app,&id,if crashed{"crashed"}else{"exited"},message);
  let rpc_games=app.state::<GameState>().inner().clone();tauri::async_runtime::spawn(async move{crate::discord::refresh(&rpc_games).await;});
  if !app.state::<GameState>().has_jobs(){if let Some(w)=app.get_webview_window("main"){let _=w.show();}}
@@ -324,6 +352,8 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
   cache_sync::sync_manifest(app,&c,id,&manifest,key.clone()).await?;
  }
  if stop.load(Ordering::Acquire){return Err("Inicio cancelado.".into());}
+ // A long transfer can outlive the backend session as well.
+ s=auth::launch_session(state,account).await?;
  // A changed manifest must be downloaded and verified again, never start partially.
  let final_manifest=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}/manifest")),"Manifiesto").await?;
  // Signed URLs can rotate, so compare actual managed content and behavior, not download URLs.
@@ -331,12 +361,21 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  if fingerprint(&manifest)!=fingerprint(&final_manifest){return Err("Los archivos de la instancia cambiaron; vuelve a preparar.".into());}
  let warnings=scan_managed(id,&manifest,&key,loader).await?;
  if !warnings.is_empty(){let _=app.emit("native-launch-progress",json!({"instanceId":id,"phase":"diagnostic","warnings":warnings}));}
- let stage=stage_dirs(id).await?;
+ let stage=stage_dirs(app,id,&key).await?;
  for jar in &p.native_jars{let b=fs::read(jar).await.map_err(|_|"Librería nativa no disponible.")?;let dest=stage.root.join("natives");tokio::task::spawn_blocking(move||unzip(&b,&dest,true)).await.map_err(|_|"Extracción interrumpida.")??;}
  materialize(id,&stage,&manifest,&key,loader).await?;
  activate_packs(&stage,&manifest).await?;
  let prefs=crate::recovery::effective(settings::native_settings_get()?);
- let server=latest["serverAddress"].as_str().filter(|v|join&&latest["autoJoin"].as_bool()!=Some(false)&&!v.is_empty());
+ // A long managed download or extraction can outlive the token checked
+ // earlier. Recheck the selected account and server authorization immediately
+ // before constructing Java's actual access-token arguments.
+ if stop.load(Ordering::Acquire){return Err("Inicio cancelado.".into());}
+ event(app,id,"checking","Verificando sesión de Minecraft…");
+ s=auth::launch_session(state,account).await?;
+ let verified=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}")),"Instancia").await?;
+ if !access_allowed(&c,&s.backend_token,id,&verified).await?||["mcVersion","loader","loaderVersion","fabricVersion","serverAddress","autoJoin"].iter().any(|k|verified[*k]!=latest[*k]){return Err("La instancia cambió durante la preparación; vuelve a intentar.".into());}
+ if stop.load(Ordering::Acquire){return Err("Inicio cancelado.".into());}
+ let server=verified["serverAddress"].as_str().filter(|v|join&&verified["autoJoin"].as_bool()!=Some(false)&&!v.is_empty());
  if server.is_some_and(|v|v.len()>255||v.starts_with('-')||v.chars().any(|c|c.is_whitespace()||c.is_control())){return Err("Dirección de servidor inválida.".into());}
  let argv=launch_args(&p,&stage,&s,loader,&prefs,server)?;
  event(app,id,"launching","Iniciando Minecraft nativo…");
@@ -350,8 +389,8 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  let mut stderr=tokio::spawn(crate::diagnostics::stderr_tail(child.stderr.take().ok_or("No se pudo supervisar Java.")?));
  for _ in 0..10{tokio::time::sleep(Duration::from_millis(500)).await;if stop.load(Ordering::Acquire){let _=child.kill().await;stderr.abort();return Err("Inicio cancelado.".into());}if child.try_wait().map_err(|_|"No se pudo supervisar Java.")?.is_some(){return Err(crate::diagnostics::crash_reason(&stage.root,launch_time,&mut stderr).await.unwrap_or("Minecraft se cerró durante el arranque. Revisa los logs de la instancia.").into());}}
  let java=p.profile.pointer("/javaVersion/majorVersion").and_then(Value::as_u64);
- let _=crate::system_report::record_last(&latest,java);
- Ok((child,s,stage,latest,stderr,launch_time))
+ let _=crate::system_report::record_last(&verified,java);
+ Ok((child,s,stage,verified,stderr,launch_time))
 }
 #[tauri::command]
 pub async fn game_play(app:AppHandle,state:tauri::State<'_,AuthState>,games:tauri::State<'_,GameState>,id:String,account_id:Option<String>,join:Option<bool>)->Result<(),String>{

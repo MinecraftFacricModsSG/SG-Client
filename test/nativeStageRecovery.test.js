@@ -1,0 +1,32 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const rust=name=>fs.readFileSync(path.join(__dirname,'../src-tauri/src',name+'.rs'),'utf8');
+test('abandoned stage recovery is restricted to nonpersistent launch directories',()=>{
+ const recovery=rust('stage_recovery').split('#[cfg(test)]')[0];
+ assert.match(recovery,/DIRECTORIES:\[&str;5\]=\["mods","\.active-mods","resourcepacks","shaderpacks","natives"\]/);
+ assert.match(recovery,/\.sg-recovery/);
+ assert.match(recovery,/fs::rename\(&from,&to\)/);
+ assert.doesNotMatch(recovery,/remove_dir_all/);
+ assert.match(recovery,/if java_running\{return Err/);
+ assert.ok(recovery.indexOf('if java_running')<recovery.indexOf('fs::rename(&from,&to)'));
+ assert.match(recovery,/crate::layout::metadata\(path\)/);
+ assert.match(recovery,/crate::cache_crypto::decrypt\(&blob,key\)/);
+ assert.match(recovery,/same_bytes\(path,&plain\)/);
+ assert.match(recovery,/if duplicate\(&p,cache,key\)/);
+ assert.match(rust('main'),/mod stage_recovery;/);
+});
+test('launch recovers residual directories after process safety check and refreshes before Java',()=>{
+ const launch=rust('game_launch');
+ const stage=launch.slice(launch.indexOf('async fn stage_dirs'),launch.indexOf('fn safe_entry'));
+ assert.ok(stage.indexOf('any_java_running().await?')<stage.indexOf('stage_recovery::recover'));
+ assert.ok(stage.indexOf('stage_recovery::recover')<stage.indexOf('let mut stage=Stage'));
+ const start=launch.slice(launch.indexOf('async fn prepare_and_start'),launch.indexOf('pub async fn game_play'));
+ const finalSession=start.lastIndexOf('auth::launch_session(state,account).await?');
+ assert.ok(finalSession>start.indexOf('materialize(id,&stage'));
+ assert.ok(finalSession<start.indexOf('let argv=launch_args'));
+ assert.ok(finalSession<start.indexOf('command.spawn()'));
+ assert.match(start.slice(finalSession),/access_allowed\(&c,&s.backend_token,id,&verified\)/);
+ assert.match(rust('diagnostics'),/s\.contains\("api\.minecraftservices\.com"\).*s\.contains\("connect timed out"\)/);
+});

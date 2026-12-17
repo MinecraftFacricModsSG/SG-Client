@@ -491,6 +491,7 @@ function initPlayView() {
   // This listener is global (not tied to which view is showing) so progress
   // keeps being tracked correctly even if you navigate away and come back.
   window.sg.instances.onLaunchProgress((data) => {
+    if(data.phase==='recovered'){showToast(data.preserved?progressText('Archivos recuperados. Los desconocidos están en .sg-recovery dentro de la instancia.','Recovered files. Unknown files are in .sg-recovery inside the instance.'):progressText('Archivos temporales recuperados y verificados.','Temporary files recovered and verified.'),'success');return;}
     if(data.phase==='diagnostic'){const warnings=Array.isArray(data.warnings)?data.warnings:[];if(warnings.length)showToast(warnings.slice(0,3).join(' · ')+(warnings.length>3?' (+'+(warnings.length-3)+')':''),'info');return;}
     if (data.phase === 'crash-reported') {
       showToast(data.message, 'info');
