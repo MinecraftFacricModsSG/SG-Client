@@ -119,7 +119,7 @@ fn absent(p:&std::path::Path)->Result<bool,String>{
 fn check_clean_install(config:&std::path::Path,active_root:&std::path::Path)->Result<(),String>{
     // Do not mint a replacement identity for an existing installation. The
     // Electron handoff remains the only way to import legacy credentials.
-    if !absent(&config.join("SG-Client"))?||!absent(&config.join("CarlitosSG/SG-Client/config/recovery/previous-electron"))?{
+    if !absent(&crate::layout::electron_root_at(config)?)?{
         return Err("Se encontró SG-Client anterior. Migra las cuentas antes de iniciar sesión; no borres los datos anteriores.".into());
     }
     for name in ["SG-Client-Native","SG-Client-Native-Preview"]{
@@ -129,8 +129,9 @@ fn check_clean_install(config:&std::path::Path,active_root:&std::path::Path)->Re
         }
     }
     for name in ["SG-Client","SG-Client-Preview"] {
-        let dir=config.join("CarlitosSG").join(name).join("config");
-        if dir!=active_root&&!absent(&dir.join("native-vault.bin"))?{return Err("Se encontró otra instalación nativa. Conserva sus cuentas.".into());}
+        for dir in [config.join(name).join("config"),config.join("CarlitosSG").join(name).join("config")]{
+            if dir!=active_root&&!absent(&dir.join("native-vault.bin"))?{return Err("Se encontró otra instalación nativa. Conserva sus cuentas.".into());}
+        }
     }
     Ok(())
 }

@@ -66,6 +66,42 @@ pub async fn any_java_running()->Result<bool,String>{
  parse_processes(&String::from_utf8_lossy(&out.stdout),cfg!(windows)).ok_or_else(||"No se pudo comprobar si Java sigue abierto.".into())
 }
 
+// Root relocation must also avoid another launcher process. The inventory
+// contains only executable names and PIDs; never inspect command lines.
+fn migration_processes(text:&str,windows:bool,own:u32)->Option<bool>{
+ let mut seen_self=false;
+ let mut busy=false;
+ for line in text.lines().map(str::trim).filter(|l|!l.is_empty()){
+  let (pid,name)=if windows{
+   let (name,tail)=line.strip_prefix('"')?.split_once('"')?;
+   let (pid,_)=tail.strip_prefix(",\"")?.split_once('"')?;
+   (pid.parse::<u32>().ok()?,name)
+  }else{
+   let (pid,name)=line.split_once(char::is_whitespace)?;
+   (pid.parse::<u32>().ok()?,name.trim())
+  };
+  if pid==own{seen_self=true;continue;}
+  let name=name.rsplit(['/', '\\']).next().unwrap_or(name).to_ascii_lowercase();
+  if java_name(&name)||["sg-client","sg-client.exe","sg-client-native","sg-client-native.exe","sg-client.appimage"].contains(&name.as_str())||name.starts_with("sg-client-")&&name.ends_with(".appimage"){busy=true;}
+ }
+ seen_self.then_some(busy)
+}
+pub async fn migration_busy()->Result<bool,String>{
+ let mut c={
+  #[cfg(windows)]{
+   let root=PathBuf::from(std::env::var_os("SystemRoot").ok_or("Process inventory unavailable.")?);
+   if !root.is_absolute(){return Err("Process inventory unavailable.".into());}
+   let mut c=tokio::process::Command::new(root.join("System32/tasklist.exe"));c.args(["/FO","CSV","/NH"]).creation_flags(0x08000000);c
+  }
+  #[cfg(not(windows))]{
+   let mut c=tokio::process::Command::new(if Path::new("/bin/ps").is_file(){"/bin/ps"}else{"/usr/bin/ps"});c.args(["-A","-o","pid=","-o","comm="]);c
+  }
+ };
+ c.stdin(std::process::Stdio::null()).kill_on_drop(true);
+ let out=tokio::time::timeout(Duration::from_secs(8),c.output()).await.map_err(|_|"Process inventory timed out.")?.map_err(|_|"Process inventory unavailable.")?;
+ if !out.status.success()||out.stdout.len()>4*1024*1024{return Err("Process inventory unavailable.".into());}
+ migration_processes(&String::from_utf8_lossy(&out.stdout),cfg!(windows),std::process::id()).ok_or_else(||"Process inventory unavailable.".into())
+}
 fn content_hash(path:&Path,size:u64)->Option<String>{
  let mut file=BufReader::new(fs::File::open(path).ok()?);
  let mut sha=Sha1::new();let mut buf=[0u8;65536];let mut n=0u64;
@@ -148,6 +184,12 @@ pub fn recover(root:&Path,cache:&Path,key:&[u8],java_running:bool)->Result<Repor
   assert_eq!(parse_processes("/opt/java/bin/java\n",false),Some(true));
   assert_eq!(parse_processes("systemd\nFirefox\n",false),Some(false));
   assert_eq!(parse_processes("",false),None);
+ }
+ #[test]fn root_migration_process_check(){
+  assert_eq!(migration_processes("10 sg-client\n20 java\n",false,10),Some(true));
+  assert_eq!(migration_processes("10 sg-client\n20 firefox\n",false,10),Some(false));
+  assert_eq!(migration_processes("20 firefox\n",false,10),None);
+  assert_eq!(migration_processes("\"sg-client.exe\",\"10\"\n\"SG-Client.exe\",\"11\"\n",true,10),Some(true));
  }
  #[test]fn recovery_preserves_unknown_and_worlds_and_reclaims_only_verified_duplicate(){
   let p=fixture();let cache=p.join("cache");fs::create_dir(&cache).unwrap();let key=[8u8;32];

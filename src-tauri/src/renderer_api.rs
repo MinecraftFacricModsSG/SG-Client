@@ -29,7 +29,41 @@ pub async fn renderer_read(state:tauri::State<'_,AuthState>,op:String,id:Option<
  let _guard=state.operation.lock().await;
  let token=auth::token(&state).await?;
  let client=auth::http()?;
- auth::json_response(auth::backend(&client,&path,Some(&token)),"SG-Client").await
+ let data=auth::json_response(auth::backend(&client,&path,Some(&token)),"SG-Client").await?;
+ if op=="instances"{
+  if let Some(account)=state.session.lock().await.as_ref().map(|s|s.profile.id.clone()){
+   let _=save_startup_catalog(&account,&data);
+  }
+ }
+ Ok(data)
+}
+fn catalog_path()->Result<PathBuf,String>{Ok(crate::vault::root()?.join("startup-catalog.json"))}
+fn catalog_names(rows:&Value)->Vec<String>{
+ rows.as_array().into_iter().flatten().filter(|r|r["archived"]!=true&&r["canPlay"]==true).take(8)
+  .filter_map(|r|r["displayName"].as_str().map(|n|n.chars().filter(|c|!c.is_control()).take(100).collect())).collect()
+}
+fn save_startup_catalog(account:&str,rows:&Value)->Result<(),String>{
+ let path=catalog_path()?;crate::layout::plain_dir(path.parent().ok_or("Catalog path unavailable.")?)?;crate::layout::metadata(&path)?;
+ let temp=path.with_extension(format!("sg-{:016x}.part",rand::random::<u64>()));
+ use std::io::Write;
+ let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|_|"Catalog unavailable.")?;
+ let bytes=json!({"account":account,"names":catalog_names(rows)}).to_string();
+ if f.write_all(bytes.as_bytes()).is_err(){drop(f);let _=std::fs::remove_file(&temp);return Err("Catalog unavailable.".into());}drop(f);
+ if std::fs::rename(&temp,&path).is_err(){let _=std::fs::remove_file(&temp);return Err("Catalog unavailable.".into());}Ok(())
+}
+#[tauri::command]
+pub async fn startup_catalog()->Vec<String>{
+ tokio::task::spawn_blocking(||{
+ // Local display only: never return IDs, tokens, permissions or launch actions.
+ let result=(||->Option<Vec<String>>{
+  let v=crate::vault::load_optional().ok()??;let id=v.active_id?;
+  let path=catalog_path().ok()?;crate::layout::plain_dir(path.parent()?).ok()?;
+  let m=crate::layout::metadata(&path).ok()??;if !m.is_file()||m.len()>16384{return None;}
+  let raw=std::fs::read(path).ok()?;let rows:Value=serde_json::from_slice(&raw).ok()?;
+  if rows["account"].as_str()!=Some(id.as_str()){return None;}
+  Some(rows["names"].as_array()?.iter().take(8).filter_map(|n|n.as_str().map(|s|s.chars().filter(|c|!c.is_control()).take(100).collect())).collect())
+ })();result.unwrap_or_default()
+ }).await.unwrap_or_default()
 }
 fn legacy_root()->Option<PathBuf>{crate::layout::electron_root().ok()}
 #[tauri::command]

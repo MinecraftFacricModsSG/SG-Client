@@ -84,6 +84,7 @@ function showView(name) {
   hideInstanceTooltip();
   document.querySelectorAll('.view').forEach((el) => el.classList.remove('active'));
   const target = $(`#view-${name}`);
+  if(name!=='loading'){const el=$('#startup-catalog');el?.replaceChildren();el?.classList.add('hidden');}
   if (target) target.classList.add('active');
 
   const sidebar = $('#app-sidebar');
@@ -552,7 +553,7 @@ function applyPermissionVisibility() {
 }
 
 function initHomeSearch() {
-  $('#home-search').addEventListener('input', () => renderInstanceGrids());
+  let searchTimer;$('#home-search').addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(renderInstanceGrids,100);});
 }
 
 async function enterHome() {
@@ -578,10 +579,19 @@ async function enterHome() {
   if (window.SGF) window.SGF.onHome();
 }
 
+let instanceListFlight=null;
 async function refreshInstances() {
-  state.instances = await window.sg.instances.list();
-  renderSidebarInstances();
-  renderInstanceGrids();
+  const account=state.profile?.id||state.profile?.uuid||state.profile?.name;
+  if(instanceListFlight?.account===account)return instanceListFlight.promise;
+  const entry={account,promise:null};
+  entry.promise=(async()=>{
+    const rows=await window.sg.instances.list();
+    if((state.profile?.id||state.profile?.uuid||state.profile?.name)!==account)return;
+    state.instances=rows;
+    renderSidebarInstances();renderInstanceGrids();
+  })();
+  instanceListFlight=entry;
+  try{await entry.promise;}finally{if(instanceListFlight===entry)instanceListFlight=null;}
 }
 
 const DEFAULT_ICON = 'assets/icon-glass.svg';
@@ -602,6 +612,22 @@ function cssUrl(url) {
   return `url(${JSON.stringify(String(url))})`;
 }
 
+// Queue thumbnail fetching until the element is within a visible scroll area.
+const lazyArtwork=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
+  for(const entry of entries)if(entry.isIntersecting){
+    const el=entry.target;lazyArtwork.unobserve(el);
+    if(el.isConnected&&el.dataset.artwork){el.style.backgroundImage=cssUrl(el.dataset.artwork);delete el.dataset.artwork;}
+  }
+},{rootMargin:'100px'}):null;
+function deferArtwork(el,url,fallback){
+  el.style.backgroundImage=cssUrl(fallback);
+  if(!lazyArtwork){el.style.backgroundImage=cssUrl(url);return;}
+  el.dataset.artwork=url;lazyArtwork.observe(el);
+}
+function clearArtContainer(container){
+  if(lazyArtwork)container.querySelectorAll('[data-artwork]').forEach(el=>lazyArtwork.unobserve(el));
+  container.replaceChildren();
+}
 function instanceThumbUrl(instance) {
   return resolveInstanceImageUrl(instance.thumbnail, DEFAULT_BANNER);
 }
@@ -615,7 +641,7 @@ function showInstanceTooltip(el,name,meta){hideInstanceTooltip();const tip=docum
 function renderSidebarInstances() {
   hideInstanceTooltip();
   const container = $('#sidebar-instances');
-  container.innerHTML = '';
+  clearArtContainer(container);
 
   state.instances
     .filter((i) => !i.archived)
@@ -626,7 +652,7 @@ function renderSidebarInstances() {
       el.setAttribute('aria-label',tip);el.tabIndex=0;el.setAttribute('role','button');
       const showTip=()=>showInstanceTooltip(el,tip,[instance.mcVersion,instanceLoaderName(instance)].filter(Boolean).join(' · '));
       el.addEventListener('mouseenter',showTip);el.addEventListener('focus',showTip);el.addEventListener('mouseleave',hideInstanceTooltip);el.addEventListener('blur',hideInstanceTooltip);el.addEventListener('click',hideInstanceTooltip);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click();}});
-      el.style.backgroundImage = cssUrl(instanceIconUrl(instance));
+      deferArtwork(el,instanceIconUrl(instance),DEFAULT_ICON);
       if (state.playingInstance && state.playingInstance.id === instance.id) el.classList.add('active');
       if (state.runningIds && state.runningIds.has(instance.id)) el.classList.add('running');
       el.addEventListener('click', (event) => {
@@ -663,7 +689,7 @@ function buildInstanceCard(instance) {
     </div>
     ${instance.canPlay ? '' : '<span class="tag-pill instance-card-badge">Manage only</span>'}
   `;
-  card.querySelector('.instance-card-thumb').style.backgroundImage = cssUrl(instanceThumbUrl(instance));
+  deferArtwork(card.querySelector('.instance-card-thumb'),instanceThumbUrl(instance),DEFAULT_BANNER);
   if (state.runningIds && state.runningIds.has(instance.id)) card.classList.add('running');
   card.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') {
@@ -704,9 +730,7 @@ function renderInstanceGrids() {
   const gridAvailable = $('#grid-available');
   const gridManageOnly = $('#grid-manage-only');
   const gridArchived = $('#grid-archived');
-  gridAvailable.innerHTML = '';
-  gridManageOnly.innerHTML = '';
-  gridArchived.innerHTML = '';
+  clearArtContainer(gridAvailable);clearArtContainer(gridManageOnly);clearArtContainer(gridArchived);
 
   available.forEach((instance) => gridAvailable.appendChild(buildInstanceCard(instance)));
   manageOnly.forEach((instance) => gridManageOnly.appendChild(buildInstanceCard(instance)));
@@ -1228,7 +1252,7 @@ function renderPermissionsAdmin(){
   rows.forEach((perm) => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td><img class="table-avatar" src="https://mc-heads.net/avatar/${encodeURIComponent(perm.username)}/24" alt="" /></td>
+      <td><img class="table-avatar" loading="lazy" decoding="async" src="https://mc-heads.net/avatar/${encodeURIComponent(perm.username)}/24" alt="" /></td>
       <td>${escapeHtml(perm.username)}</td>
       <td><span class="admin-chip ${perm.type==='Admin'?'admin-chip-warn':''}">${escapeHtml(perm.type)}</span></td>
       <td><button class="btn-icon-danger" data-id="${perm.id}">Remove</button></td>
@@ -1321,7 +1345,7 @@ function renderBansAdmin(){const tbody=$('#bans-table-body');tbody.innerHTML='';
   rows.forEach((ban) => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td><img class="table-avatar" src="https://mc-heads.net/avatar/${encodeURIComponent(ban.username)}/24" alt="" /></td>
+      <td><img class="table-avatar" loading="lazy" decoding="async" src="https://mc-heads.net/avatar/${encodeURIComponent(ban.username)}/24" alt="" /></td>
       <td><strong>${escapeHtml(ban.username)}</strong><div class="muted small">${ban.bannedAt?new Date(ban.bannedAt).toLocaleDateString():''}</div><span class="admin-chip admin-chip-warn">${ban.hwid?'Account + device':'Account'}</span></td>
       <td>${escapeHtml(ban.reason || '—')}</td>
       <td>${escapeHtml(ban.bannedBy || '—')}</td>
@@ -1472,7 +1496,7 @@ async function loadWhitelist() {
     const tr = document.createElement('tr');
     const removeBtn = canRemove ? `<button class="btn-icon-danger" data-id="${entry.id}">Remove</button>` : '';
     tr.innerHTML = `
-      <td><img class="table-avatar" src="https://mc-heads.net/avatar/${encodeURIComponent(entry.username)}/24" alt="" /></td>
+      <td><img class="table-avatar" loading="lazy" decoding="async" src="https://mc-heads.net/avatar/${encodeURIComponent(entry.username)}/24" alt="" /></td>
       <td>${escapeHtml(entry.username)}</td>
       <td>${removeBtn}</td>
     `;
@@ -1610,7 +1634,7 @@ async function loadInstancePermissions() {
   result.permissions.forEach((perm) => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td><img class="table-avatar" src="https://mc-heads.net/avatar/${encodeURIComponent(perm.username)}/24" alt="" /></td>
+      <td><img class="table-avatar" loading="lazy" decoding="async" src="https://mc-heads.net/avatar/${encodeURIComponent(perm.username)}/24" alt="" /></td>
       <td>${escapeHtml(perm.username)}</td>
       <td>${escapeHtml(perm.type)}</td>
       <td><button class="btn-icon-danger" data-id="${perm.id}">Remove</button></td>
@@ -2318,12 +2342,23 @@ document.addEventListener('DOMContentLoaded', async () => {
       if(r?.updated===true)return;
     } catch(e) {console.warn('Update check failed',e);}
     finally {document.getElementById('native-update-banner')?.remove();}
+    // Render only read-only saved names while the account
+    // checks run. No cached permissions or launch controls.
+    window.sg.startupCatalog().then(names=>{
+      const el=$('#startup-catalog');
+      if(!el||!$('#view-loading').classList.contains('active')||!names.length)return;
+      el.replaceChildren();
+      const label=document.createElement('p');label.className='muted';label.textContent=progressText('Instancias recientes · verificando…','Saved instances · verifying…');el.append(label);
+      for(const name of names){const row=document.createElement('div');row.textContent=name;el.append(row);}
+      el.classList.remove('hidden');
+    }).catch(()=>{});
     await checkSession();
     window.sg.startupReady=true;
     await window.sg.recovery.ready().catch(()=>{});
     if(!window.sg.safeMode){
       await window.sg.cleanupElectron().catch(e=>console.warn('Electron cleanup deferred',e));
-      setTimeout(()=>window.sg.maintenance.cleanup().catch(()=>{}),20000);
+      setTimeout(()=>{if(!document.hidden)window.sg.maintenance.cleanup().catch(()=>{});},20000);
+      setTimeout(()=>{if(!document.hidden&&$('#view-home').classList.contains('active')&&state.profile&&!state.runningIds?.size&&!loginFlowBusy)window.sg.warmLastInstance().catch(()=>{});},30000);
     }
   })().catch(e=>showToast(e.message||String(e),'error'));
 });

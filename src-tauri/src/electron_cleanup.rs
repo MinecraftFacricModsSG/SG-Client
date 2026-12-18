@@ -47,8 +47,7 @@ pub async fn cleanup_electron(app:AppHandle)->Result<bool,String>{
         if handoff.as_ref().is_some_and(|n|n.len()!=32||!n.bytes().all(|b|b.is_ascii_hexdigit())){defer!("Deferred: invalid migration handoff");}
         if handoff.is_some()&&!crate::layout::legacy_mode(){defer!("Deferred: existing migrated installation");}
         if root.join("electron-cleanup-complete.json").is_file(){
-            let source=dirs::config_dir().map(|p|p.join("SG-Client"));
-            if crate::layout::legacy_mode()||!source.is_some_and(|p|p.is_dir())||root.join("recovery/previous-electron").exists(){defer!("Already completed");}
+            defer!("Already completed");
         }
         // During the first native startup, the bridge writes its completion record
         // only after it has verified the native acknowledgement. Wait for that

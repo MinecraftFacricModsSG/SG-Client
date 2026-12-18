@@ -6,17 +6,43 @@ fn preview()->bool{cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-
 pub fn legacy_root()->Result<PathBuf,String>{
  Ok(dirs::config_dir().ok_or("AppData unavailable.")?.join(if preview(){"SG-Client-Native-Preview"}else{"SG-Client-Native"}))
 }
-pub fn app_root()->Result<PathBuf,String>{
- Ok(dirs::config_dir().ok_or("AppData unavailable.")?.join("CarlitosSG").join(if preview(){"SG-Client-Preview"}else{"SG-Client"}))
+fn app_name(preview:bool)->&'static str{if preview{"SG-Client-Preview"}else{"SG-Client"}}
+fn direct_root(base:&Path,preview:bool)->PathBuf{base.join(app_name(preview))}
+fn nested_root(base:&Path,preview:bool)->PathBuf{base.join("CarlitosSG").join(app_name(preview))}
+fn pending_electron(base:&Path,preview:bool)->PathBuf{base.join(format!(".{}-electron-migration",app_name(preview)))}
+pub fn native_layout(root:&Path)->Result<bool,String>{
+ plain_dir(root)?;plain_dir(&root.join("config"))?;
+ Ok(metadata(&root.join("config/layout-v2"))?.is_some_and(|m|m.is_file())||
+    metadata(&root.join("config/native-vault.bin"))?.is_some_and(|m|m.is_file()))
 }
-// Retired Electron data is still the fallback source for lazy world migration.
-pub fn electron_root()->Result<PathBuf,String>{
+pub fn app_root()->Result<PathBuf,String>{
  let base=dirs::config_dir().ok_or("AppData unavailable.")?;
- let original=base.join("SG-Client");
- if metadata(&original)?.is_some(){return Ok(original);}
- let archived=base.join("CarlitosSG/SG-Client/config/recovery/previous-electron");
- if metadata(&archived)?.is_some(){plain_dir(&archived)?;return Ok(archived);}
- Ok(original)
+ let direct=direct_root(&base,preview());
+ // Old signed bridges retain their original protocol during the handoff.
+ // An already-migrated nested installation is used only for that invocation.
+ let previous=nested_root(&base,preview());
+ if bridge_invocation()&&!native_layout(&direct)?&&native_layout(&previous)?{return Ok(previous);}
+ Ok(direct)
+}
+pub fn electron_root_at(base:&Path)->Result<PathBuf,String>{
+ let original=direct_root(base,false);
+ let previous=nested_root(base,false);
+ for root in [&original,&previous]{
+  if native_layout(root)?{
+   let archived=root.join("config/recovery/previous-electron");
+   if metadata(&archived)?.is_some(){plain_dir(&archived)?;return Ok(archived);}
+   let alternate=root.join("config/recovery/previous-electron-additional");
+   if metadata(&alternate)?.is_some(){plain_dir(&alternate)?;return Ok(alternate);}
+  }
+ }
+ if !native_layout(&original)?&&metadata(&original)?.is_some(){return Ok(original);}
+ let pending=pending_electron(base,false);
+ if metadata(&pending)?.is_some(){plain_dir(&pending)?;return Ok(pending);}
+ // An active native directory is never a source of Electron files.
+ Ok(original.join("config/recovery/previous-electron"))
+}
+pub fn electron_root()->Result<PathBuf,String>{
+ electron_root_at(&dirs::config_dir().ok_or("AppData unavailable.")?)
 }
 pub fn bridge_invocation()->bool{
  std::env::args().any(|s|s.starts_with("--bridge-ready=")||s=="--import-legacy-vault")
@@ -151,8 +177,111 @@ fn migrate(old:&Path,app:&Path)->Result<(),String>{
  }
  Ok(())
 }
+// Path rebasing also handles the case-insensitive Windows spelling of a
+// previously selected default/internal data directory.
+pub fn rebase_path(path:&Path,old:&Path,new:&Path)->Option<PathBuf>{
+ if let Ok(rest)=path.strip_prefix(old){if rest.components().any(|c|!matches!(c,std::path::Component::Normal(_))){return None;}return Some(new.join(rest));}
+ #[cfg(windows)]{
+  let mut a=path.components();for b in old.components(){
+   if !a.next()?.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy()){return None;}
+  }
+  let mut result=new.to_owned();for part in a{if !matches!(part,std::path::Component::Normal(_)){return None;}result.push(part.as_os_str());}return Some(result);
+ }
+ #[cfg(not(windows))] None
+}
+fn rebase_native_location(old:&Path,new:&Path)->Result<(),String>{
+ let pointer=new.join("config/native-location.json");
+ let Some(m)=metadata(&pointer)? else{return Ok(());};
+ if !m.is_file()||m.len()>16384{return Err("Storage location setting invalid.".into());}
+ let mut v:serde_json::Value=serde_json::from_slice(&fs::read(&pointer).map_err(|_|"Storage location unreadable.")?).map_err(|_|"Storage location invalid.")?;
+ let p=PathBuf::from(v["path"].as_str().ok_or("Storage location invalid.")?);
+ let Some(dest)=rebase_path(&p,old,new)else{return Ok(());};
+ plain_dir(&dest)?;
+ if !metadata(&dest.join(".sg-native-data"))?.is_some_and(|m|m.is_file()){return Err("Migrated custom game folder unavailable.".into());}
+ v["path"]=serde_json::Value::String(dest.to_string_lossy().into_owned());
+ let tmp=pointer.with_extension(format!("sg-{:016x}.part",rand::random::<u64>()));
+ use std::io::Write;
+ let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|_|"Could not save migrated location.")?;
+ if f.write_all(v.to_string().as_bytes()).and_then(|_|f.sync_all()).is_err(){drop(f);let _=fs::remove_file(&tmp);return Err("Could not save migrated location.".into());}
+ drop(f);
+ if fs::rename(&tmp,&pointer).is_err(){let _=fs::remove_file(&tmp);return Err("Could not activate migrated location.".into());}
+ Ok(())
+}
+fn nonempty_dir(path:&Path)->Result<bool,String>{
+ match metadata(path)?{None=>Ok(false),Some(m)if m.is_dir()=>Ok(fs::read_dir(path).map_err(|_|"Storage directory unreadable.")?.next().transpose().map_err(|_|"Storage directory unreadable.")?.is_some()),_=>Err("Storage directory conflict.".into())}
+}
+// Names are intentionally deterministic so every interrupted rename can be
+// resumed. The old Electron directory is held intact until the new native
+// directory has been established. No merging or recursive deletion.
+fn needs_root_move(base:&Path,preview:bool)->Result<bool,String>{
+ let target=direct_root(base,preview);let nested=nested_root(base,preview);
+ let pending=pending_electron(base,preview);
+ Ok(nonempty_dir(&nested)?||metadata(&pending)?.is_some()||
+   (nonempty_dir(&target)?&&!native_layout(&target)?))
+}
+fn promote_layout(base:&Path,preview:bool,legacy:&Path)->Result<(),String>{
+ plain_dir(base)?;
+ let target=direct_root(base,preview);let nested=nested_root(base,preview);
+ let pending=pending_electron(base,preview);
+ plain_dir(&nested)?;plain_dir(&target)?;plain_dir(&pending)?;
+ let old_present=nonempty_dir(&nested)?;
+ let target_present=nonempty_dir(&target)?;
+ let held=metadata(&pending)?.is_some();
+ let target_native=native_layout(&target)?;
+ if held&&target_present&&!target_native&&!old_present{
+  // An interrupted old-native migration creates precisely these directories.
+  // Do not merge an unrelated directory into the new layout.
+  for entry in fs::read_dir(&target).map_err(|_|"Storage directory unreadable.")?{
+   let entry=entry.map_err(|_|"Storage directory unreadable.")?;
+   if !["config","data"].iter().any(|n|entry.file_name().as_os_str()==std::ffi::OsStr::new(*n))||!entry.file_type().map_err(|_|"Storage directory unreadable.")?.is_dir(){return Err("Storage migration conflict; both copies preserved.".into());}
+  }
+ }
+ if old_present {
+  if !native_layout(&nested)?&&!(nested.join("config").is_dir()&&nested.join("data").is_dir()){return Err("Previous native layout unrecognized; data preserved.".into());}
+  if target_native||(target_present&&held){return Err("Storage migration conflict; both copies preserved.".into());}
+ }
+ if target_present&&!target_native&&!held{
+  // Only displace the original Electron folder if a native migration already
+  // exists. A player who still needs the original bridge must keep its data.
+  if preview||(!old_present&&!metadata(&legacy.join("native-vault.bin"))?.is_some_and(|m|m.is_file())){
+   return Err("Previous installation found; finish the Electron bridge before changing storage.".into());
+  }
+  relocate(&target,&pending)?;
+ }
+ if old_present{
+  // relocate refuses any occupied target; same-volume rename moves the entire
+  // vault, data and all unknown entries without following nested links.
+  relocate(&nested,&target)?;
+ }
+ if native_layout(&target)?||metadata(&target.join("config/native-location.json"))?.is_some(){
+  rebase_native_location(&nested,&target)?;
+ }
+ remove_empty(&nested);
+ if let Some(parent)=nested.parent(){remove_empty(parent);}
+ Ok(())
+}
+fn finish_root_move(base:&Path,preview:bool)->Result<(),String>{
+ let target=direct_root(base,preview);let pending=pending_electron(base,preview);
+ if metadata(&pending)?.is_some(){
+  let recovery=target.join("config/recovery");
+  let first=recovery.join("previous-electron");
+  let dest=if metadata(&first)?.is_some(){recovery.join("previous-electron-additional")}else{first};
+  if metadata(&dest)?.is_some(){return Err("Previous Electron archives already exist; all copies preserved.".into());}
+  relocate(&pending,&dest)?;
+ }
+ Ok(())
+}
 pub fn initialize()->Result<(),String>{
- if legacy_mode(){ensure_dir(&legacy_root()?)?;}else if !bridge_invocation(){migrate(&legacy_root()?,&app_root()?)?;}
+ if legacy_mode(){ensure_dir(&legacy_root()?)?;}else if !bridge_invocation(){
+  let base=dirs::config_dir().ok_or("AppData unavailable.")?;
+  let previous=legacy_root()?;
+  if needs_root_move(&base,preview())?{
+   if tauri::async_runtime::block_on(crate::stage_recovery::migration_busy())?{return Err("Close Minecraft and other SG-Client processes before migrating storage.".into());}
+  }
+  promote_layout(&base,preview(),&previous)?;
+  migrate(&previous,&app_root()?)?;
+  finish_root_move(&base,preview())?;
+ }
  ensure_dir(&config_root()?)?;ensure_dir(&logs()?)?;
  if !preview()&&!bridge_invocation(){if let Some(base)=dirs::config_dir(){remove_empty(&base.join("SG-Client-Native-Preview"));}}
  let data=match crate::storage::data_root(){Ok(p)=>p,Err(_)=>{
@@ -182,6 +311,37 @@ mod tests{
   assert_eq!(fs::read(app.join("data/instances/id/saves/world")).unwrap(),b"world");
   assert!(app.join("data/assets/objects").is_dir());assert!(app.join("config/recovery/previous-native/unknown").is_file());assert!(!old.exists());
   fs::remove_dir_all(p).unwrap();
+ }
+ #[test]fn promotes_nested_root_and_archives_electron_without_losing_any_bytes(){
+  let p=fixture();let old=nested_root(&p,false);let target=direct_root(&p,false);
+  fs::create_dir_all(old.join("config")).unwrap();fs::create_dir_all(old.join("data/instances/id/saves")).unwrap();
+  fs::write(old.join("config/layout-v2"),b"").unwrap();fs::write(old.join("config/native-vault.bin"),b"vault").unwrap();
+  fs::write(old.join("data/instances/id/saves/world"),b"world").unwrap();
+  fs::create_dir_all(&target).unwrap();fs::write(target.join("session.dat"),b"electron").unwrap();
+  promote_layout(&p,false,&p.join("native")).unwrap();finish_root_move(&p,false).unwrap();
+  promote_layout(&p,false,&p.join("native")).unwrap();finish_root_move(&p,false).unwrap();
+  assert_eq!(fs::read(target.join("config/native-vault.bin")).unwrap(),b"vault");
+  assert_eq!(fs::read(target.join("data/instances/id/saves/world")).unwrap(),b"world");
+  assert_eq!(fs::read(electron_root_at(&p).unwrap().join("session.dat")).unwrap(),b"electron");
+  assert!(!p.join("CarlitosSG").exists());assert!(!pending_electron(&p,false).exists());
+  fs::remove_dir_all(p).unwrap();
+ }
+ #[test]fn resumes_interrupted_root_rename_and_rebases_internal_custom_storage(){
+  let p=fixture();let old=nested_root(&p,false);let target=direct_root(&p,false);
+  fs::create_dir_all(old.join("config")).unwrap();fs::create_dir_all(old.join("custom")).unwrap();
+  fs::write(old.join("config/layout-v2"),b"").unwrap();fs::write(old.join("custom/.sg-native-data"),b"marker").unwrap();
+  fs::write(old.join("config/native-location.json"),serde_json::json!({"path":old.join("custom")}).to_string()).unwrap();
+  fs::create_dir_all(pending_electron(&p,false)).unwrap();fs::write(pending_electron(&p,false).join("settings.json"),b"keep").unwrap();
+  promote_layout(&p,false,&p.join("native")).unwrap();finish_root_move(&p,false).unwrap();
+  assert_eq!(custom_location(&target.join("config/native-location.json")).unwrap().unwrap(),target.join("custom"));
+  assert!(electron_root_at(&p).unwrap().join("settings.json").is_file());fs::remove_dir_all(p).unwrap();
+ }
+ #[test]fn refuses_two_native_roots_and_unmigrated_electron(){
+  let p=fixture();let old=nested_root(&p,false);let target=direct_root(&p,false);
+  fs::create_dir_all(&target).unwrap();fs::write(target.join("session.dat"),b"legacy").unwrap();
+  assert!(promote_layout(&p,false,&p.join("native")).is_err());assert!(target.join("session.dat").exists());
+  for root in [&old,&target]{fs::create_dir_all(root.join("config")).unwrap();fs::write(root.join("config/layout-v2"),b"").unwrap();}
+  assert!(promote_layout(&p,false,&p.join("native")).is_err());assert!(old.join("config/layout-v2").exists());assert!(target.join("config/layout-v2").exists());fs::remove_dir_all(p).unwrap();
  }
  #[test]fn conflicts_preserve_both_copies(){
   let p=fixture();let a=p.join("a");let b=p.join("b");fs::write(&a,b"old").unwrap();fs::write(&b,b"new").unwrap();

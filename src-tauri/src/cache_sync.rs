@@ -35,14 +35,16 @@ fn files(manifest:&Value)->Result<Vec<File>,String>{
  }
  Ok(result)
 }
-async fn verified(path:&Path,hash:&str,key:&[u8],size:Option<u64>)->bool{
- let Ok(meta)=tokio::fs::symlink_metadata(path).await else{return false};
- if !meta.file_type().is_file()||meta.len()>MAX_FILE+28||size.is_some_and(|s|s.checked_add(28)!=Some(meta.len())){return false;}
- #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return false;}}
- let Ok(bytes)=tokio::fs::read(path).await else{return false};
+async fn verified_blob(path:&Path,hash:&str,key:&[u8],size:Option<u64>)->Option<Vec<u8>>{
+ let meta=tokio::fs::symlink_metadata(path).await.ok()?;
+ if !meta.file_type().is_file()||meta.len()>MAX_FILE+28||size.is_some_and(|s|s.checked_add(28)!=Some(meta.len())){return None;}
+ #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return None;}}
+ let bytes=tokio::fs::read(path).await.ok()?;
+ if bytes.len() as u64>MAX_FILE+28||size.is_some_and(|s|s.checked_add(28)!=Some(bytes.len() as u64)){return None;}
  let k=key.to_vec();let h=hash.to_owned();
- tokio::task::spawn_blocking(move||cache_crypto::decrypt(&bytes,&k).is_ok_and(|data|cache_crypto::hash_matches(&data,&h))).await.unwrap_or(false)
+ tokio::task::spawn_blocking(move||cache_crypto::decrypt(&bytes,&k).is_ok_and(|data|cache_crypto::hash_matches(&data,&h)).then_some(bytes)).await.ok().flatten()
 }
+async fn verified(path:&Path,hash:&str,key:&[u8],size:Option<u64>)->bool{verified_blob(path,hash,key,size).await.is_some()}
 // Persistent checkpoints are encrypted with the same instance key, and
 // contain the expected hash and size. They are never executable or trusted
 // until the entire download passes SHA-1 verification.
@@ -123,21 +125,15 @@ async fn save(path:&Path,bytes:&[u8])->Result<(),String>{
  Ok(())
 }
 async fn one(c:Client,file:File,dir:PathBuf,sources:Arc<Vec<PathBuf>>,key:Arc<Vec<u8>>,counter:crate::transfer::Counter,rate:u64)->Result<bool,String>{
+ let _io=crate::download_limit::io_slot().await?;
  let dest=dir.join(&file.hash);
  let checkpoint=file.size.map(|size|Checkpoint{path:dest.with_extension(format!("sg-{}.part",file.hash)),key:key.clone(),file_hash:file.hash.clone(),size});
  if verified(&dest,&file.hash,&key,file.size).await{if let Some(cp)=&checkpoint{cp.clear().await;}return Ok(true);}
  for old in sources.iter(){
   let from=old.join(&file.hash);
-  if verified(&from,&file.hash,&key,file.size).await{
-   // Re-read and authenticate before writing to prevent a changed source being accepted.
-   let encrypted=tokio::fs::read(&from).await.map_err(|_|"No se pudo leer caché anterior.")?;
-   if encrypted.len() as u64<=MAX_FILE+28{
-    let k=key.clone();let hash=file.hash.clone();
-    let encrypted=tokio::task::spawn_blocking(move||{
-      if cache_crypto::decrypt(&encrypted,&k).is_ok_and(|v|cache_crypto::hash_matches(&v,&hash)){Ok(encrypted)}else{Err("La caché anterior cambió.")}
-    }).await.map_err(|_|"Error verificando caché.")??;
-    save(&dest,&encrypted).await?;if let Some(cp)=&checkpoint{cp.clear().await;}return Ok(true);
-   }
+  if let Some(encrypted)=verified_blob(&from,&file.hash,&key,file.size).await{
+   // Save the exact authenticated bytes rather than reopening/rechecking the source.
+   save(&dest,&encrypted).await?;if let Some(cp)=&checkpoint{cp.clear().await;}return Ok(true);
   }
  }
  let mut err=String::new();let mut data=if let Some(cp)=&checkpoint{cp.load().await}else{Vec::new()};
@@ -178,12 +174,12 @@ pub async fn sync_manifest(app:&AppHandle,client:&Client,id:&str,m:&Value,key:Ve
  let mut tasks=tokio::task::JoinSet::new();let mut p=Progress{id:id.to_owned(),done:0,total,reused:0,downloaded:0,transfer:meter.sample(total_bytes,0,0,false)};
  let _=app.emit("native-cache-progress",p.clone());
  let spawn=|tasks:&mut tokio::task::JoinSet<(Result<bool,String>,u64)>,f:File|{let(c,dir,sources,key,counter)=(client.clone(),dir.clone(),sources.clone(),key.clone(),shared_counter.clone());let size=f.size.unwrap_or(0);tasks.spawn(async move{(one(c,f,dir,sources,key,counter,rate).await,size)});};
- let cap=crate::download_limit::workers(WORKERS,rate);let mut target=cap.min(2).max(1);
+ let cap=crate::download_limit::workers(WORKERS,rate);let mut target=cap.min(2).max(1);let mut local_pace=crate::download_limit::LocalPace::new();
  for _ in 0..target{if let Some(f)=iter.next(){spawn(&mut tasks,f);}}
  let mut tick=tokio::time::interval(Duration::from_millis(500));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
  while !tasks.is_empty(){tokio::select!{
   _=tick.tick()=>{p.transfer=meter.sample(total_bytes,reused_bytes,verified_bytes,false);
-   target=crate::download_limit::observed_workers(cap,p.transfer.bytes_per_second,p.transfer.received_bytes>0);
+   target=local_pace.workers(cap,verified_bytes,p.done,p.transfer.bytes_per_second,p.transfer.received_bytes>0);
    while tasks.len()<target{if let Some(f)=iter.next(){spawn(&mut tasks,f);}else{break;}}
    let _=app.emit("native-cache-progress",p.clone());},
   result=tasks.join_next()=>{match result{

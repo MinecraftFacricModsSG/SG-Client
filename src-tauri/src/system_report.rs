@@ -17,10 +17,11 @@ fn label(v:&Value)->String{v.as_str().map(clean).filter(|s|!s.is_empty()).unwrap
 fn number(v:&Value)->String{v.as_u64().map(|n|n.to_string()).unwrap_or_else(||"unknown".into())}
 fn gib(v:&Value)->String{v.as_u64().map(|n|format!("{:.1} GiB",n as f64/1024.)).unwrap_or_else(||"unknown".into())}
 fn last_path()->Result<std::path::PathBuf,String>{Ok(vault::root()?.join("last-instance.json"))}
-pub fn record_last(instance:&Value,java:Option<u64>)->Result<(),String>{
+pub fn record_last(instance:&Value,java:Option<u64>,id:&str,account:&str)->Result<(),String>{
  let _g=LAST_LOCK.lock().map_err(|_|"Last instance unavailable.")?;
  let p=last_path()?;let tmp=p.with_extension("part");
  let value=json!({
+  "id":id,"accountId":account,
   "name":instance["displayName"].as_str().unwrap_or("Unknown instance").chars().take(180).collect::<String>(),
   "mc":instance["mcVersion"].as_str().unwrap_or("").chars().take(80).collect::<String>(),
   "loader":instance["loader"].as_str().unwrap_or(if instance["fabricVersion"].as_str().is_some_and(|s|!s.is_empty()){"fabric"}else{"vanilla"}),
@@ -32,7 +33,7 @@ pub fn record_last(instance:&Value,java:Option<u64>)->Result<(),String>{
  fs::write(&tmp,value.to_string()).map_err(|_|"Last instance unavailable.")?;
  fs::rename(&tmp,&p).map_err(|_|"Last instance unavailable.".to_owned())
 }
-fn last()->Value{
+pub(crate) fn last()->Value{
  let Ok(_g)=LAST_LOCK.lock()else{return Value::Null;};
  last_path().ok().and_then(|p|{let m=fs::symlink_metadata(&p).ok()?;if !m.file_type().is_file()||m.len()>16384{return None;}fs::read(p).ok()}).and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
 }

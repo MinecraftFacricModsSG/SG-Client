@@ -5,9 +5,9 @@ const fs=require('node:fs');
 const read=p=>fs.readFileSync(require('node:path').join(__dirname,'..',p),'utf8');
 const rust=f=>read('src-tauri/src/'+f+'.rs');
 test('native version and new layout are consistent',()=>{
- assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version,'2.1.3');
- assert.match(read('src-tauri/Cargo.toml'),/version = "2\.1\.3"/);
- assert.match(rust('layout'),/join\("CarlitosSG"\)/);
+ assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version,'2.1.4');
+ assert.match(read('src-tauri/Cargo.toml'),/version = "2\.1\.4"/);
+ assert.match(rust('layout'),/direct_root\(base:&Path,preview:bool\)->PathBuf\{base.join\(app_name\(preview\)\)\}/);
  assert.match(rust('vault'),/crate::layout::config_root\(\)/);
  assert.match(rust('storage'),/crate::layout::default_data\(\)/);
  assert.match(rust('main'),/layout::initialize\(\)/);
@@ -44,15 +44,16 @@ test('recovery and diagnostics are local, and normal startup retains signed upda
  assert.doesNotMatch(rust('maintenance'),/refresh_token|mc_token|backend_token/);
  assert.match(read('src/renderer/js/tauriBridge.js'),/maintenance_status/);
  assert.match(read('src/renderer/js/workspace.js'),/document\.hidden\|\|refreshInFlight/);
- assert.match(rust('game_prepare'),/observed_workers/);
- assert.match(rust('cache_sync'),/observed_workers/);
+ assert.match(rust('game_prepare'),/local_pace.workers/);
+ assert.match(rust('cache_sync'),/local_pace.workers/);
 });
-test('retired Electron directory is archived only after process and uninstall checks',()=>{
+test('Electron archival is now performed by the native root migration, not the detached cleanup worker',()=>{
  const cleanup=read('src-tauri/src/electron_cleanup.ps1');
- assert.match(cleanup,/function Archive-LegacyData/);
- assert.match(cleanup,/previous-electron/);
- assert.match(cleanup,/java\.exe','javaw\.exe','sg-client\.exe/);
- assert.match(cleanup,/Move-Item -LiteralPath \$source -Destination \$destination/);
+ assert.match(cleanup,/function Archive-LegacyData \{ return \}/);
+ assert.doesNotMatch(cleanup,/Move-Item -LiteralPath \$source -Destination \$destination/);
+ assert.match(rust('layout'),/relocate\(&target,&pending\)/);
+ assert.match(rust('layout'),/relocate\(&pending,&dest\)/);
+ assert.match(rust('stage_recovery'),/migration_busy/);
  assert.match(rust('legacy_data'),/layout::electron_root\(\)/);
  assert.match(rust('cache_sync'),/legacy_data::legacy_data_root\(\)/);
 });

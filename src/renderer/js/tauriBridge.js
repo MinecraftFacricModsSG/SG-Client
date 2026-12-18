@@ -315,6 +315,8 @@ window.sg = {
       remove: (id) => dispatch('account:wardrobe-delete', id)
     }
   },
+  startupCatalog:()=>invoke('startup_catalog'),
+  warmLastInstance:()=>invoke('warm_last_instance'),
   nativeVersion:()=>invoke('native_version'),
   completeStartup:()=>invoke('bridge_ready'),
   cleanupElectron:()=>invoke('cleanup_electron'),

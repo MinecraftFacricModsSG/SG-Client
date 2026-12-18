@@ -143,10 +143,10 @@ pub(crate) async fn scan_managed(id:&str,manifest:&Value,key:&[u8],loader:&str)-
   }Ok(mods.finish())
  }).await.map_err(|_|"Diagnóstico interrumpido.".to_owned())?
 }
-async fn materialize(id:&str,stage:&Stage,manifest:&Value,key:&[u8],loader:&str)->Result<(),String>{
+async fn materialize(id:&str,stage:&Stage,manifest:&Value,key:&[u8],loader:&str)->Result<Vec<String>,String>{
  let rows=manifest["files"].as_array().ok_or("Manifiesto inválido.")?;
  let cache=crate::storage::cache_root()?.join(id);
- let mut paths=HashSet::new();
+ let mut paths=HashSet::new();let mut diagnostics=crate::diagnostics::Mods::default();
  for row in rows{
   let raw=row["path"].as_str().ok_or("Archivo sin ruta.")?;
   let original=game_prepare::safe_relative(raw)?;
@@ -159,10 +159,22 @@ async fn materialize(id:&str,stage:&Stage,manifest:&Value,key:&[u8],loader:&str)
   let path=game_prepare::parent(&stage.root,&rel).await?;
   if category=="config"&&folder{if let Ok(m)=fs::symlink_metadata(&path).await{if !plain_metadata(&m)||!m.is_dir(){return Err("Destino de configuración inseguro.".into());}if row["templateOnly"]==true{continue;}return Err(format!("La carpeta de configuración {raw} ya existe; no se sobrescribe automáticamente."));}}
   if row["templateOnly"].as_bool()==Some(true){if let Ok(m)=fs::symlink_metadata(&path).await{if !plain_metadata(&m)||!(if folder{m.is_dir()}else{m.is_file()}){return Err("Destino de plantilla inseguro.".into());}continue;}}
-  let blob=fs::read(cache.join(&sha)).await.map_err(|_|"Falta un archivo en la caché.")?;
-  if blob.len()>128*1024*1024+28{return Err("Archivo cifrado demasiado grande.".into());}
-  let plain=cache_crypto::decrypt(&blob,key)?;
-  if !cache_crypto::hash_matches(&plain,&sha){return Err("Archivo gestionado alterado.".into());}
+  // Authenticate and inspect the very bytes that will be materialized.
+  // Do not read/decrypt every mod a second time just for dependency diagnostics.
+  let source=cache.join(&sha);
+  let key=key.to_vec();let hash=sha.clone();let loader=loader.to_owned();let inspect=category=="mods";
+  let mut diag=std::mem::take(&mut diagnostics);
+  let (plain,next)=tokio::task::spawn_blocking(move||->Result<_,String>{
+   let m=std::fs::symlink_metadata(&source).map_err(|_|"Falta un archivo en la caché.")?;
+   if !plain_metadata(&m)||!m.is_file()||m.len()>128*1024*1024+28{return Err("Archivo cifrado inválido.".into());}
+   let blob=std::fs::read(&source).map_err(|_|"Falta un archivo en la caché.")?;
+   if blob.len()>128*1024*1024+28{return Err("Archivo cifrado demasiado grande.".into());}
+   let plain=cache_crypto::decrypt(&blob,&key)?;
+   if !cache_crypto::hash_matches(&plain,&hash){return Err("Archivo gestionado alterado.".into());}
+   if inspect{diag.inspect(&plain,&loader);}
+   Ok((plain,diag))
+  }).await.map_err(|_|"Verificación interrumpida.")??;
+  diagnostics=next;
   if folder{
    fs::create_dir(&path).await.map_err(|_|"No se pudo preparar carpeta gestionada.")?;
    tokio::task::spawn_blocking(move||unzip(&plain,&path,false)).await.map_err(|_|"Extracción interrumpida.")??;
@@ -174,7 +186,7 @@ async fn materialize(id:&str,stage:&Stage,manifest:&Value,key:&[u8],loader:&str)
    use tokio::io::AsyncWriteExt;file.write_all(&plain).await.map_err(|_|"No se pudo escribir archivo gestionado.")?;
   }
  }
- Ok(())
+ Ok(diagnostics.finish())
 }
 async fn activate_packs(stage:&Stage,manifest:&Value)->Result<(),String>{
  let rows=manifest["files"].as_array().ok_or("Manifiesto inválido.")?;
@@ -327,6 +339,7 @@ async fn monitor(app:AppHandle,id:String,mut child:Child,stop:Arc<AtomicBool>,se
  if !app.state::<GameState>().has_jobs(){if let Some(w)=app.get_webview_window("main"){let _=w.show();}}
 }
 async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,stop:&Arc<AtomicBool>,join:bool)->Result<(Child,Session,Stage,Value,tokio::task::JoinHandle<Vec<u8>>,SystemTime),String>{
+ let launch_started=Instant::now();
  let _op=state.operation.try_lock().map_err(|_|"Otra operación de cuenta o preparación está en curso.")?;
  let c=auth::http()?;let mut s=auth::launch_session(state,account).await?;
  let get=|token:&str,path:String|auth::backend(&c,&path,Some(token));
@@ -336,47 +349,64 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  if !["vanilla","fabric","forge","neoforge"].contains(&loader){return Err("Loader no compatible.".into());}
  let mc=i["mcVersion"].as_str().unwrap_or("");
  if !game_prepare::supported_release(mc){return Err("Se requiere Minecraft 1.20 o posterior, incluidas las versiones 26.x.".into());}
- event(app,id,"checking","Preparando Java y Minecraft…");
- let p=game_prepare::prepare_for(app,&c,id,&i).await?;
+ crate::performance::phase("Launch authentication and access ms",launch_started);
+ event(app,id,"checking","Preparando Java, Minecraft y archivos de la instancia…");
+ // Official files and the authorized private manifest have independent
+ // destinations. Share the global I/O/bandwidth budget across both tasks.
+ let prep_clock=Instant::now();
+ let official=async{
+  let t=Instant::now();let prepared=game_prepare::prepare_for(app,&c,id,&i).await?;
+  crate::performance::phase("Official game preparation ms",t);Ok::<_,String>(prepared)
+ };
+ let managed=async{
+  let t=Instant::now();
+  let manifest=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}/manifest")),"Manifiesto").await?;
+  let rows=manifest["files"].as_array().ok_or("Manifiesto inválido.")?;
+  let mut key=vec![];
+  if !rows.is_empty(){
+   let k=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}/encryption-key")),"Clave").await?;
+   key=hex::decode(k["key"].as_str().ok_or("Clave inválida.")?).map_err(|_|"Clave inválida.")?;if key.len()!=32{return Err("Clave inválida.".into());}
+   cache_sync::sync_manifest(app,&c,id,&manifest,key.clone()).await?;
+  }
+  crate::performance::phase("Managed file preparation ms",t);Ok::<_,String>((manifest,key))
+ };
+ let (p,(manifest,key))=tokio::try_join!(official,managed)?;
+ crate::performance::phase("Parallel preparation elapsed ms",prep_clock);
  if stop.load(Ordering::Acquire){return Err("Inicio cancelado.".into());}
- // Reuse the valid session; refresh only if necessary. Revalidate permissions and version.
+ // Revalidate the account and permissions after both transfers before
+ // materializing any managed files. Never use a stale private manifest.
+ let t=Instant::now();
  s=auth::launch_session(state,account).await?;
- let latest=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}")),"Instancia").await?;
+ let (latest,final_manifest)=tokio::try_join!(
+  auth::json_response(get(&s.backend_token,format!("/api/instances/{id}")),"Instancia"),
+  auth::json_response(get(&s.backend_token,format!("/api/instances/{id}/manifest")),"Manifiesto")
+ )?;
  if !access_allowed(&c,&s.backend_token,id,&latest).await?||["mcVersion","loader","loaderVersion","fabricVersion"].iter().any(|k|latest[*k]!=i[*k]){return Err("La instancia cambió durante la preparación.".into());}
- let manifest=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}/manifest")),"Manifiesto").await?;
- let rows=manifest["files"].as_array().ok_or("Manifiesto inválido.")?;
- let mut key=vec![];
- if !rows.is_empty(){
-  let k=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}/encryption-key")),"Clave").await?;
-  key=hex::decode(k["key"].as_str().ok_or("Clave inválida.")?).map_err(|_|"Clave inválida.")?;if key.len()!=32{return Err("Clave inválida.".into());}
-  cache_sync::sync_manifest(app,&c,id,&manifest,key.clone()).await?;
- }
- if stop.load(Ordering::Acquire){return Err("Inicio cancelado.".into());}
- // A long transfer can outlive the backend session as well.
- s=auth::launch_session(state,account).await?;
- // A changed manifest must be downloaded and verified again, never start partially.
- let final_manifest=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}/manifest")),"Manifiesto").await?;
- // Signed URLs can rotate, so compare actual managed content and behavior, not download URLs.
+ // Signed URLs can rotate; verify the unchanged content and behavior.
  let fingerprint=|v:&Value|v["files"].as_array().map(|rows|rows.iter().map(|r|json!([r["path"],r["sha1"],r["size"],r["category"],r["isFolder"],r["active"],r["templateOnly"]])).collect::<Vec<_>>());
  if fingerprint(&manifest)!=fingerprint(&final_manifest){return Err("Los archivos de la instancia cambiaron; vuelve a preparar.".into());}
- let warnings=scan_managed(id,&manifest,&key,loader).await?;
- if !warnings.is_empty(){let _=app.emit("native-launch-progress",json!({"instanceId":id,"phase":"diagnostic","warnings":warnings}));}
+ crate::performance::phase("Post-download authorization ms",t);
+ let materialize_clock=Instant::now();
  let stage=stage_dirs(app,id,&key).await?;
  for jar in &p.native_jars{let b=fs::read(jar).await.map_err(|_|"Librería nativa no disponible.")?;let dest=stage.root.join("natives");tokio::task::spawn_blocking(move||unzip(&b,&dest,true)).await.map_err(|_|"Extracción interrumpida.")??;}
- materialize(id,&stage,&manifest,&key,loader).await?;
+ let warnings=materialize(id,&stage,&manifest,&key,loader).await?;
+ if !warnings.is_empty(){let _=app.emit("native-launch-progress",json!({"instanceId":id,"phase":"diagnostic","warnings":warnings}));}
  activate_packs(&stage,&manifest).await?;
+ crate::performance::phase("Materialize and dependency diagnostics ms",materialize_clock);
  let prefs=crate::recovery::effective(settings::native_settings_get()?);
  // A long managed download or extraction can outlive the token checked
  // earlier. Recheck the selected account and server authorization immediately
  // before constructing Java's actual access-token arguments.
  if stop.load(Ordering::Acquire){return Err("Inicio cancelado.".into());}
  event(app,id,"checking","Verificando sesión de Minecraft…");
+ let final_auth_clock=Instant::now();
  s=auth::launch_session(state,account).await?;
  let verified=auth::json_response(get(&s.backend_token,format!("/api/instances/{id}")),"Instancia").await?;
  if !access_allowed(&c,&s.backend_token,id,&verified).await?||["mcVersion","loader","loaderVersion","fabricVersion","serverAddress","autoJoin"].iter().any(|k|verified[*k]!=latest[*k]){return Err("La instancia cambió durante la preparación; vuelve a intentar.".into());}
  if stop.load(Ordering::Acquire){return Err("Inicio cancelado.".into());}
  let server=verified["serverAddress"].as_str().filter(|v|join&&verified["autoJoin"].as_bool()!=Some(false)&&!v.is_empty());
  if server.is_some_and(|v|v.len()>255||v.starts_with('-')||v.chars().any(|c|c.is_whitespace()||c.is_control())){return Err("Dirección de servidor inválida.".into());}
+ crate::performance::phase("Final session validation ms",final_auth_clock);
  let argv=launch_args(&p,&stage,&s,loader,&prefs,server)?;
  event(app,id,"launching","Iniciando Minecraft nativo…");
  let mut command=Command::new(&p.java);command.args(argv).current_dir(&stage.root).env_remove("JAVA_TOOL_OPTIONS").env_remove("JDK_JAVA_OPTIONS").env_remove("_JAVA_OPTIONS").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
@@ -384,12 +414,14 @@ async fn prepare_and_start(app:&AppHandle,state:&AuthState,id:&str,account:&str,
  command.creation_flags(0x08000000);
  #[cfg(target_os="linux")]
  if std::env::var_os("APPIMAGE").is_some(){for k in ["APPIMAGE","APPDIR","OWD","ARGV0","LD_LIBRARY_PATH","LD_PRELOAD"]{command.env_remove(k);}}
- let launch_time=SystemTime::now();
+ let launch_time=SystemTime::now();let java_clock=Instant::now();
  let mut child=command.spawn().map_err(|_|"No se pudo iniciar Java.")?;
  let mut stderr=tokio::spawn(crate::diagnostics::stderr_tail(child.stderr.take().ok_or("No se pudo supervisar Java.")?));
  for _ in 0..10{tokio::time::sleep(Duration::from_millis(500)).await;if stop.load(Ordering::Acquire){let _=child.kill().await;stderr.abort();return Err("Inicio cancelado.".into());}if child.try_wait().map_err(|_|"No se pudo supervisar Java.")?.is_some(){return Err(crate::diagnostics::crash_reason(&stage.root,launch_time,&mut stderr).await.unwrap_or("Minecraft se cerró durante el arranque. Revisa los logs de la instancia.").into());}}
  let java=p.profile.pointer("/javaVersion/majorVersion").and_then(Value::as_u64);
- let _=crate::system_report::record_last(&verified,java);
+ crate::performance::phase("Java startup supervision ms",java_clock);
+ crate::performance::phase("Total launch preparation ms",launch_started);
+ let _=crate::system_report::record_last(&verified,java,id,account);
  Ok((child,s,stage,verified,stderr,launch_time))
 }
 #[tauri::command]

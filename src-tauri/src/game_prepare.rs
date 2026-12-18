@@ -105,7 +105,7 @@ async fn valid_file(path:&Path,h:&str,size:Option<u64>)->bool{
  let Ok(m)=fs::symlink_metadata(path).await else{return false};
  if !plain_file(&m)||m.len()>MAX_FILE||size.is_some_and(|n|n!=m.len()){return false;}
  let Ok(mut file)=fs::File::open(path).await else{return false};
- let mut digest=Sha1::new();let mut b=vec![0;65536];
+ let mut digest=Sha1::new();let mut b=vec![0;262144];
  loop{match file.read(&mut b).await{Ok(0)=>break,Ok(n)=>digest.update(&b[..n]),Err(_)=>return false}}
  hex::encode(digest.finalize())==h
 }
@@ -133,6 +133,7 @@ async fn copy_legacy_file(root:&Path,relative:&Path,tmp:&Path,hash:&str,size:Opt
  out.sync_all().await.map_err(|_|"Legacy copy failed")?;Ok(())
 }
 async fn one(c:Client,root:PathBuf,legacy:Option<PathBuf>,d:Download,counter:crate::transfer::Counter,rate:u64)->Result<bool,String>{
+ let _io=crate::download_limit::io_slot().await?;
  let h=match d.sha{Some(h)=>h,None=>{let b=bytes(&c,&format!("{}.sha1",d.url),4096).await?;let s=std::str::from_utf8(&b).map_err(|_|"Checksum inválido.")?;hash(s.split_whitespace().next().unwrap_or(""))?}};
  let dest=parent(&root,&d.relative).await?;
  if valid_file(&dest,&h,d.size).await{return Ok(true);}
@@ -209,13 +210,13 @@ async fn batch(app:&AppHandle,c:&Client,root:&Path,id:&str,stage:&str,list:Vec<D
  let spawn=|jobs:&mut JoinSet<(Result<bool,String>,u64)>,d:Download|{let c=c.clone();let root=root.to_owned();let legacy=legacy.clone();let counter=shared_counter.clone();let size=d.size.unwrap_or(0);jobs.spawn(async move{(one(c,root,legacy,d,counter,rate).await,size)});};
  // Clone the counter outside the closure so the meter can be sampled independently.
  let mut tick=tokio::time::interval(Duration::from_millis(500));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
- let cap=crate::download_limit::workers(WORKERS,rate);let mut target=cap.min(2).max(1);
+ let cap=crate::download_limit::workers(WORKERS,rate);let mut target=cap.min(2).max(1);let mut local_pace=crate::download_limit::LocalPace::new();
  for _ in 0..target{if let Some(d)=iter.next(){spawn(&mut jobs,d);}}
  let mut error=None;
  while !jobs.is_empty(){
   tokio::select!{
    _=tick.tick()=>{p.transfer=meter.sample(total_bytes,reused_bytes,verified_bytes,false);
-    target=crate::download_limit::observed_workers(cap,p.transfer.bytes_per_second,p.transfer.received_bytes>0);
+    target=local_pace.workers(cap,verified_bytes,p.done,p.transfer.bytes_per_second,p.transfer.received_bytes>0);
     if error.is_none(){while jobs.len()<target{if let Some(d)=iter.next(){spawn(&mut jobs,d);}else{break;}}}
     let _=app.emit("native-game-progress",p.clone());},
    result=jobs.join_next()=>{match result{Some(Ok((Ok(reused),size)))=>{p.done+=1;verified_bytes+=size;if reused{p.reused+=1;reused_bytes+=size;}},Some(Ok((Err(e),_)))=>{error=Some(e);},Some(Err(_))=>{error=Some("Descarga interrumpida.".into());},None=>break}
@@ -434,6 +435,44 @@ fn native_archives(profile:&Value)->Result<Vec<PathBuf>,String>{
  }Ok(out)
 }
 fn vanilla_on_classpath(loader:&str)->bool{loader!="neoforge"}
+// Very small, bounded foreground-idle prefetch only. No private manifests,
+ // no Java processes, no binary installation, no persistent authorization.
+#[tauri::command]
+pub async fn warm_last_instance(state:tauri::State<'_,AuthState>,games:tauri::State<'_,crate::game_launch::GameState>)->Result<bool,String>{
+ if crate::recovery::active()||games.has_jobs(){return Ok(false);}
+ if crate::settings::native_system_info().ok().and_then(|v|v["freeMemoryMb"].as_u64()).is_some_and(|m|m<1536){return Ok(false);}
+ let last=crate::system_report::last();
+ let Some(id)=last["id"].as_str().filter(|id|instances::valid_id(id))else{return Ok(false);};
+ let Some(account)=last["accountId"].as_str()else{return Ok(false);};
+ let Ok(lock)=state.operation.try_lock()else{return Ok(false);};
+ let session=state.session.lock().await.clone();
+ let Some(session)=session.filter(|s|s.profile.id==account)else{return Ok(false);};
+ drop(lock);
+ let c=auth::http()?;
+ let i=auth::json_response(auth::backend(&c,&format!("/api/instances/{id}"),Some(&session.backend_token)).timeout(Duration::from_secs(5)),"Instancia").await?;
+ if !crate::game_launch::access_allowed(&c,&session.backend_token,id,&i).await?{return Ok(false);}
+ if games.has_jobs(){return Ok(false);}
+ let warm=async{
+  let mc=version(field(&i,"mcVersion")?)?;
+  if !supported_release(mc){return Ok::<bool,String>(false);}
+  let v=vanilla(&c,mc).await?;
+  if games.has_jobs(){return Ok(false);}
+  let loader=i["loader"].as_str().unwrap_or(if i["fabricVersion"].as_str().is_some_and(|s|!s.is_empty()){"fabric"}else{"vanilla"});
+  if loader=="fabric"{
+   let lv=version(i["loaderVersion"].as_str().filter(|s|!s.is_empty()).or_else(||i["fabricVersion"].as_str()).unwrap_or(""))?;
+   let _=metadata(&c,&format!("https://meta.fabricmc.net/v2/versions/loader/{mc}/{lv}/profile/json"),None).await?;
+  }
+  if games.has_jobs(){return Ok(false);}
+  let _=metadata(&c,RUNTIMES,None).await?;
+  // The cached official profile includes the library list and asset index
+  // reference; verified binary/assets payloads are deferred until Play.
+  let _=v;
+  Ok(true)
+ };
+ let result=tokio::time::timeout(Duration::from_secs(10),warm).await.unwrap_or(Ok(false))?;
+ if result{crate::app_log::info("performance","Idle official dependency metadata warmed");}
+ Ok(result)
+}
 pub async fn prepare_for(app:&AppHandle,c:&Client,id:&str,i:&Value)->Result<Prepared,String>{
  if crate::platform::Platform::current().is_none(){return Err("Plataforma no admitida.".into());}
  let mc=version(field(i,"mcVersion")?)?;

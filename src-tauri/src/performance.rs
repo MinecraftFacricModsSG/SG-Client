@@ -5,6 +5,7 @@ use serde_json::{Value,json};
 static START:OnceLock<Instant>=OnceLock::new();
 static READY:OnceLock<u64>=OnceLock::new();
 pub fn begin(){let _=START.set(Instant::now());}
+pub fn phase(label:&'static str,start:Instant){crate::app_log::count("performance",label,start.elapsed().as_millis().min(u64::MAX as u128) as u64);}
 pub fn ready(){if let Some(start)=START.get(){let _=READY.set(start.elapsed().as_millis() as u64);}}
 #[cfg(windows)]
 fn metrics()->(Option<u64>,Option<f64>){

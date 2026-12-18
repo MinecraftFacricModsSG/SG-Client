@@ -95,7 +95,7 @@ fn run(root:&Path)->R<bool>{
   if exists(&backup)?{old_identity(&backup,&plan,&home,mac)?;let m=plain(&backup,&home)?;safe_tree(&backup,m.dev(),mac)?;if mac{io(fs::remove_dir_all(&backup))?;}else{io(fs::remove_file(&backup))?;}}
   if exists(&holding)?{plain(&holding,&home)?;io(fs::remove_dir(&holding))?;}
   if let Some(cache)=dirs::cache_dir(){remove_cache(&cache.join("sg-client-updater"),&home)?;if mac{remove_cache(&cache.join("com.carlitossg.sgclient.ShipIt"),&home)?;}}
-  if let Some(config)=dirs::config_dir(){for name in ["Cache","Code Cache","GPUCache"]{remove_cache(&config.join("SG-Client").join(name),&home)?;}}
+  if let Ok(legacy)=crate::layout::electron_root(){for name in ["Cache","Code Cache","GPUCache"]{remove_cache(&legacy.join(name),&home)?;}}
   write_new(&complete,&serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"completed":true,"platform":plan.platform}))?;note(root,"Electron and eligible caches removed; account and game files preserved");return Ok(true);
  }
  if !exists(&holding)?{let mut b=fs::DirBuilder::new();use std::os::unix::fs::DirBuilderExt;b.mode(0o700);io(b.create(&holding))?;}plain(&holding,&home)?;

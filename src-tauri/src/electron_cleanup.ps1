@@ -3,8 +3,8 @@ if ($legacyLayout) {
     $root = Join-Path $env:APPDATA 'SG-Client-Native'
     $log = Join-Path $root 'electron-cleanup.log'
 } else {
-    $root = Join-Path $env:APPDATA 'CarlitosSG\SG-Client\config'
-    $log = Join-Path $env:APPDATA 'CarlitosSG\SG-Client\data\logs\electron-cleanup.log'
+    $root = Join-Path $env:APPDATA 'SG-Client\config'
+    $log = Join-Path $env:APPDATA 'SG-Client\data\logs\electron-cleanup.log'
 }
 $marker = Join-Path $root 'electron-cleanup-complete.json'
 function Note($message) { Add-Content -LiteralPath $log -Value ("{0:o} {1}" -f (Get-Date), $message) -Encoding UTF8 }
@@ -46,36 +46,9 @@ function Repair-Shortcuts {
         $link.Save()
     }
 }
-# Archive rather than erase the old Electron data after verified uninstall.
-# The native launcher still imports worlds and settings from this archive.
-function Archive-LegacyData {
-    if ($legacyLayout) { return }
-    $source = Join-Path $env:APPDATA 'SG-Client'
-    $recovery = Join-Path $root 'recovery'
-    $destination = Join-Path $recovery 'previous-electron'
-    if (!(Test-Path -LiteralPath $source -PathType Container) -or (Test-Path -LiteralPath $destination)) { return }
-    if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $legacy)) { Note 'Electron data preserved: application still installed'; return }
-    # A detached legacy Java process might still be using a world. Be conservative.
-    if (Get-CimInstance Win32_Process | Where-Object { $_.Name -in @('java.exe','javaw.exe','sg-client.exe') }) { Note 'Electron data preserved: game or launcher active'; return }
-    Assert-PlainPath $source
-    Assert-PlainPath $recovery
-    Assert-PlainPath $destination
-    $location = Join-Path $source 'location.json'
-    if (Test-Path -LiteralPath $location) {
-        Assert-PlainPath $location
-        if ((Get-Item -LiteralPath $location).Length -gt 16384) { throw 'Legacy location invalid' }
-        $dataPath = (Get-Content -LiteralPath $location -Raw | ConvertFrom-Json).dataDir
-        if (!$dataPath -or ![IO.Path]::IsPathRooted($dataPath)) { throw 'Legacy location invalid' }
-        $dataPath = [IO.Path]::GetFullPath($dataPath).TrimEnd('\')
-        $oldPath = [IO.Path]::GetFullPath($source).TrimEnd('\')
-        if ($dataPath.StartsWith($oldPath + '\',[StringComparison]::OrdinalIgnoreCase)) { Note 'Electron data preserved: custom location is inside the old folder'; return }
-    }
-    Assert-PlainTree $source
-    if (!(Test-Path -LiteralPath $recovery)) { New-Item -ItemType Directory -Path $recovery | Out-Null }
-    if (Test-Path -LiteralPath $destination) { return }
-    Move-Item -LiteralPath $source -Destination $destination
-    Note 'Previous Electron data archived without deletion'
-}
+# The Rust root migration archives previous-electron before the native root
+# is activated. Never move %APPDATA%\SG-Client here: it is now live native data.
+function Archive-LegacyData { return }
 # Wait for the exact native process; never invoke NSIS while it is running.
 $mutex = New-Object System.Threading.Mutex($false, 'Local\SGClientLegacyCleanup')
 $owned = $false
@@ -101,6 +74,9 @@ try {
         Archive-LegacyData
         return
     }
+    # The old NSIS uninstaller must never run against the NEW shared Roaming name.
+    # The original bridge can still retire Electron while native data lives in SG-Client-Native.
+    if (!$legacyLayout -and ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $legacy))) { Note 'Deferred: legacy uninstaller may target active native data'; return }
     Note 'Launcher closed; checking legacy installation'
     Assert-PlainPath $native
     if (!(Test-Path -LiteralPath $native -PathType Leaf)) { throw 'Native missing' }

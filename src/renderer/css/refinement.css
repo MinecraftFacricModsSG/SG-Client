@@ -360,3 +360,8 @@ body.platform-mac.native-preview.reduce-motion .titlebar,body.platform-mac.nativ
 .native-performance-values>div{padding:12px;border:1px solid var(--border,rgba(128,128,128,.2));border-radius:10px;display:flex;flex-direction:column;gap:6px}
 .native-performance-values small{opacity:.72;font-size:12px}
 .native-performance-values strong{font-size:22px;font-variant-numeric:tabular-nums}
+
+/* Read-only local catalog while startup checks complete. */
+#startup-catalog{max-width:min(340px,90vw);text-align:left;display:grid;gap:6px;padding:12px 16px;border-radius:12px;background:rgba(128,128,128,.08);font-size:12px;}
+#startup-catalog.hidden{display:none;}
+#startup-catalog div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;}
