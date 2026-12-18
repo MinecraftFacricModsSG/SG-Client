@@ -40,7 +40,7 @@ pub fn begin()->Result<(),String>{
 pub fn active()->bool{SAFE.load(Ordering::Acquire)}
 pub fn ready()->Result<(),String>{remove_marker(&marker("startup-pending.json")?)}
 #[tauri::command]
-pub fn recovery_status()->Value{json!({"safeMode":active()})}
+pub fn recovery_status()->Value{json!({"safeMode":active(),"migrationDeferred":crate::layout::migration_deferred()})}
 #[tauri::command]
 pub fn recovery_ready()->Result<(),String>{ready()?;crate::performance::ready();Ok(())}
 #[tauri::command]

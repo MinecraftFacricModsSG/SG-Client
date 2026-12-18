@@ -2,6 +2,10 @@
 //! merge, overwrite or recursively delete any previous installation.
 use std::{fs,io::ErrorKind,path::{Path,PathBuf},sync::OnceLock};
 
+static ACTIVE_ROOT:OnceLock<PathBuf>=OnceLock::new();
+static DEFERRED:OnceLock<String>=OnceLock::new();
+pub fn migration_deferred()->bool{DEFERRED.get().is_some()}
+
 fn preview()->bool{cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-')}
 pub fn legacy_root()->Result<PathBuf,String>{
  Ok(dirs::config_dir().ok_or("AppData unavailable.")?.join(if preview(){"SG-Client-Native-Preview"}else{"SG-Client-Native"}))
@@ -11,11 +15,14 @@ fn direct_root(base:&Path,preview:bool)->PathBuf{base.join(app_name(preview))}
 fn nested_root(base:&Path,preview:bool)->PathBuf{base.join("CarlitosSG").join(app_name(preview))}
 fn pending_electron(base:&Path,preview:bool)->PathBuf{base.join(format!(".{}-electron-migration",app_name(preview)))}
 pub fn native_layout(root:&Path)->Result<bool,String>{
- plain_dir(root)?;plain_dir(&root.join("config"))?;
+ plain_dir(root)?;
+ // An ordinary legacy Electron config file is not a native config directory.
+ if !metadata(&root.join("config"))?.is_some_and(|m|m.is_dir()){return Ok(false);}
  Ok(metadata(&root.join("config/layout-v2"))?.is_some_and(|m|m.is_file())||
     metadata(&root.join("config/native-vault.bin"))?.is_some_and(|m|m.is_file()))
 }
 pub fn app_root()->Result<PathBuf,String>{
+ if let Some(root)=ACTIVE_ROOT.get(){return Ok(root.clone());}
  let base=dirs::config_dir().ok_or("AppData unavailable.")?;
  let direct=direct_root(&base,preview());
  // Old signed bridges retain their original protocol during the handoff.
@@ -271,19 +278,53 @@ fn finish_root_move(base:&Path,preview:bool)->Result<(),String>{
  }
  Ok(())
 }
+// A failed rename or a busy Java process must not destroy startup access to
+// the one established native installation. Never select between two native
+// copies, never invent a new vault, and never merge data in this fallback.
+fn ready_native_root(root:&Path)->Result<bool,String>{
+ if !native_layout(root)?{return Ok(false);}
+ plain_dir(&root.join("data"))?;
+ Ok(metadata(&root.join("config/layout-v2"))?.is_some_and(|m|m.is_file())&&
+    metadata(&root.join("config/native-vault.bin"))?.is_some_and(|m|m.is_file())&&
+    metadata(&root.join("data"))?.is_some_and(|m|m.is_dir()))
+}
+fn recover_root(base:&Path,preview:bool)->Result<Option<PathBuf>,String>{
+ let nested=nested_root(base,preview);let direct=direct_root(base,preview);
+ let n=native_layout(&nested)?;let d=native_layout(&direct)?;
+ if n&&d{return Ok(None);}
+ if n&&ready_native_root(&nested)?{return Ok(Some(nested));}
+ if d&&!nonempty_dir(&nested)?&&ready_native_root(&direct)?{return Ok(Some(direct));}
+ Ok(None)
+}
+fn prepare_root<F>(base:&Path,preview:bool,previous:&Path,busy:F)->Result<(PathBuf,Option<String>),String>
+where F:FnOnce()->Result<bool,String>{
+ let target=direct_root(base,preview);
+ let result=(||->Result<(),String>{
+  if needs_root_move(base,preview)?&&busy()?{
+   return Err("Close Minecraft and other SG-Client processes before migrating storage.".into());
+  }
+  promote_layout(base,preview,previous)?;
+  migrate(previous,&target)?;
+  finish_root_move(base,preview)?;
+  Ok(())
+ })();
+ match result{
+  Ok(())=>Ok((target,None)),
+  Err(reason)=>{
+   if let Some(root)=recover_root(base,preview)?{Ok((root,Some(reason)))}else{Err(reason)}
+  }
+ }
+}
 pub fn initialize()->Result<(),String>{
  if legacy_mode(){ensure_dir(&legacy_root()?)?;}else if !bridge_invocation(){
   let base=dirs::config_dir().ok_or("AppData unavailable.")?;
   let previous=legacy_root()?;
-  if needs_root_move(&base,preview())?{
-   if tauri::async_runtime::block_on(crate::stage_recovery::migration_busy())?{return Err("Close Minecraft and other SG-Client processes before migrating storage.".into());}
-  }
-  promote_layout(&base,preview(),&previous)?;
-  migrate(&previous,&app_root()?)?;
-  finish_root_move(&base,preview())?;
+  let (root,deferred)=prepare_root(&base,preview(),&previous,||crate::stage_recovery::migration_busy())?;
+  let _=ACTIVE_ROOT.set(root);
+  if let Some(reason)=deferred{crate::startup_diagnostics::record(&reason);let _=DEFERRED.set(reason);}
  }
  ensure_dir(&config_root()?)?;ensure_dir(&logs()?)?;
- if !preview()&&!bridge_invocation(){if let Some(base)=dirs::config_dir(){remove_empty(&base.join("SG-Client-Native-Preview"));}}
+ if !preview()&&!bridge_invocation()&&!migration_deferred(){if let Some(base)=dirs::config_dir(){remove_empty(&base.join("SG-Client-Native-Preview"));}}
  let data=match crate::storage::data_root(){Ok(p)=>p,Err(_)=>{
   // After a successful migration a disconnected game disk must not block the
   // GUI or cause data to be written to a different drive.
@@ -342,6 +383,31 @@ mod tests{
   assert!(promote_layout(&p,false,&p.join("native")).is_err());assert!(target.join("session.dat").exists());
   for root in [&old,&target]{fs::create_dir_all(root.join("config")).unwrap();fs::write(root.join("config/layout-v2"),b"").unwrap();}
   assert!(promote_layout(&p,false,&p.join("native")).is_err());assert!(old.join("config/layout-v2").exists());assert!(target.join("config/layout-v2").exists());fs::remove_dir_all(p).unwrap();
+ }
+ #[test]fn busy_migration_keeps_existing_native_root_and_never_creates_new_vault(){
+  let p=fixture();let old=nested_root(&p,false);let target=direct_root(&p,false);
+  fs::create_dir_all(old.join("config")).unwrap();fs::create_dir_all(old.join("data/instances/id/saves")).unwrap();
+  fs::write(old.join("config/layout-v2"),b"").unwrap();fs::write(old.join("config/native-vault.bin"),b"vault").unwrap();
+  fs::write(old.join("data/instances/id/saves/world"),b"world").unwrap();
+  fs::create_dir_all(&target).unwrap();fs::write(target.join("session.dat"),b"electron").unwrap();
+  let (chosen,deferred)=prepare_root(&p,false,&p.join("legacy"),||Ok(true)).unwrap();
+  assert_eq!(chosen,old);assert!(deferred.is_some());assert!(!pending_electron(&p,false).exists());
+  assert_eq!(fs::read(target.join("session.dat")).unwrap(),b"electron");
+  assert_eq!(fs::read(chosen.join("config/native-vault.bin")).unwrap(),b"vault");
+  let (chosen,deferred)=prepare_root(&p,false,&p.join("legacy"),||Err("inventory failed".into())).unwrap();
+  assert_eq!(chosen,old);assert!(deferred.is_some());
+  let (chosen,deferred)=prepare_root(&p,false,&p.join("legacy"),||Ok(false)).unwrap();
+  assert_eq!(chosen,target);assert!(deferred.is_none());
+  assert_eq!(fs::read(chosen.join("data/instances/id/saves/world")).unwrap(),b"world");
+  fs::remove_dir_all(p).unwrap();
+ }
+ #[test]fn fallback_refuses_multiple_native_roots_and_unmigrated_electron(){
+  let p=fixture();let old=nested_root(&p,false);let target=direct_root(&p,false);
+  fs::create_dir_all(&target).unwrap();fs::write(target.join("session.dat"),b"legacy").unwrap();
+  assert!(prepare_root(&p,false,&p.join("legacy"),||Ok(true)).is_err());
+  for root in [&old,&target]{fs::create_dir_all(root.join("config")).unwrap();fs::create_dir_all(root.join("data")).unwrap();fs::write(root.join("config/layout-v2"),b"").unwrap();fs::write(root.join("config/native-vault.bin"),b"vault").unwrap();}
+  assert!(prepare_root(&p,false,&p.join("legacy"),||Ok(true)).is_err());
+  assert!(old.join("config/native-vault.bin").exists());assert!(target.join("config/native-vault.bin").exists());fs::remove_dir_all(p).unwrap();
  }
  #[test]fn conflicts_preserve_both_copies(){
   let p=fixture();let a=p.join("a");let b=p.join("b");fs::write(&a,b"old").unwrap();fs::write(&b,b"new").unwrap();

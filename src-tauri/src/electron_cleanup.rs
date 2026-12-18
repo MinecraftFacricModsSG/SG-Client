@@ -10,6 +10,7 @@ fn note(_root:&std::path::Path,message:&'static str){crate::app_log::info("clean
 
 #[tauri::command]
 pub async fn cleanup_electron(app:AppHandle)->Result<bool,String>{
+    if crate::layout::migration_deferred(){return Ok(false);}
     #[cfg(any(target_os="macos",target_os="linux"))]
     {
         use crate::{auth::AuthState,game_launch::GameState,vault};

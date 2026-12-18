@@ -4,10 +4,10 @@ const fs=require('node:fs');
 const read=p=>fs.readFileSync(require('node:path').join(__dirname,'..',p),'utf8');
 const rust=f=>read('src-tauri/src/'+f+'.rs');
 
-test('native 2.1.4 release version is consistent',()=>{
- assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version,'2.1.4');
- assert.match(read('src-tauri/Cargo.toml'),/version = "2\.1\.4"/);
- assert.match(read('src-tauri/Cargo.lock'),/name = "sg-client"\nversion = "2\.1\.4"/);
+test('native 2.1.5 release version is consistent',()=>{
+ assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version,'2.1.5');
+ assert.match(read('src-tauri/Cargo.toml'),/version = "2\.1\.5"/);
+ assert.match(read('src-tauri/Cargo.lock'),/name = "sg-client"\nversion = "2\.1\.5"/);
 });
 test('connection timing keeps direct probes independent and HTTPS authentication protected',()=>{
  assert.match(rust('auth'),/OnceLock<Result<Client,String>>/);

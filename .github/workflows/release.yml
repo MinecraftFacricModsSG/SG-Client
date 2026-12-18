@@ -37,7 +37,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - run: node --test test/nativeBridge.test.js test/nativeMigrationBridge.test.js test/nativeReleaseManifests.test.js test/electronCleanup.test.js test/nativeRelease204.test.js test/nativeBridgeRecovery.test.js test/nativeUnixBridge.test.js test/nativeLayout211.test.js test/nativePerformance212.test.js test/nativeStageRecovery.test.js test/nativePerformance214.test.js
+      - run: node --test test/nativeBridge.test.js test/nativeMigrationBridge.test.js test/nativeReleaseManifests.test.js test/electronCleanup.test.js test/nativeRelease204.test.js test/nativeBridgeRecovery.test.js test/nativeUnixBridge.test.js test/nativeLayout211.test.js test/nativePerformance212.test.js test/nativeStageRecovery.test.js test/nativePerformance214.test.js test/nativeStartup215.test.js
       - name: Check required signing variables and lockfile
         env:
           SG_NATIVE_UPDATER_PUBLIC_KEY: ${{ vars.SG_NATIVE_UPDATER_PUBLIC_KEY }}
@@ -113,6 +113,52 @@ jobs:
           Get-FileHash $installedExe -Algorithm SHA256
           node scripts/native-release-manifests.js $installer $installedExe "$installer.sig" native-distribution
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke test actual Windows startup and existing storage migration
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:RUNNER_TEMP 'sg-native-verify/sg-client.exe'
+          $old = Join-Path $env:APPDATA 'CarlitosSG/SG-Client'
+          $new = Join-Path $env:APPDATA 'SG-Client'
+          $pending = Join-Path $env:APPDATA '.SG-Client-electron-migration'
+          # The hosted runner must not already have user data. Never overwrite it.
+          foreach ($p in @($old,$new,$pending,(Join-Path $env:APPDATA 'SG-Client-Native'))) {
+            if (Test-Path -LiteralPath $p) { throw "Unexpected existing startup fixture: $p" }
+          }
+          New-Item -ItemType Directory -Path "$old/config","$old/data/instances/test/saves",$new -Force | Out-Null
+          New-Item -ItemType File -Path "$old/config/layout-v2" | Out-Null
+          [IO.File]::WriteAllText("$old/config/native-vault.bin",'synthetic encrypted-vault fixture')
+          [IO.File]::WriteAllText("$old/data/instances/test/saves/world",'synthetic world fixture')
+          [IO.File]::WriteAllText("$new/session.dat",'synthetic Electron fixture')
+          $process = Start-Process -FilePath $exe -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 500
+              $process.Refresh()
+              if ($process.HasExited) { throw "Launcher exited during startup smoke test: $($process.ExitCode)" }
+              $log = Join-Path $new 'data/logs/app.log'
+              if ((Test-Path $log) -and (Select-String -Path $log -Pattern 'Storage layout ready' -Quiet)) { break }
+            } while ((Get-Date) -lt $deadline)
+            if (!(Test-Path $log) -or !(Select-String -Path $log -Pattern 'Storage layout ready' -Quiet)) { throw 'Native storage initialization did not finish' }
+            if ([IO.File]::ReadAllText("$new/config/native-vault.bin") -ne 'synthetic encrypted-vault fixture') { throw 'Native vault not preserved' }
+            if ([IO.File]::ReadAllText("$new/data/instances/test/saves/world") -ne 'synthetic world fixture') { throw 'Native world not preserved' }
+            if ([IO.File]::ReadAllText("$new/config/recovery/previous-electron/session.dat") -ne 'synthetic Electron fixture') { throw 'Old Electron data not preserved' }
+            Start-Sleep -Seconds 8
+            $process.Refresh()
+            if ($process.HasExited) { throw 'Launcher exited after initialization' }
+          } catch {
+            $diag = Join-Path $env:LOCALAPPDATA 'SG-Client-startup.log'
+            if (Test-Path $diag) { Get-Content $diag -Tail 10 }
+            foreach ($root in @($old,$new)) {
+              $log = Join-Path $root 'data/logs/app.log'
+              if (Test-Path $log) { Get-Content $log -Tail 20 }
+            }
+            throw
+          } finally {
+            $process.Refresh()
+            if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: SG-Client-native-signed

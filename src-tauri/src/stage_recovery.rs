@@ -81,26 +81,49 @@ fn migration_processes(text:&str,windows:bool,own:u32)->Option<bool>{
    (pid.parse::<u32>().ok()?,name.trim())
   };
   if pid==own{seen_self=true;continue;}
-  let name=name.rsplit(['/', '\\']).next().unwrap_or(name).to_ascii_lowercase();
-  if java_name(&name)||["sg-client","sg-client.exe","sg-client-native","sg-client-native.exe","sg-client.appimage"].contains(&name.as_str())||name.starts_with("sg-client-")&&name.ends_with(".appimage"){busy=true;}
+  if migration_name_busy(name){busy=true;}
  }
  seen_self.then_some(busy)
 }
-pub async fn migration_busy()->Result<bool,String>{
- let mut c={
-  #[cfg(windows)]{
-   let root=PathBuf::from(std::env::var_os("SystemRoot").ok_or("Process inventory unavailable.")?);
-   if !root.is_absolute(){return Err("Process inventory unavailable.".into());}
-   let mut c=tokio::process::Command::new(root.join("System32/tasklist.exe"));c.args(["/FO","CSV","/NH"]).creation_flags(0x08000000);c
+fn migration_name_busy(name:&str)->bool{
+ let name=name.rsplit(['/', '\\']).next().unwrap_or(name).to_ascii_lowercase();
+ java_name(&name)||["sg-client","sg-client.exe","sg-client-native","sg-client-native.exe","sg-client.appimage"].contains(&name.as_str())||name.starts_with("sg-client-")&&name.ends_with(".appimage")
+}
+// Native Windows process inventory avoids locale-dependent tasklist output,
+// startup-time subprocess/runtime reentrancy and an unnecessary console child.
+#[cfg(windows)]
+pub fn migration_busy()->Result<bool,String>{
+ use windows_sys::Win32::{Foundation::{CloseHandle,GetLastError,INVALID_HANDLE_VALUE,ERROR_NO_MORE_FILES},System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot,Process32FirstW,Process32NextW,PROCESSENTRY32W,TH32CS_SNAPPROCESS}};
+ let snapshot=unsafe{CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0)};
+ if snapshot==INVALID_HANDLE_VALUE{return Err("Process inventory unavailable.".into());}
+ let result=(||{
+  let mut entry:PROCESSENTRY32W=unsafe{std::mem::zeroed()};entry.dwSize=std::mem::size_of::<PROCESSENTRY32W>() as u32;
+  let mut seen_self=false;let mut busy=false;
+  if unsafe{Process32FirstW(snapshot,&mut entry)}==0{return Err("Process inventory unavailable.".into());}
+  loop{
+   if entry.th32ProcessID==std::process::id(){seen_self=true;}
+   else{let end=entry.szExeFile.iter().position(|&ch|ch==0).unwrap_or(entry.szExeFile.len());let name=String::from_utf16_lossy(&entry.szExeFile[..end]);busy|=migration_name_busy(&name);}
+   if unsafe{Process32NextW(snapshot,&mut entry)}==0{
+    if unsafe{GetLastError()}!=ERROR_NO_MORE_FILES{return Err("Process inventory unavailable.".into());}break;
+   }
   }
-  #[cfg(not(windows))]{
-   let mut c=tokio::process::Command::new(if Path::new("/bin/ps").is_file(){"/bin/ps"}else{"/usr/bin/ps"});c.args(["-A","-o","pid=","-o","comm="]);c
-  }
- };
- c.stdin(std::process::Stdio::null()).kill_on_drop(true);
- let out=tokio::time::timeout(Duration::from_secs(8),c.output()).await.map_err(|_|"Process inventory timed out.")?.map_err(|_|"Process inventory unavailable.")?;
- if !out.status.success()||out.stdout.len()>4*1024*1024{return Err("Process inventory unavailable.".into());}
- migration_processes(&String::from_utf8_lossy(&out.stdout),cfg!(windows),std::process::id()).ok_or_else(||"Process inventory unavailable.".into())
+  if seen_self{Ok(busy)}else{Err("Process inventory unavailable.".into())}
+ })();
+ unsafe{CloseHandle(snapshot)};result
+}
+// The setup callback can run inside an async runtime. Isolate subprocess
+// polling in its own runtime/OS thread so startup never nests block_on.
+#[cfg(not(windows))]
+pub fn migration_busy()->Result<bool,String>{
+ std::thread::spawn(||{
+  let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_|"Process inventory unavailable.")?;
+  runtime.block_on(async{
+   let mut c=tokio::process::Command::new(if Path::new("/bin/ps").is_file(){"/bin/ps"}else{"/usr/bin/ps"});c.args(["-A","-o","pid=","-o","comm="]).stdin(std::process::Stdio::null()).kill_on_drop(true);
+   let out=tokio::time::timeout(Duration::from_secs(8),c.output()).await.map_err(|_|"Process inventory timed out.")?.map_err(|_|"Process inventory unavailable.")?;
+   if !out.status.success()||out.stdout.len()>4*1024*1024{return Err("Process inventory unavailable.".into());}
+   migration_processes(&String::from_utf8_lossy(&out.stdout),false,std::process::id()).ok_or_else(||"Process inventory unavailable.".into())
+  })
+ }).join().map_err(|_|"Process inventory unavailable.")?
 }
 fn content_hash(path:&Path,size:u64)->Option<String>{
  let mut file=BufReader::new(fs::File::open(path).ok()?);

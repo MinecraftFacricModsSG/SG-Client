@@ -2335,6 +2335,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Signed updater needs no Microsoft or Keychain credentials. Check first.
     const recovery=await window.sg.recovery.status();
     window.sg.safeMode=recovery?.safeMode===true;
+    if(recovery?.migrationDeferred)showToast(progressText("Migración de carpetas aplazada. Tus datos anteriores están protegidos; se reintentará al reiniciar.","Storage migration deferred. Previous data is protected; it will retry on restart."),"info");
     if(window.sg.safeMode){applyReduceMotion(true);showToast(progressText('Modo seguro activo. Abre Ayuda y comentarios para volver al modo normal.','Safe mode active. Open Help & feedback to return to normal mode.'),'info');}
     try {
       const r=await window.sg.updater.install();
@@ -2355,7 +2356,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     await checkSession();
     window.sg.startupReady=true;
     await window.sg.recovery.ready().catch(()=>{});
-    if(!window.sg.safeMode){
+    if(!window.sg.safeMode&&!recovery?.migrationDeferred){
       await window.sg.cleanupElectron().catch(e=>console.warn('Electron cleanup deferred',e));
       setTimeout(()=>{if(!document.hidden)window.sg.maintenance.cleanup().catch(()=>{});},20000);
       setTimeout(()=>{if(!document.hidden&&$('#view-home').classList.contains('active')&&state.profile&&!state.runningIds?.size&&!loginFlowBusy)window.sg.warmLastInstance().catch(()=>{});},30000);
