@@ -76,8 +76,10 @@ pub async fn native_update(app:AppHandle)->Result<Value,String>{
  #[cfg(target_os="macos")]
  let bundle=mac_update_bundle()?;
  note("Verified update; handing off to installer");
- crate::recovery::settings_backup()?;
- let _=crate::recovery::ready();
+ if crate::layout::blocked().is_none(){
+  crate::recovery::settings_backup()?;
+  let _=crate::recovery::ready();
+ }
  update.install(bytes).map_err(|_|{note("Installer failed");"No se pudo instalar la actualización."})?;
  // Windows updater exits the process and asks NSIS to relaunch; do not race it.
  #[cfg(target_os="macos")]

@@ -110,6 +110,8 @@ async function dispatch(channel,...args){
  case 'maintenance:cleanup':return wrap(()=>invoke('maintenance_cleanup'));
  case 'maintenance:backup':return wrap(()=>invoke('maintenance_backup',{id:args[0]??null}));
  case 'recovery:status':return wrap(()=>invoke('recovery_status'));
+ case 'recovery:select-storage':return wrap(()=>invoke('recovery_select_storage',{id:args[0]}));
+ case 'recovery:retry-storage':return wrap(()=>invoke('recovery_retry_storage'));
  case 'recovery:ready':return wrap(()=>invoke('recovery_ready'));
  case 'recovery:restore-settings':return wrap(()=>invoke('recovery_restore_settings'));
  case 'recovery:restart':return wrap(()=>invoke('recovery_restart',{safe:args[0]===true}));
@@ -176,7 +178,7 @@ window.sg = {
     onProgress: (cb) => subscribe('mrpack:progress', cb)
   },
   maintenance:{performance:()=>dispatch('maintenance:performance'),localStorage:()=>dispatch('maintenance:local-storage'),status:()=>dispatch('maintenance:status'),cleanup:()=>dispatch('maintenance:cleanup'),backup:id=>dispatch('maintenance:backup',id)},
-  recovery:{status:()=>dispatch('recovery:status'),ready:()=>dispatch('recovery:ready'),restoreSettings:()=>dispatch('recovery:restore-settings'),restart:safe=>dispatch('recovery:restart',safe)},
+  recovery:{status:()=>dispatch('recovery:status'),selectStorage:id=>dispatch('recovery:select-storage',id),retryStorage:()=>dispatch('recovery:retry-storage'),ready:()=>dispatch('recovery:ready'),restoreSettings:()=>dispatch('recovery:restore-settings'),restart:safe=>dispatch('recovery:restart',safe)},
   support: { hardware:()=>dispatch('support:hardware'), test:()=>dispatch('support:test'), system:()=>dispatch('support:system'), saveLogs:id=>dispatch('support:save-logs',id) },
   reports: {
     sendBug: (params) => dispatch('reports:send-bug', params)

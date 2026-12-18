@@ -112,6 +112,9 @@
    supportRow(runningLabel('Copia de seguridad local','Local backup'),runningLabel('Copia los ajustes y los mundos de la instancia seleccionada si existe. No incluye credenciales del launcher.','Back up settings and worlds from the selected instance, if any. No launcher credentials.'),runningLabel('Crear copia','Back up'),async ev=>{
     const b=ev.currentTarget;b.disabled=true;try{const x=await window.sg.maintenance.backup(currentInstanceId()||lastInstanceId);if(!x.ok)throw Error(x.error);if(!x.canceled)showToast(runningLabel('Copia verificada correctamente','Backup verified'),'success');}catch(e){error(e);}finally{b.disabled=false;}
    });
+   if(window.sg.storageChoice)supportRow(runningLabel('Revisar almacenamiento','Review storage recovery'),runningLabel('Vuelve a comprobar las copias existentes al reiniciar. No combina ni borra datos.','Recheck existing copies on restart without merging or deleting data.'),runningLabel('Reintentar','Retry'),async ev=>{
+    if(!await showConfirm(runningLabel('¿Reiniciar y revisar las carpetas?','Restart and review storage?')))return;const b=ev.currentTarget;b.disabled=true;try{const x=await window.sg.recovery.retryStorage();if(!x.ok)throw Error(x.error);}catch(e){error(e);}finally{b.disabled=false;}
+   });
    supportRow(runningLabel('Modo seguro','Safe mode'),runningLabel('Reinicia sin opciones Java personalizadas ni actualizaciones automáticas.','Restart without custom Java options or automatic updates.'),window.sg.safeMode?runningLabel('Modo normal','Normal mode'):runningLabel('Reiniciar en modo seguro','Restart in safe mode'),async ev=>{
     if(!await showConfirm(runningLabel('¿Reiniciar SG-Client?','Restart SG-Client?')))return;const b=ev.currentTarget;b.disabled=true;try{const x=await window.sg.recovery.restart(!window.sg.safeMode);if(!x.ok)throw Error(x.error);}catch(e){error(e);}finally{b.disabled=false;}
    });

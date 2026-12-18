@@ -2286,6 +2286,38 @@ function initUpdater() {
   });
 }
 
+// No login, data writes, cleanup or game preparation while recovery is blocked.
+function showStorageRecovery(recovery) {
+  window.sg.storageBlocked=true;
+  showView('storage-recovery');
+  const tr=progressText;
+  $('#storage-recovery-heading').textContent=tr('Recuperación de almacenamiento','Storage recovery');
+  $('#storage-recovery-intro').textContent=tr('Tus archivos se han conservado. Puedes volver a intentar la migración o abrir una instalación existente sin mover sus carpetas.','Your files have been preserved. Retry migration or open an existing installation without moving its folders.');
+  $('#storage-recovery-reason').textContent=recovery.storageReason||recovery.error||'';
+  $('#storage-recovery-help').textContent=tr('Cierra Minecraft y otros launchers antes de reintentar. Si hay varias copias, elige la que usabas; sus archivos no se combinarán. Si ninguna está disponible, solicita ayuda sin borrar las carpetas.','Close Minecraft and other launchers before retrying. If multiple copies exist, choose the one you used; files will not be merged. If none are available, contact support without deleting folders.');
+  const list=$('#storage-recovery-choices');list.replaceChildren();
+  const buttons=[];
+  const action=async(fn)=>{
+    buttons.forEach(b=>b.disabled=true);$('#storage-recovery-error').textContent='';
+    try{const r=await fn();if(!r?.ok)throw Error(r?.error||tr('No se pudo continuar.','Could not continue.'));return r;}
+    catch(e){$('#storage-recovery-error').textContent=String(e.message||e);}
+    finally{buttons.forEach(b=>b.disabled=b.dataset.unavailable==='1');}
+  };
+  for(const copy of recovery.storageChoices||[]){
+    const row=document.createElement('div');row.className='storage-recovery-copy';
+    const details=document.createElement('div');
+    const label=document.createElement('strong');label.textContent=copy.id==='direct'?tr('Carpeta actual','Current folder'):copy.id==='nested'?tr('Carpeta anterior (CarlitosSG)','Previous folder (CarlitosSG)'):tr('Carpeta nativa antigua','Legacy native folder');
+    const path=document.createElement('small');path.textContent=copy.path;
+    details.append(label,path);
+    if(copy.modified){const date=document.createElement('small');date.textContent=tr('Último cambio del almacén de cuentas: ','Account store last modified: ')+new Date(copy.modified*1000).toLocaleString();details.append(date);}
+    const b=document.createElement('button');b.className='btn btn-ghost';b.type='button';b.textContent=copy.available?tr('Usar esta copia','Use this copy'):tr('No disponible','Unavailable');b.disabled=!copy.available;b.dataset.unavailable=copy.available?'0':'1';
+    b.onclick=()=>action(()=>window.sg.recovery.selectStorage(copy.id));buttons.push(b);row.append(details,b);list.append(row);
+  }
+  const retry=$('#storage-recovery-retry');retry.textContent=tr('Reintentar','Retry');retry.onclick=()=>action(()=>window.sg.recovery.retryStorage());buttons.push(retry);
+  const update=$('#storage-recovery-update');update.textContent=tr('Buscar actualización','Check for update');buttons.push(update);
+  update.onclick=async()=>{try{const r=await action(()=>window.sg.updater.install());if(r?.ok&&!r.updated)$('#storage-recovery-error').textContent=tr('No hay una actualización disponible.','No update available.');}finally{document.getElementById('native-update-banner')?.remove();}};
+}
+
 /* ---------------- Bootstrap ---------------- */
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -2309,6 +2341,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   }, true);
 
   initTitlebar();
+  initUpdater();
+  let recovery=null;
+  if(window.sg.nativePreview){
+    recovery=await window.sg.recovery.status().catch(e=>({ok:false,error:String(e)}));
+    if(!recovery?.ok||recovery.storageBlocked){showStorageRecovery(recovery||{});return;}
+    window.sg.storageChoice=recovery.storageChoice===true;
+  }
   initLogin();
   initLogout();
   initBannedWatcher();
@@ -2325,7 +2364,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   initHomeSearch();
   initSettingsView();
   initSkinsView();
-  initUpdater();
   window.sg.settings.get().then((r) => r && r.ok && applyReduceMotion(r.settings.reduceMotion)).catch(() => {});
   window.sg.instances.running().then((r) => {
     if (r && r.ok) r.running.forEach((x) => {state.runningIds.add(x.id);state.instanceProgress.set(x.id,{phase:'playing',startedAt:x.startedAt});});
@@ -2333,9 +2371,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   (async()=>{
     if(!window.sg.nativePreview){await checkSession();return;}
     // Signed updater needs no Microsoft or Keychain credentials. Check first.
-    const recovery=await window.sg.recovery.status();
     window.sg.safeMode=recovery?.safeMode===true;
-    if(recovery?.migrationDeferred)showToast(progressText("Migración de carpetas aplazada. Tus datos anteriores están protegidos; se reintentará al reiniciar.","Storage migration deferred. Previous data is protected; it will retry on restart."),"info");
+    if(recovery?.migrationDeferred)showToast(recovery.storageChoice?progressText("Usando la copia seleccionada. Las demás se conservan; puedes revisar la recuperación desde Ayuda.","Using your selected copy. Other copies are preserved; review recovery from Help."):progressText("Migración de carpetas aplazada. Tus datos anteriores están protegidos; se reintentará al reiniciar.","Storage migration deferred. Previous data is protected; it will retry on restart."),"info");
     if(window.sg.safeMode){applyReduceMotion(true);showToast(progressText('Modo seguro activo. Abre Ayuda y comentarios para volver al modo normal.','Safe mode active. Open Help & feedback to return to normal mode.'),'info');}
     try {
       const r=await window.sg.updater.install();

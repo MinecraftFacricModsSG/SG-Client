@@ -130,6 +130,28 @@ jobs:
           [IO.File]::WriteAllText("$old/config/native-vault.bin",'synthetic encrypted-vault fixture')
           [IO.File]::WriteAllText("$old/data/instances/test/saves/world",'synthetic world fixture')
           [IO.File]::WriteAllText("$new/session.dat",'synthetic Electron fixture')
+          # An unrelated Java-named process must defer relocation, not prevent
+          # opening the existing installation. Only stop our synthetic process.
+          $fakeJava = Join-Path $env:RUNNER_TEMP 'java.exe'
+          Copy-Item -LiteralPath "$env:SystemRoot/System32/ping.exe" -Destination $fakeJava
+          $java = Start-Process -FilePath $fakeJava -ArgumentList @('-n','90','127.0.0.1') -WindowStyle Hidden -PassThru
+          $busyLauncher = Start-Process -FilePath $exe -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            $busyLog = Join-Path $old 'data/logs/app.log'
+            do {
+              Start-Sleep -Milliseconds 500
+              $busyLauncher.Refresh()
+              if ($busyLauncher.HasExited) { throw 'Launcher exited while relocation was deferred' }
+              if ((Test-Path $busyLog) -and (Select-String -Path $busyLog -Pattern 'Root migration deferred' -Quiet)) { break }
+            } while ((Get-Date) -lt $deadline)
+            if (!(Test-Path $busyLog) -or !(Select-String -Path $busyLog -Pattern 'Root migration deferred' -Quiet)) { throw 'Deferred startup did not use the existing native copy' }
+            if ([IO.File]::ReadAllText("$new/session.dat") -ne 'synthetic Electron fixture') { throw 'Deferred startup changed the old Electron copy' }
+            if (Test-Path $pending) { throw 'Deferred startup moved storage' }
+          } finally {
+            if (!$busyLauncher.HasExited) { Stop-Process -Id $busyLauncher.Id -Force; $busyLauncher.WaitForExit() }
+            if (!$java.HasExited) { Stop-Process -Id $java.Id -Force; $java.WaitForExit() }
+          }
           $process = Start-Process -FilePath $exe -PassThru
           try {
             $deadline = (Get-Date).AddSeconds(30)
@@ -157,7 +179,33 @@ jobs:
             throw
           } finally {
             $process.Refresh()
-            if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+            if (!$process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
+          }
+          # Two complete native layouts must open recovery without replacing
+          # either store or selecting one based on timestamps.
+          New-Item -ItemType Directory -Path "$old/config","$old/data/instances/conflict/saves" -Force | Out-Null
+          New-Item -ItemType File -Path "$old/config/layout-v2" | Out-Null
+          [IO.File]::WriteAllText("$old/config/native-vault.bin",'second synthetic vault')
+          [IO.File]::WriteAllText("$old/data/instances/conflict/saves/world",'second synthetic world')
+          $conflictLauncher = Start-Process -FilePath $exe -PassThru
+          try {
+            $diag = Join-Path $env:LOCALAPPDATA 'SG-Client-startup.log'
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 500
+              $conflictLauncher.Refresh()
+              if ($conflictLauncher.HasExited) { throw 'Launcher exited instead of providing recovery' }
+              if ((Test-Path $diag) -and (Select-String -Path $diag -Pattern 'Storage recovery available; all copies preserved' -Quiet)) { break }
+            } while ((Get-Date) -lt $deadline)
+            if (!(Test-Path $diag) -or !(Select-String -Path $diag -Pattern 'Storage recovery available; all copies preserved' -Quiet)) { throw 'Conflict recovery was not available' }
+            if ([IO.File]::ReadAllText("$new/config/native-vault.bin") -ne 'synthetic encrypted-vault fixture') { throw 'Current vault changed during conflict' }
+            if ([IO.File]::ReadAllText("$old/config/native-vault.bin") -ne 'second synthetic vault') { throw 'Previous vault changed during conflict' }
+            if ([IO.File]::ReadAllText("$old/data/instances/conflict/saves/world") -ne 'second synthetic world') { throw 'Previous world changed during conflict' }
+            Start-Sleep -Seconds 4
+            $conflictLauncher.Refresh()
+            if ($conflictLauncher.HasExited) { throw 'Recovery launcher exited' }
+          } finally {
+            if (!$conflictLauncher.HasExited) { Stop-Process -Id $conflictLauncher.Id -Force; $conflictLauncher.WaitForExit() }
           }
       - uses: actions/upload-artifact@v4
         with:

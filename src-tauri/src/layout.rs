@@ -1,9 +1,16 @@
 //! Versioned storage layout. Only relocate known launcher-owned entries; never
 //! merge, overwrite or recursively delete any previous installation.
-use std::{fs,io::ErrorKind,path::{Path,PathBuf},sync::OnceLock};
+use std::{fs,io::ErrorKind,path::{Path,PathBuf},sync::{OnceLock,atomic::{AtomicBool,Ordering}}};
 
 static ACTIVE_ROOT:OnceLock<PathBuf>=OnceLock::new();
 static DEFERRED:OnceLock<String>=OnceLock::new();
+static BLOCKED:OnceLock<String>=OnceLock::new();
+static FLAT:AtomicBool=AtomicBool::new(false);
+static CHOSEN:AtomicBool=AtomicBool::new(false);
+pub fn blocked()->Option<&'static str>{BLOCKED.get().map(String::as_str)}
+pub fn enter_recovery(reason:String){let _=BLOCKED.set(reason);}
+pub fn explicit_choice()->bool{CHOSEN.load(Ordering::Acquire)}
+fn require_active()->Result<(),String>{if blocked().is_some(){Err("Resolve storage recovery before accessing launcher data.".into())}else{Ok(())}}
 pub fn migration_deferred()->bool{DEFERRED.get().is_some()}
 
 fn preview()->bool{cfg!(debug_assertions)||env!("CARGO_PKG_VERSION").contains('-')}
@@ -22,6 +29,7 @@ pub fn native_layout(root:&Path)->Result<bool,String>{
     metadata(&root.join("config/native-vault.bin"))?.is_some_and(|m|m.is_file()))
 }
 pub fn app_root()->Result<PathBuf,String>{
+ require_active()?;
  if let Some(root)=ACTIVE_ROOT.get(){return Ok(root.clone());}
  let base=dirs::config_dir().ok_or("AppData unavailable.")?;
  let direct=direct_root(&base,preview());
@@ -57,17 +65,21 @@ pub fn bridge_invocation()->bool{
 // The deployed Electron bridge still exchanges files in the original folder.
 // Complete that protocol first; migrate on the next independent startup.
 pub fn legacy_mode()->bool{
+ if FLAT.load(Ordering::Acquire){return true;}
  static MODE:OnceLock<bool>=OnceLock::new();
  *MODE.get_or_init(||bridge_invocation()&&!app_root().is_ok_and(|p|p.join("config/native-vault.bin").is_file()))
 }
 pub fn config_root()->Result<PathBuf,String>{
+ require_active()?;
  if legacy_mode(){legacy_root()}else{Ok(app_root()?.join("config"))}
 }
 pub fn default_data()->Result<PathBuf,String>{
+ require_active()?;
  if legacy_mode(){legacy_root()}else{Ok(app_root()?.join("data"))}
 }
 pub fn logs()->Result<PathBuf,String>{Ok(default_data()?.join("logs"))}
 pub fn imports()->Result<PathBuf,String>{
+ require_active()?;
  if legacy_mode(){Ok(legacy_root()?.join("native-imports"))}else{Ok(default_data()?.join("temp/imports"))}
 }
 pub fn game_at(data:&Path)->PathBuf{if legacy_mode(){data.join("native-game")}else{data.to_owned()}}
@@ -220,11 +232,15 @@ fn nonempty_dir(path:&Path)->Result<bool,String>{
 // Names are intentionally deterministic so every interrupted rename can be
 // resumed. The old Electron directory is held intact until the new native
 // directory has been established. No merging or recursive deletion.
-fn needs_root_move(base:&Path,preview:bool)->Result<bool,String>{
+fn needs_root_move(base:&Path,preview:bool,previous:&Path)->Result<bool,String>{
  let target=direct_root(base,preview);let nested=nested_root(base,preview);
  let pending=pending_electron(base,preview);
+ plain_dir(&target)?;plain_dir(&nested)?;plain_dir(previous)?;
+ let complete=metadata(&target.join("config/layout-v2"))?.is_some_and(|m|m.is_file())&&
+  (metadata(&target.join("config/native-vault.bin"))?.is_some()||metadata(&previous.join("native-vault.bin"))?.is_none());
+ plain_dir(previous)?;
  Ok(nonempty_dir(&nested)?||metadata(&pending)?.is_some()||
-   (nonempty_dir(&target)?&&!native_layout(&target)?))
+   (nonempty_dir(&target)?&&!native_layout(&target)?)||(!complete&&nonempty_dir(previous)?))
 }
 fn promote_layout(base:&Path,preview:bool,legacy:&Path)->Result<(),String>{
  plain_dir(base)?;
@@ -288,21 +304,104 @@ fn ready_native_root(root:&Path)->Result<bool,String>{
     metadata(&root.join("config/native-vault.bin"))?.is_some_and(|m|m.is_file())&&
     metadata(&root.join("data"))?.is_some_and(|m|m.is_dir()))
 }
-fn recover_root(base:&Path,preview:bool)->Result<Option<PathBuf>,String>{
+fn vault_present(root:&Path)->Result<bool,String>{
+ plain_dir(&root.join("config"))?;
+ Ok(metadata(&root.join("config/native-vault.bin"))?.is_some_and(|m|m.is_file()))
+}
+fn ready_flat(root:&Path)->Result<bool,String>{
+ plain_dir(root)?;
+ if !metadata(&root.join("native-vault.bin"))?.is_some_and(|m|m.is_file()){return Ok(false);}
+ // A partially relocated flat installation may still have its vault but no
+ // game data. Never automatically fall back to that partial copy.
+ for dir in ["native-game","native-instances","native-cache"]{
+  if metadata(&root.join(dir))?.is_some_and(|m|m.is_dir()){return Ok(true);}
+ }
+ Ok(false)
+}
+fn recover_root(base:&Path,preview:bool,previous:&Path,allow_flat:bool)->Result<Option<PathBuf>,String>{
  let nested=nested_root(base,preview);let direct=direct_root(base,preview);
- let n=native_layout(&nested)?;let d=native_layout(&direct)?;
- if n&&d{return Ok(None);}
+ let n=vault_present(&nested)?;let d=vault_present(&direct)?;
+ plain_dir(previous)?;
+ let f=metadata(&previous.join("native-vault.bin"))?.is_some_and(|m|m.is_file());
+ // If there are multiple possible account stores, a human must choose.
+ if (n as u8)+(d as u8)+(f as u8)>1{return Ok(None);}
  if n&&ready_native_root(&nested)?{return Ok(Some(nested));}
- if d&&!nonempty_dir(&nested)?&&ready_native_root(&direct)?{return Ok(Some(direct));}
+ if d&&ready_native_root(&direct)?{return Ok(Some(direct));}
+ // Keep the entire previous layout in place if migration never began. A
+ // partially migrated structured root is not safe to mix with a flat root.
+ if allow_flat&&f&&ready_flat(previous)?&&!nonempty_dir(&nested)?&&
+    !native_layout(&direct)?&&!direct.join("data").exists()&&!direct.join("config").is_dir()&&
+    metadata(&pending_electron(base,preview))?.is_none(){
+  return Ok(Some(previous.to_owned()));
+ }
  Ok(None)
+}
+fn choice_path(base:&Path,preview:bool)->PathBuf{base.join(format!(".{}-storage-choice",app_name(preview)))}
+fn candidate(base:&Path,preview:bool,previous:&Path,id:&str)->Result<PathBuf,String>{
+ let root=match id{"direct"=>direct_root(base,preview),"nested"=>nested_root(base,preview),"flat"=>previous.to_owned(),_=>return Err("Invalid storage choice.".into())};
+ let ready=if id=="flat"{ready_flat(&root)?}else{ready_native_root(&root)?};
+ if !ready{return Err("The selected storage copy is incomplete or unavailable.".into());}
+ Ok(root)
+}
+fn read_choice(base:&Path,preview:bool,previous:&Path)->Result<Option<PathBuf>,String>{
+ let path=choice_path(base,preview);plain_dir(base)?;
+ let Some(m)=metadata(&path)?else{return Ok(None);};
+ if !m.is_file()||m.len()>16{return Err("Invalid saved storage choice.".into());}
+ let id=fs::read_to_string(path).map_err(|_|"Storage choice unreadable.")?;
+ candidate(base,preview,previous,&id).map(Some)
+}
+fn save_choice(base:&Path,preview:bool,previous:&Path,id:&str)->Result<(),String>{
+ candidate(base,preview,previous,id)?;
+ let path=choice_path(base,preview);plain_dir(base)?;
+ if metadata(&path)?.is_some_and(|m|!m.is_file()){return Err("Unsafe storage choice.".into());}
+ let tmp=base.join(format!(".sg-storage-choice-{:016x}.part",rand::random::<u64>()));
+ use std::io::Write;
+ let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|_|"Storage choice unavailable.")?;
+ let ok=f.write_all(id.as_bytes()).and_then(|_|f.sync_all()).is_ok();drop(f);
+ if !ok||fs::rename(&tmp,&path).is_err(){let _=fs::remove_file(&tmp);return Err("Could not save storage choice.".into());}
+ Ok(())
+}
+pub fn storage_choices()->serde_json::Value{
+ let Ok(previous)=legacy_root()else{return serde_json::json!([]);};
+ let Some(base)=dirs::config_dir()else{return serde_json::json!([]);};
+ let mut out=vec![];
+ for id in ["direct","nested","flat"]{
+  let root=match id{"direct"=>direct_root(&base,preview()),"nested"=>nested_root(&base,preview()),_=>previous.clone()};
+  if !metadata(&root).is_ok_and(|m|m.is_some()){continue;}
+  let available=candidate(&base,preview(),&previous,id).is_ok();
+  // Metadata only. Never open or expose a vault, logs or account information.
+  let config=if id=="flat"{root.clone()}else{root.join("config")};
+  let modified=plain_dir(&config).ok().and_then(|_|metadata(&config.join("native-vault.bin")).ok().flatten()).and_then(|m|m.modified().ok()).and_then(|p|p.duration_since(std::time::UNIX_EPOCH).ok()).map(|p|p.as_secs());
+  out.push(serde_json::json!({"id":id,"path":root.to_string_lossy(),"available":available,"modified":modified}));
+ }
+ serde_json::json!(out)
+}
+pub fn select_storage(id:&str)->Result<(),String>{
+ if blocked().is_none(){return Err("Storage selection is only allowed during recovery.".into());}
+ let base=dirs::config_dir().ok_or("AppData unavailable.")?;
+ save_choice(&base,preview(),&legacy_root()?,id)
+}
+pub fn clear_choice()->Result<(),String>{
+ let base=dirs::config_dir().ok_or("AppData unavailable.")?;
+ let path=choice_path(&base,preview());plain_dir(&base)?;
+ if let Some(m)=metadata(&path)?{
+  if !m.is_file(){return Err("Unsafe storage choice.".into());}
+  fs::remove_file(&path).map_err(|_|"Could not clear storage choice.")?;
+ }
+ Ok(())
 }
 fn prepare_root<F>(base:&Path,preview:bool,previous:&Path,busy:F)->Result<(PathBuf,Option<String>),String>
 where F:FnOnce()->Result<bool,String>{
  let target=direct_root(base,preview);
+ if let Some(chosen)=read_choice(base,preview,previous)?{return Ok((chosen,Some("Using explicitly selected storage; all other copies preserved.".into())));}
+ // Do not inspect unrelated processes on a clean or already migrated install.
+ // Unknown Java activity defers actual relocation, not the launcher itself.
+ let mut untouched=true;
  let result=(||->Result<(),String>{
-  if needs_root_move(base,preview)?&&busy()?{
-   return Err("Close Minecraft and other SG-Client processes before migrating storage.".into());
+  if needs_root_move(base,preview,previous)?&&busy()?{
+   return Err("Storage relocation deferred while Minecraft or another application may be using the files.".into());
   }
+  untouched=false;
   promote_layout(base,preview,previous)?;
   migrate(previous,&target)?;
   finish_root_move(base,preview)?;
@@ -311,7 +410,7 @@ where F:FnOnce()->Result<bool,String>{
  match result{
   Ok(())=>Ok((target,None)),
   Err(reason)=>{
-   if let Some(root)=recover_root(base,preview)?{Ok((root,Some(reason)))}else{Err(reason)}
+   if let Some(root)=recover_root(base,preview,previous,untouched)?{Ok((root,Some(reason)))}else{Err(reason)}
   }
  }
 }
@@ -320,6 +419,8 @@ pub fn initialize()->Result<(),String>{
   let base=dirs::config_dir().ok_or("AppData unavailable.")?;
   let previous=legacy_root()?;
   let (root,deferred)=prepare_root(&base,preview(),&previous,||crate::stage_recovery::migration_busy())?;
+  if root==previous{FLAT.store(true,Ordering::Release);}
+  if read_choice(&base,preview(),&previous)?.is_some(){CHOSEN.store(true,Ordering::Release);}
   let _=ACTIVE_ROOT.set(root);
   if let Some(reason)=deferred{crate::startup_diagnostics::record(&reason);let _=DEFERRED.set(reason);}
  }
@@ -408,6 +509,49 @@ mod tests{
   for root in [&old,&target]{fs::create_dir_all(root.join("config")).unwrap();fs::create_dir_all(root.join("data")).unwrap();fs::write(root.join("config/layout-v2"),b"").unwrap();fs::write(root.join("config/native-vault.bin"),b"vault").unwrap();}
   assert!(prepare_root(&p,false,&p.join("legacy"),||Ok(true)).is_err());
   assert!(old.join("config/native-vault.bin").exists());assert!(target.join("config/native-vault.bin").exists());fs::remove_dir_all(p).unwrap();
+ }
+ #[test]fn busy_flat_installation_stays_usable_without_moving_any_files(){
+  let p=fixture();let previous=p.join("legacy");let target=direct_root(&p,false);
+  fs::create_dir_all(previous.join("native-instances/id/saves")).unwrap();
+  fs::write(previous.join("native-vault.bin"),b"old-vault").unwrap();
+  fs::write(previous.join("native-instances/id/saves/world"),b"world").unwrap();
+  let (chosen,deferred)=prepare_root(&p,false,&previous,||Ok(true)).unwrap();
+  assert_eq!(chosen,previous);assert!(deferred.is_some());assert!(!target.exists());
+  assert_eq!(fs::read(chosen.join("native-instances/id/saves/world")).unwrap(),b"world");
+  let (chosen,deferred)=prepare_root(&p,false,&previous,||Ok(false)).unwrap();
+  assert_eq!(chosen,target);assert!(deferred.is_none());
+  assert_eq!(fs::read(chosen.join("data/instances/id/saves/world")).unwrap(),b"world");fs::remove_dir_all(p).unwrap();
+ }
+ #[test]fn busy_current_root_can_open_with_an_incomplete_nested_copy(){
+  let p=fixture();let direct=direct_root(&p,false);let nested=nested_root(&p,false);
+  fs::create_dir_all(direct.join("config")).unwrap();fs::create_dir_all(direct.join("data")).unwrap();
+  fs::write(direct.join("config/layout-v2"),b"").unwrap();fs::write(direct.join("config/native-vault.bin"),b"current").unwrap();
+  fs::create_dir_all(nested.join("data")).unwrap();fs::write(nested.join("data/keep"),b"keep").unwrap();
+  let (chosen,deferred)=prepare_root(&p,false,&p.join("flat"),||Ok(true)).unwrap();
+  assert_eq!(chosen,direct);assert!(deferred.is_some());assert_eq!(fs::read(nested.join("data/keep")).unwrap(),b"keep");fs::remove_dir_all(p).unwrap();
+ }
+ #[test]fn conflicting_copies_require_explicit_choice_and_remain_untouched(){
+  let p=fixture();let direct=direct_root(&p,false);let nested=nested_root(&p,false);let prev=p.join("flat");
+  for (root,value) in [(&direct,b"current".as_slice()),(&nested,b"previous".as_slice())]{
+   fs::create_dir_all(root.join("config")).unwrap();fs::create_dir_all(root.join("data/instances")).unwrap();
+   fs::write(root.join("config/layout-v2"),b"").unwrap();fs::write(root.join("config/native-vault.bin"),value).unwrap();
+   fs::write(root.join("data/instances/world"),value).unwrap();
+  }
+  assert!(prepare_root(&p,false,&prev,||Ok(true)).is_err());
+  assert!(save_choice(&p,false,&prev,"../unsafe").is_err());
+  assert!(save_choice(&p,false,&prev,"flat").is_err());
+  save_choice(&p,false,&prev,"nested").unwrap();
+  let (chosen,deferred)=prepare_root(&p,false,&prev,||panic!("Selected storage must not move")).unwrap();
+  assert_eq!(chosen,nested);assert!(deferred.is_some());
+  assert_eq!(fs::read(direct.join("config/native-vault.bin")).unwrap(),b"current");
+  assert_eq!(fs::read(nested.join("data/instances/world")).unwrap(),b"previous");
+  fs::remove_file(nested.join("config/native-vault.bin")).unwrap();
+  assert!(prepare_root(&p,false,&prev,||Ok(false)).is_err());
+  fs::remove_dir_all(p).unwrap();
+ }
+ #[test]fn clean_install_does_not_consult_unrelated_java_processes(){
+  let p=fixture();let (root,deferred)=prepare_root(&p,false,&p.join("flat"),||panic!("No files require relocation")).unwrap();
+  assert_eq!(root,direct_root(&p,false));assert!(deferred.is_none());fs::remove_dir_all(p).unwrap();
  }
  #[test]fn conflicts_preserve_both_copies(){
   let p=fixture();let a=p.join("a");let b=p.join("b");fs::write(&a,b"old").unwrap();fs::write(&b,b"new").unwrap();

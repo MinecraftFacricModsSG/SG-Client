@@ -40,7 +40,28 @@ pub fn begin()->Result<(),String>{
 pub fn active()->bool{SAFE.load(Ordering::Acquire)}
 pub fn ready()->Result<(),String>{remove_marker(&marker("startup-pending.json")?)}
 #[tauri::command]
-pub fn recovery_status()->Value{json!({"safeMode":active(),"migrationDeferred":crate::layout::migration_deferred()})}
+pub fn recovery_status()->Value{
+ let blocked=crate::layout::blocked();
+ json!({"safeMode":active(),"migrationDeferred":crate::layout::migration_deferred(),
+  "storageBlocked":blocked.is_some(),"storageReason":blocked,"storageChoice":crate::layout::explicit_choice(),
+  "storageChoices":if blocked.is_some(){crate::layout::storage_choices()}else{json!([])}})
+}
+#[tauri::command]
+pub async fn recovery_select_storage(app:AppHandle,id:String)->Result<(),String>{
+ crate::layout::select_storage(&id)?;
+ app.restart();
+ #[allow(unreachable_code)] Ok(())
+}
+#[tauri::command]
+pub async fn recovery_retry_storage(app:AppHandle,state:State<'_,crate::auth::AuthState>,games:State<'_,crate::game_launch::GameState>)->Result<(),String>{
+ let _guard=state.operation.try_lock().map_err(|_|"Wait for the current operation.")?;
+ if games.has_jobs(){return Err("Close Minecraft before restarting the launcher.".into());}
+ if crate::layout::blocked().is_none()&&!crate::layout::explicit_choice(){return Err("No storage recovery is pending.".into());}
+ crate::layout::clear_choice()?;
+ if crate::layout::blocked().is_none(){ready()?;}
+ app.restart();
+ #[allow(unreachable_code)] Ok(())
+}
 #[tauri::command]
 pub fn recovery_ready()->Result<(),String>{ready()?;crate::performance::ready();Ok(())}
 #[tauri::command]
