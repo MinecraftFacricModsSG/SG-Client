@@ -176,12 +176,17 @@ fn save_inner(v:&Vault,only_new:bool)->Result<(),String>{
 mod tests{
  use super::*;
  #[test] fn clean_install_refuses_existing_installation(){
-  let root=std::env::temp_dir().join(format!("sg-fresh-{:032x}",rand::random::<u128>()));
+  let root=std::env::temp_dir().canonicalize().unwrap().join(format!("sg-fresh-{:032x}",rand::random::<u128>()));
   fs::create_dir_all(&root).unwrap();let active=root.join("SG-Client-Native-Preview");
   assert!(check_clean_install(&root,&active).is_ok());
   fs::create_dir(root.join("SG-Client")).unwrap();assert!(check_clean_install(&root,&active).is_err());
   fs::remove_dir(root.join("SG-Client")).unwrap();
   fs::create_dir(root.join("SG-Client-Native")).unwrap();assert!(check_clean_install(&root,&active).is_err());
+  fs::remove_dir(root.join("SG-Client-Native")).unwrap();
+  let direct=root.join("SG-Client/config");fs::create_dir_all(&direct).unwrap();fs::write(direct.join("layout-v2"),b"").unwrap();
+  assert!(check_clean_install(&root,&direct).is_ok());
+  let previous=direct.join("recovery/previous-electron");fs::create_dir_all(&previous).unwrap();
+  assert!(check_clean_install(&root,&direct).is_err());
   fs::remove_dir_all(root).unwrap();
  }
  #[test] fn identity_validation(){assert!(valid_id("1234567890abcdef1234567890abcdef"));assert!(!valid_id("../session"));assert!(!valid_hwid("fake"));}
